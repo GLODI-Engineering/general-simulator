@@ -24,15 +24,35 @@ the implementation-level contract.
 
 ## Include the header; do not retype the prototypes
 
-`crates/cscript-ffi/include/gsim_cscript.h` declares the whole contract. Include it:
+`gsim_cscript.h` declares the whole contract. Include it:
 
 ```c
 #include "gsim_cscript.h"
 ```
 
+**Ask this binary for the header** rather than hunting for a checkout — it carries the text, so
+the answer is right however the binary was installed:
+
 ```bash
-cc -shared -fPIC -O2 -I <path to that include dir> -o libctrl.so ctrl.c shared/law.c -lm
+general-simulator --cscript-header > gsim_cscript.h
+cc -shared -fPIC -O2 -o libctrl.so ctrl.c shared/law.c -lm
 ```
+
+That is the whole of it: with the header beside the source there is no `-I` to get wrong. If you
+would rather point at a directory, `--capabilities` names one when this binary has one to name —
+a release archive ships `include/` beside the binary, and a build from source names the
+checkout:
+
+```bash
+cc -shared -fPIC -O2 \
+   -I "$(general-simulator --capabilities | sed -n 's/^cscript_include=//p')" \
+   -o libctrl.so ctrl.c shared/law.c -lm
+```
+
+The key is **absent** when there is no such directory, which is deliberate: a `-I` pointing at a
+directory that is not there turns the build into a confusing error about a missing header, and
+the line above would then pass `-I ""`. A script that cannot find the key should write the
+header instead.
 
 This is not a convenience. A hand-typed prototype is one of the very few mistakes in this
 contract that a compiler will not catch and a Linux test run cannot see. On x86-64 System V,

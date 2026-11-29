@@ -123,6 +123,18 @@ jobs:
             cp "target/${{ matrix.target }}/release/general-simulator" "$staging/"
           fi
           cp README.md LICENSE "$staging/" 2>/dev/null || true
+          # The C-script ABI header, beside the binary (#138).
+          #
+          # `cscript.md` tells a user to compile with `-I <the include directory>`, and a
+          # downloaded binary had none: there is no checkout near it, and the published
+          # `cscript-ffi` crate carries no `include/`. The binary looks for `<its own
+          # directory>/include` and names it in `--capabilities`, so shipping it here is what
+          # makes `cscript_include=` a real answer rather than a developer-only one.
+          #
+          # `--cscript-header` still works without this, because the text is embedded; this is
+          # for a caller that would rather point at a directory than write a file.
+          mkdir -p "$staging/include"
+          cp crates/cscript-ffi/include/gsim_cscript.h "$staging/include/"
           if [ "${{ matrix.archive }}" = "zip" ]; then
             7z a "$staging.zip" "$staging"
           else

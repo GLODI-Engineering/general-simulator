@@ -25,6 +25,10 @@ python = ["dae-runtime/python"]
 
 [dependencies]
 continuous-blocks = { path = "../continuous-blocks", version = "0.12.0" }
+# For `--cscript-header` (#138): the header text is embedded in `cscript-ffi` at compile time,
+# so this binary can hand it to a front end that is not a Rust program and cannot call
+# `cscript_ffi::header()` itself.
+cscript-ffi = { path = "../cscript-ffi", version = "0.12.0" }
 dae-runtime = { path = "../dae-runtime", version = "0.12.0" }
 pwl-devices = { path = "../pwl-devices", version = "0.12.0" }
 general-spice-core = { path = "../../../spice-lsp/servers/core", version = "0.1.0" }
