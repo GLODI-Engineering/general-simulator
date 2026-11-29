@@ -549,9 +549,39 @@ pub fn header() -> &'static str {
 /// One loaded shared library's three FFI entry points. Kept alive for as long as any
 /// [`CScriptInstance`] built from it exists (each instance holds an `Arc` to this) — the
 /// `Library` must outlive every raw function pointer taken from it.
+/// What a loaded library can be shown to be, for a reader who was not there when it was built.
+///
+/// A `lib=` names a file; nothing in a netlist says what that file was *compiled from* or with
+/// which constants (#139). A C block is routinely rebuilt per operating point with `-D` defines
+/// derived from the same parameters that generate the netlist, so an artifact on disk belongs
+/// to *a* circuit — and a library built last week, on another branch, or at another sweep point
+/// is newer than every source and loads cleanly. The run then exits 0 with somebody else's
+/// constants inside the block.
+///
+/// This does not judge. It carries what can be known at load time so that the engine can say
+/// it, which is the part no front end's check can be bypassed out of: a caller running the deck
+/// from the CLI gets the same evidence as one running it from an editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryProvenance {
+    /// The `lib=` as the netlist wrote it.
+    pub declared: PathBuf,
+    /// The candidate that actually loaded — which is not the same thing for a bare stem.
+    pub resolved: PathBuf,
+    /// The build record found beside the artifact, verbatim, or `None` when there is none.
+    ///
+    /// Decision 0009 has a build write `<artifact>.gsim-build.json` carrying the resolved
+    /// defines *themselves* rather than a digest, so a mismatch can say which define disagrees
+    /// and what each side says. Read as text and not parsed here: this crate has no business
+    /// deciding what a well-formed record is, and a record it could not parse is still evidence
+    /// worth putting in front of a human.
+    pub build_record: Option<String>,
+}
+
 pub struct CScriptLibrary {
     // Held only to keep the mapped image alive; never read directly again after `load`.
     _library: Library,
+    /// See [`LibraryProvenance`]. Filled at load time, when the resolved candidate is known.
+    provenance: LibraryProvenance,
     start: StartFn,
     // `Option`, not required at load time: which of `output` or (`derivative` + `output_xc`)
     // is actually required depends on how this library is instantiated (plain
@@ -602,6 +632,10 @@ impl CScriptLibrary {
         let candidates = library_candidates(path, LibraryFamily::host());
         let mut attempts: Vec<(PathBuf, String)> = Vec::new();
         let mut loaded: Option<Library> = None;
+        // Which candidate actually loaded, which is not the same as what the netlist wrote: a
+        // bare stem resolves to this platform's own names, so `lib=./ctrl` is `./libctrl.so`
+        // here and `ctrl.dll` elsewhere, and a reader of the log needs the file (#139).
+        let mut resolved: Option<PathBuf> = None;
         for candidate in &candidates {
             // SAFETY: dlopen-ing and resolving symbols from a user-specified path is exactly
             // the unsafety this crate exists to contain -- see the module doc comment. The
@@ -609,6 +643,7 @@ impl CScriptLibrary {
             match unsafe { Library::new(candidate) } {
                 Ok(library) => {
                     loaded = Some(library);
+                    resolved = Some(candidate.clone());
                     break;
                 }
                 Err(e) => attempts.push((candidate.clone(), loader_message(&e))),
@@ -735,8 +770,25 @@ impl CScriptLibrary {
             }
         };
 
+        // The record a build writes beside its artifact (decision 0009): `<artifact>` with
+        // `.gsim-build.json` appended, carrying the resolved defines themselves. Missing is the
+        // ordinary case -- a hand-compiled library has none -- and is not an error: this says
+        // what can be known, and "nothing is known" is an answer a reader can act on.
+        let resolved = resolved.unwrap_or_else(|| path.to_path_buf());
+        let record_path = {
+            let mut name = resolved.clone().into_os_string();
+            name.push(".gsim-build.json");
+            PathBuf::from(name)
+        };
+        let build_record = std::fs::read_to_string(&record_path).ok();
+
         Ok(CScriptLibrary {
             _library: library,
+            provenance: LibraryProvenance {
+                declared: path.to_path_buf(),
+                resolved,
+                build_record,
+            },
             start,
             output,
             derivative,
@@ -1098,7 +1150,28 @@ pub struct CScriptRegistry {
     libraries: BTreeMap<PathBuf, Arc<CScriptLibrary>>,
 }
 
+impl CScriptLibrary {
+    /// What this library can be shown to be — see [`LibraryProvenance`].
+    pub fn provenance(&self) -> &LibraryProvenance {
+        &self.provenance
+    }
+}
+
 impl CScriptRegistry {
+    /// Every library this registry has loaded, in path order (#139).
+    ///
+    /// The engine reports what it loaded; it does not judge whether the netlist and the
+    /// artifact agree, which it cannot do without knowing the netlist's own parameters. What
+    /// this makes possible is that a mismatch is **visible** — to a human reading the log, to
+    /// an analysis script reading the events file, and to a front end that did not perform the
+    /// check itself. The thing that made this failure dangerous was that it left no trace.
+    pub fn loaded(&self) -> Vec<&LibraryProvenance> {
+        self.libraries
+            .values()
+            .map(|lib| lib.provenance())
+            .collect()
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
