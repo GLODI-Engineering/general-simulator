@@ -97,6 +97,7 @@ name = "general-simulator-cli"
 version = "0.12.0"
 dependencies = [
  "continuous-blocks",
+ "cscript-ffi",
  "dae-runtime",
  "general-mna",
  "general-spice-core",
