@@ -459,6 +459,19 @@ fn run() -> Result<u8, String> {
             println!("{}", capabilities());
             return Ok(0);
         }
+        // #138. `cscript.md` tells a user to compile with `-I <the include directory>`, and
+        // nothing could fill that in: there is no flag, no environment variable, and the
+        // published `cscript-ffi` crate carries no `include/`. A front end that is a Rust
+        // program can call `cscript_ffi::header()`; the schematic editor is not one.
+        //
+        // This is the path that works for **every** binary however it was installed, because
+        // the text is compiled into it. A caller writes it beside the source it generates and
+        // then needs no `-I` at all. `cscript_include=` in `--capabilities` is the other path,
+        // for a caller that would rather point at a directory.
+        "--cscript-header" => {
+            print!("{}", cscript_ffi::header());
+            return Ok(0);
+        }
         // A leading dash in first position is a mistyped flag, not a file. Without this it
         // reached the file open and came back as
         // `error: reading --tfinal: No such file or directory`, which names the wrong
@@ -1678,8 +1691,44 @@ fn capabilities() -> String {
         ),
         "octave=subprocess".to_string(),
         "cscript=load-only".to_string(),
+        // Always true, and the point of saying it: `--cscript-header` writes the ABI header to
+        // stdout, so a caller that has been told to build a `.so` can obtain the prototypes
+        // from the same binary that will load it. No packaging can take this away, because the
+        // text is embedded at compile time.
+        "cscript_header=embedded".to_string(),
     ]
+    .into_iter()
+    .chain(cscript_include_dir().map(|dir| format!("cscript_include={}", dir.display())))
+    .collect::<Vec<_>>()
     .join("\n")
+}
+
+/// A directory holding `gsim_cscript.h`, or `None` when this binary has none to name (#138).
+///
+/// Two places, in this order:
+///
+/// 1. **Beside the executable** — `<exe dir>/include`, which is what the release archive ships.
+///    A downloaded binary has no checkout anywhere near it, so this is the only honest answer
+///    for the common case, and it is a packaging decision rather than a CLI one.
+/// 2. **The checkout this was built from**, which is right for `cargo run` and for a developer
+///    who built from source, and wrong for nobody: the path is checked for existence, so a
+///    machine that no longer has that tree simply does not get the key.
+///
+/// Omitted rather than guessed when neither exists. A `-I` pointing at a directory that is not
+/// there turns a build into a confusing compiler error about a missing header, which is worse
+/// than the caller knowing it must write the header itself -- which `--cscript-header` lets it
+/// do.
+fn cscript_include_dir() -> Option<std::path::PathBuf> {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("include")));
+    let built_from = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(|crates| crates.join("cscript-ffi").join("include"));
+    [beside, built_from]
+        .into_iter()
+        .flatten()
+        .find(|dir| dir.join("gsim_cscript.h").is_file())
 }
 
 /// `--help` output.
@@ -1779,7 +1828,14 @@ OTHER
                               any other way: a release build is deliberately built
                               without the `python` feature, and this help text says
                               `kind=pyblock needs --features python` whatever this
-                              binary is.
+                              binary is. `cscript_include=` names a directory holding
+                              the C-script header when this binary has one to name,
+                              and is absent when it has not.
+    --cscript-header          Print `gsim_cscript.h` -- the ABI a `kind=cscript` block
+                              implements -- to stdout, and exit. Redirect it beside the
+                              source you are compiling and you need no `-I` at all.
+                              The text is embedded in this binary, so it works however
+                              this binary was installed.
     -h, --help                Print this help.
     -V, --version             Print the version.
 
