@@ -930,15 +930,35 @@ fn earliest_next_event_dt(
         })
 }
 
+/// What one evaluation of the block graph needs beyond the blocks themselves.
+///
+/// Grouped rather than passed one by one: these five travel together, every caller has all of
+/// them, and the call site reads as "evaluate these blocks, for this step" instead of as seven
+/// positional arguments whose order is the only thing distinguishing `t` from `dt`.
+struct StepInputs<'a> {
+    point_prev: &'a OperatingPoint,
+    prev_outputs: &'a BTreeMap<String, SignalValue>,
+    t: f64,
+    dt: f64,
+    /// Where a `cscript` block's published values arrive (#65). Drained immediately after each
+    /// block's own call, which is what attributes a value to the block that published it: the
+    /// engine calls one block at a time, so whatever is in the sink after a call came from it.
+    cscript_registry: &'a CScriptRegistry,
+}
+
 fn evaluate_blocks(
     blocks: &[BlockInstance],
     order: &[usize],
     block_states: &mut [BlockState],
-    point_prev: &OperatingPoint,
-    prev_outputs: &BTreeMap<String, SignalValue>,
-    t: f64,
-    dt: f64,
+    step: StepInputs<'_>,
 ) -> Result<BTreeMap<String, SignalValue>, DaeError> {
+    let StepInputs {
+        point_prev,
+        prev_outputs,
+        t,
+        dt,
+        cscript_registry,
+    } = step;
     let mut outputs: BTreeMap<String, SignalValue> = BTreeMap::new();
     let resolve = |outputs: &BTreeMap<String, SignalValue>,
                    signal: &Signal|
@@ -1521,6 +1541,18 @@ fn evaluate_blocks(
                     instance.update(&flat, elapsed, xc);
                     if matches!(sample_time, Some(SampleTimeSpec::Variable)) {
                         *next_hit_dt = instance.next_sample_hit(&flat, xc);
+                    }
+                    // Anything this block published during the calls above (#65), under
+                    // `<block>.<name>` so it cannot collide with a block's own name and a
+                    // reader can see which block it came from.
+                    //
+                    // These reach a caller only through an accepted step: `evaluate_blocks`
+                    // builds a fresh map each time and only the accepted step's map is handed
+                    // to `on_step`, so a rejected trial's values are discarded by construction
+                    // rather than by a rule somebody has to remember.
+                    for (name, value) in cscript_registry.drain_watches() {
+                        outputs
+                            .insert(format!("{}.{name}", block.name), SignalValue::Scalar(value));
                     }
                 }
                 // The primary value (this block's own name) is last_output[0], inserted below
@@ -2864,10 +2896,13 @@ pub fn simulate_transient_with_blocks_checkpointed(
                     blocks,
                     &order,
                     &mut block_states,
-                    &point_prev,
-                    &prev_outputs,
-                    t,
-                    dt,
+                    StepInputs {
+                        point_prev: &point_prev,
+                        prev_outputs: &prev_outputs,
+                        t,
+                        dt,
+                        cscript_registry: &cscript_registry,
+                    },
                 )?;
                 let gate_states = resolve_gates(gates, &outputs);
                 let states: BTreeMap<String, (IdealSwitch, GateState)> = ideal_switches
@@ -2989,10 +3024,16 @@ pub fn simulate_transient_with_blocks_checkpointed(
                         blocks,
                         &order,
                         &mut trial_block_states,
-                        &point_prev,
-                        &prev_outputs,
-                        t_candidate,
-                        dt,
+                        StepInputs {
+                            point_prev: &point_prev,
+                            prev_outputs: &prev_outputs,
+                            t: t_candidate,
+                            dt,
+                            // The adaptive path, where a trial step can be rejected -- the
+                            // exact case that makes the host, and not the block, the right
+                            // place to hold a published value until a step is accepted.
+                            cscript_registry: &cscript_registry,
+                        },
                     )?;
                     let gate_states = resolve_gates(gates, &outputs);
                     let states: BTreeMap<String, (IdealSwitch, GateState)> = ideal_switches

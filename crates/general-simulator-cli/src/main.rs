@@ -1696,6 +1696,12 @@ fn capabilities() -> String {
         // from the same binary that will load it. No packaging can take this away, because the
         // text is embedded at compile time.
         "cscript_header=embedded".to_string(),
+        // What a `cscript` block may report back (#65), so a front end and a block author can
+        // ask rather than assume. `watch` is a published named scalar an ordinary rule can
+        // bound; `event` is not delivered yet and is deliberately absent rather than listed as
+        // something that silently does nothing. A reader that does not know the key is
+        // unaffected, which is what this format is for.
+        "cscript_report=watch".to_string(),
     ]
     .into_iter()
     .chain(cscript_include_dir().map(|dir| format!("cscript_include={}", dir.display())))

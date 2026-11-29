@@ -310,3 +310,21 @@ fn help_mentions_the_header_flag() {
         "--help does not mention --cscript-header: {stdout}"
     );
 }
+
+/// A block author and a front end both need to know what a block may report back, without
+/// reading the header or guessing from a version number (#65).
+#[test]
+fn capabilities_says_what_a_cscript_block_may_report() {
+    let (_, stdout, _) = run(&["--capabilities"]);
+    assert!(
+        stdout.lines().any(|line| line == "cscript_report=watch"),
+        "--capabilities does not say that watching is delivered: {stdout}"
+    );
+    // `event` is the second half of #65 and is not delivered. Listing it would promise
+    // something that does nothing, which is worse than not listing it: the header's
+    // `gsim_event` checks for the null pointer this engine passes and stays silent.
+    assert!(
+        !stdout.contains("cscript_report=watch,event"),
+        "--capabilities promises event delivery, which this binary does not do: {stdout}"
+    );
+}

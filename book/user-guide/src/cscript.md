@@ -485,3 +485,73 @@ nm -D ./gain.so | grep cscript_    # are the required symbols exported, and unma
 
 A C++ build that mangled the names fails at the first required symbol, naming it
 (`CScript(MissingSymbol)`), rather than at load.
+
+## Publishing a value the circuit does not carry
+
+A block that computes something can also *notice* something. An estimated flux, a computed
+temperature, a state machine's state: all of them live inside the block, and until now the only
+way to get one out was to declare it as an output and wire it somewhere — which turns an
+internal quantity into a circuit-facing signal just so a rule could see it.
+
+`gsim_watch` publishes one directly:
+
+```c
+#define GSIM_CSCRIPT_IMPLEMENT_HOST   /* once, in one translation unit */
+#include "gsim_cscript.h"
+
+void cscript_output(void *state, const double *in, int in_len, double dt,
+                    double *out, int out_len) {
+  double flux = estimate_flux(state, in[0]);
+  gsim_watch("flux_est", flux);
+  out[0] = control_law(flux);
+}
+```
+
+The value appears under `<block>.<name>` — `G1.flux_est` for a block called `G1` — and an
+ordinary rule bounds it like any other quantity:
+
+```text
+G1   kind=cscript lib=./libflux inputs=SRC
+FLUX kind=rule type=above target=G1.flux_est max=1 severity=error
+```
+
+```text
+[10.0000 us] ERROR G1.flux_est.FLUX   enter  2.0000  limit 1.0000
+```
+
+Nothing is declared in the netlist for the published name, and nothing needs to be: the block
+says it at the moment it knows it.
+
+### What to know about it
+
+**It is optional, in both directions.** `gsim_watch` does nothing if the engine never offered a
+place to publish to, so the same source builds and runs under an older engine or a test harness
+instead of crashing. And a library that never calls it is unaffected — this is an optional
+exported symbol like `cscript_update` or `cscript_clone`, so **every library compiled before
+this existed loads exactly as it did**, with no recompilation.
+
+**A rejected step publishes nothing.** An adaptive step that is rejected re-runs the whole block
+graph at a smaller `dt`, so `cscript_output` is genuinely called for steps that are then thrown
+away — and the block cannot tell which it was. The engine keeps published values only for a step
+it accepts, which is why the engine owns this call rather than a buffer the block fills.
+
+**A `NaN` is dropped rather than published.** A value that is not a number would travel into a
+rule and a waveform as though it were a measurement. The block has the bug; the log should not
+repeat it as data.
+
+**It does not become a CSV column.** The waveform's header is fixed before the run from the
+names the deck declares, and a published name is not one of them — a block that starts
+publishing at `t = 1 ms` cannot grow a column mid-file. Rules, which resolve by name at each
+step, see it either way. A declared form that reserves a column is the natural next step.
+
+**Ask the binary what it delivers**, rather than assuming:
+
+```bash
+general-simulator --capabilities | grep cscript_report
+cscript_report=watch
+```
+
+`gsim_event(severity, name, message)` — a block reporting something into the same event log a
+`kind=rule` card writes to — is the other half of this and is **not** delivered yet. The header
+declares it, and this engine passes a null pointer for it, so a source that calls it builds and
+runs unharmed and simply says nothing. The key above will name it when it does.

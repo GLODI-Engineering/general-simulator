@@ -269,13 +269,15 @@
 //! path for exactly this reason: cheap repeat instantiation, without repeat `dlopen`.
 
 use std::collections::BTreeMap;
-use std::ffi::c_void;
+use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use libloading::{Library, Symbol};
 
 type StartFn = unsafe extern "C" fn() -> *mut c_void;
+/// `cscript_set_host` — optional, called once per library before any instance exists (#65).
+type SetHostFn = unsafe extern "C" fn(*const HostTable);
 type OutputFn = unsafe extern "C" fn(
     state: *mut c_void,
     input: *const f64,
@@ -582,6 +584,9 @@ pub struct CScriptLibrary {
     _library: Library,
     /// See [`LibraryProvenance`]. Filled at load time, when the resolved candidate is known.
     provenance: LibraryProvenance,
+    /// `cscript_set_host`, when the library exports it (#65). Optional like every other symbol
+    /// here, so a library written before reporting existed loads exactly as it did.
+    set_host: Option<SetHostFn>,
     start: StartFn,
     // `Option`, not required at load time: which of `output` or (`derivative` + `output_xc`)
     // is actually required depends on how this library is instantiated (plain
@@ -770,6 +775,13 @@ impl CScriptLibrary {
             }
         };
 
+        let set_host: Option<SetHostFn> = unsafe {
+            library
+                .get(b"cscript_set_host\0")
+                .ok()
+                .map(|symbol: Symbol<SetHostFn>| *symbol)
+        };
+
         // The record a build writes beside its artifact (decision 0009): `<artifact>` with
         // `.gsim-build.json` appended, carrying the resolved defines themselves. Missing is the
         // ordinary case -- a hand-compiled library has none -- and is not an error: this says
@@ -784,6 +796,7 @@ impl CScriptLibrary {
 
         Ok(CScriptLibrary {
             _library: library,
+            set_host,
             provenance: LibraryProvenance {
                 declared: path.to_path_buf(),
                 resolved,
@@ -1145,9 +1158,73 @@ impl Drop for CScriptInstance {
 /// Caches loaded libraries by path, so several block instances naming the same `lib=` file
 /// share one `dlopen`'d image while each still gets its own [`CScriptInstance`] (own state
 /// pointer) — see the module doc comment, "Multi-instance state."
+/// The ABI version of the table handed to a block. See `include/gsim_cscript.h`.
+const HOST_ABI: c_uint = 1;
+
+/// The table of host functions a block may call. Mirrors `gsim_cscript_host` exactly.
+#[repr(C)]
+struct HostTable {
+    abi: c_uint,
+    ctx: *mut c_void,
+    /// Reserved (#65's second half). Null today, and the header's `gsim_event` checks for it.
+    event: Option<extern "C" fn(*mut c_void, c_int, *const c_char, *const c_char)>,
+    watch: Option<extern "C" fn(*mut c_void, *const c_char, f64)>,
+}
+
+/// Where a block's published values land until the engine takes them.
+///
+/// Owned by the registry and never moved, so the pointer handed to C stays valid for the whole
+/// run — a pointer into a Rust stack frame would be a lifetime to re-argue at every call site.
+#[derive(Debug, Default)]
+pub struct WatchSink {
+    published: std::cell::RefCell<Vec<(String, f64)>>,
+}
+
+impl WatchSink {
+    fn push(&self, name: String, value: f64) {
+        self.published.borrow_mut().push((name, value));
+    }
+
+    /// Take everything published since the last drain.
+    ///
+    /// The engine drains **after each block call** and keeps the values only for a step it
+    /// accepts. An adaptive step that is rejected re-runs the block graph at a smaller `dt`, so
+    /// a block's `output` is genuinely called for steps that are thrown away — and the block
+    /// cannot know which it was. The host can, which is why the host owns this and not a buffer
+    /// the block fills.
+    pub fn drain(&self) -> Vec<(String, f64)> {
+        std::mem::take(&mut *self.published.borrow_mut())
+    }
+}
+
+/// What `watch` does: copy the name out of C's memory and record it.
+///
+/// `name` is borrowed for the duration of the call, so it is copied here and never held. A name
+/// that is not UTF-8 is dropped rather than guessed at: the engine's signal names are strings,
+/// and a lossy conversion would publish a value under a name nobody wrote.
+extern "C" fn watch_trampoline(ctx: *mut c_void, name: *const c_char, value: f64) {
+    if ctx.is_null() || name.is_null() {
+        return;
+    }
+    // SAFETY: `ctx` is the pointer this crate handed to `cscript_set_host`, which points at a
+    // `WatchSink` the registry owns for the whole run. The call is synchronous, from inside a
+    // call this crate made, on the same thread.
+    let sink = unsafe { &*(ctx as *const WatchSink) };
+    // SAFETY: the block passes a NUL-terminated string it owns for the duration of the call,
+    // which is the contract the header states.
+    let text = unsafe { std::ffi::CStr::from_ptr(name) };
+    if let Ok(name) = text.to_str() {
+        if !name.is_empty() && value.is_finite() {
+            sink.push(name.to_string(), value);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct CScriptRegistry {
     libraries: BTreeMap<PathBuf, Arc<CScriptLibrary>>,
+    /// Boxed so its address is stable: C holds this pointer for the whole run.
+    sink: Box<WatchSink>,
 }
 
 impl CScriptLibrary {
@@ -1158,6 +1235,14 @@ impl CScriptLibrary {
 }
 
 impl CScriptRegistry {
+    /// Everything this run's blocks have published since the last call (#65).
+    ///
+    /// Drained by the engine after each block call, and kept only for a step it accepts: see
+    /// [`WatchSink::drain`].
+    pub fn drain_watches(&self) -> Vec<(String, f64)> {
+        self.sink.drain()
+    }
+
     /// Every library this registry has loaded, in path order (#139).
     ///
     /// The engine reports what it loaded; it does not judge whether the netlist and the
@@ -1184,6 +1269,25 @@ impl CScriptRegistry {
             Ok(library.clone())
         } else {
             let library = Arc::new(CScriptLibrary::load(path)?);
+            // Once per library, before any instance exists, which is what the header promises.
+            // A library that does not export it is unaffected and simply cannot report.
+            if let Some(set_host) = library.set_host {
+                let table = HostTable {
+                    abi: HOST_ABI,
+                    ctx: &*self.sink as *const WatchSink as *mut c_void,
+                    // Reserved. The header's `gsim_event` checks for null and does nothing, so
+                    // a block that calls it builds and runs against this engine unharmed --
+                    // rather than reporting into a void that silently swallows it.
+                    event: None,
+                    watch: Some(watch_trampoline),
+                };
+                // SAFETY: the table is borrowed for this call only -- the header specifies that
+                // a block **copies** it rather than keeping the pointer, which is what makes a
+                // stack local correct here. What must outlive the call is the `WatchSink` that
+                // `ctx` points at, and the registry owns that for the whole run. A block is
+                // told to ignore a table whose `abi` it does not know.
+                unsafe { set_host(&table as *const HostTable) };
+            }
             self.libraries.insert(path.to_path_buf(), library.clone());
             Ok(library)
         }
