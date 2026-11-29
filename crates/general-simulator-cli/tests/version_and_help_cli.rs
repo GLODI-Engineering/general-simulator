@@ -201,3 +201,112 @@ fn help_mentions_capabilities() {
         "--help omits it: {stdout}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Finding the C-script header without a checkout (#138)
+// ---------------------------------------------------------------------------
+
+/// `cscript.md` tells a user to compile with `-I <the include directory>`, and until #138
+/// nothing could fill that in: no flag, no environment variable, and the published
+/// `cscript-ffi` crate carries no `include/`. A front end that is a Rust program can call
+/// `cscript_ffi::header()`; the schematic editor is not one.
+#[test]
+fn the_binary_hands_over_the_header_it_tells_users_to_include() {
+    let (ok, stdout, stderr) = run(&["--cscript-header"]);
+    assert!(ok, "--cscript-header must exit 0; stderr: {stderr}");
+    assert!(
+        stderr.trim().is_empty(),
+        "--cscript-header wrote to stderr: {stderr:?}"
+    );
+    // The prototypes a block implements. Not a substring of prose: these are the symbols a
+    // compiler needs declared, and a header missing one is a header that does not do its job.
+    for symbol in [
+        "cscript_arity",
+        "cscript_start",
+        "cscript_output",
+        "cscript_free",
+    ] {
+        assert!(
+            stdout.contains(symbol),
+            "the printed header does not declare `{symbol}`: {stdout:.200}"
+        );
+    }
+    assert!(
+        stdout.contains("GSIM_CSCRIPT_H"),
+        "the printed header has no include guard, so including it twice would break"
+    );
+}
+
+/// Written to stdout verbatim and alone, because the caller redirects it into a file.
+#[test]
+fn the_printed_header_is_the_file_and_nothing_else() {
+    let (_, stdout, _) = run(&["--cscript-header"]);
+    assert!(
+        stdout.starts_with("/*"),
+        "the header does not begin with its own comment, so something was printed before it"
+    );
+    assert!(
+        !stdout.contains("program=general-simulator"),
+        "the header carries banner output, which would land in the file the caller writes"
+    );
+}
+
+/// `--capabilities` says the header can be had, so a front end knows the flag is there without
+/// parsing `--help`. Always true: the text is embedded at compile time, so no packaging can
+/// take it away.
+#[test]
+fn capabilities_says_the_header_is_embedded() {
+    let (_, stdout, _) = run(&["--capabilities"]);
+    assert!(
+        stdout.lines().any(|line| line == "cscript_header=embedded"),
+        "--capabilities does not advertise the embedded header: {stdout}"
+    );
+}
+
+/// And names an include directory **only when one exists**, because a `-I` pointing at a
+/// directory that is not there turns a build into a confusing error about a missing header.
+///
+/// This test is run from a checkout, so the key must be present and must be real. A downloaded
+/// binary with no `include/` beside it legitimately omits the key, which is why a reader is
+/// told to treat it as optional.
+#[test]
+fn capabilities_names_an_include_directory_that_actually_holds_the_header() {
+    let (_, stdout, _) = run(&["--capabilities"]);
+    let named = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("cscript_include="))
+        .expect("built from a checkout, so an include directory exists and must be named");
+    let header = std::path::Path::new(named).join("gsim_cscript.h");
+    assert!(
+        header.is_file(),
+        "`cscript_include={named}` does not hold gsim_cscript.h"
+    );
+}
+
+/// The two paths agree. A caller may take either -- write the header beside its source, or
+/// point `-I` at the directory -- and must not get two different ABIs for doing so.
+#[test]
+fn the_printed_header_is_the_one_in_the_named_directory() {
+    let (_, capabilities, _) = run(&["--capabilities"]);
+    let (_, printed, _) = run(&["--cscript-header"]);
+    let named = capabilities
+        .lines()
+        .find_map(|line| line.strip_prefix("cscript_include="))
+        .expect("an include directory is named in a checkout");
+    let on_disk = std::fs::read_to_string(std::path::Path::new(named).join("gsim_cscript.h"))
+        .expect("the named directory holds the header");
+    assert_eq!(
+        printed, on_disk,
+        "the printed header and the one in `cscript_include` are different files"
+    );
+}
+
+/// `--help` lists it, because a flag nobody can find is a flag nobody uses.
+#[test]
+fn help_mentions_the_header_flag() {
+    let (_, stdout, _) = run(&["--help"]);
+    assert!(
+        stdout.contains("--cscript-header"),
+        "--help does not mention --cscript-header: {stdout}"
+    );
+}
