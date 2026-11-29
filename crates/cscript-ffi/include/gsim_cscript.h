@@ -143,6 +143,110 @@ void cscript_state_write(const void *state, unsigned char *out);
  * `cscript_start` would. */
 void *cscript_state_read(const unsigned char *in, size_t len);
 
+/* ---------------------------------------------------------------------------------------------
+ * Reporting: a block can publish a value the circuit does not carry (#65).
+ *
+ * A block that computes something can also notice something, and until now it could only fold
+ * that into an output signal and hope a rule was written against the number. An estimated flux,
+ * a computed temperature, a state machine's state: all of them had to become circuit-facing
+ * outputs, or be invisible.
+ *
+ * The host hands the block a small table of function pointers once, after the library is loaded
+ * and before `cscript_start`. A library that does not export `cscript_set_host` is unaffected
+ * and loads exactly as before -- this is an optional symbol like every other one above.
+ *
+ * ## Why the host owns the call, and not a buffer the block fills
+ *
+ * An adaptive step that is **rejected** re-runs the whole block graph at a smaller `dt`, so
+ * this function is genuinely called for steps that are then thrown away -- and the block has no
+ * way to know which it was. The host does, so the host buffers and keeps only what an accepted
+ * step produced. A block writing into a buffer the host polls would report things that never
+ * happened.
+ *
+ * ## What is delivered today
+ *
+ * `watch` is. `event` is reserved and this engine passes a null pointer for it; `gsim_event`
+ * below checks and does nothing, so a source using it builds and runs either way. Ask the
+ * binary rather than guessing: `general-simulator --capabilities` prints `cscript_report=watch`
+ * when watching is delivered, and will name more as more is.
+ * ------------------------------------------------------------------------------------------ */
+
+/* Bumped when the layout below changes. The host refuses a table whose `abi` it does not know,
+ * rather than reading a field that has moved. */
+#define GSIM_CSCRIPT_HOST_ABI 1u
+
+/* Severity levels, matching the engine's own rule severities -- a block's report is not a new
+ * kind of thing, and goes through the same log with the same levels. */
+#define GSIM_INFO 0
+#define GSIM_WARNING 1
+#define GSIM_ERROR 2
+
+typedef struct {
+  unsigned int abi; /* GSIM_CSCRIPT_HOST_ABI */
+  void *ctx;        /* Opaque to the block. Hand it back unchanged. */
+  /* Reserved; null in this engine. See "What is delivered today" above. */
+  void (*event)(void *ctx, int severity, const char *name, const char *message);
+  /* Publish `value` under `name` for the step now being computed. `name` is borrowed for the
+   * duration of the call and copied by the host, so a string literal or a stack buffer is
+   * fine. */
+  void (*watch)(void *ctx, const char *name, double value);
+} gsim_cscript_host;
+
+/* Optional. Called once per library, after load and before `cscript_start`.
+ *
+ * The table is **borrowed for the duration of this call** -- copy it, do not keep the pointer.
+ * What outlives the call is `ctx`, which the host owns for the whole run. (The boilerplate
+ * below copies it for you; this matters only if you write `cscript_set_host` yourself.) */
+void cscript_set_host(const gsim_cscript_host *host);
+
+/* ---------------------------------------------------------------------------------------------
+ * The boilerplate, so a block writes one line.
+ *
+ * Define GSIM_CSCRIPT_IMPLEMENT_HOST in exactly one translation unit before including this
+ * header. It defines `cscript_set_host` and the two helpers below. Without it the helpers are
+ * still declared, so a multi-file block can call them from any file and link once.
+ *
+ * Both helpers are safe when no host was ever set -- an older engine, a test harness, a
+ * standalone build -- in which case they do nothing. A facility that crashed instead would make
+ * a source untestable outside the engine it reports to.
+ * ------------------------------------------------------------------------------------------ */
+
+#ifdef GSIM_CSCRIPT_IMPLEMENT_HOST
+
+/* A copy, not a pointer: the table the host passes is borrowed for that call only, and keeping
+ * the pointer would leave this block reading whatever later occupied that memory. `ctx` is the
+ * one thing inside it that the host keeps alive. */
+static gsim_cscript_host gsim__host;
+static int gsim__have_host = 0;
+
+void cscript_set_host(const gsim_cscript_host *host) {
+  /* An unknown ABI is ignored rather than trusted: the fields this block was compiled against
+   * may not be where the host put them. */
+  if (host && host->abi == GSIM_CSCRIPT_HOST_ABI) {
+    gsim__host = *host;
+    gsim__have_host = 1;
+  }
+}
+
+void gsim_watch(const char *name, double value) {
+  if (gsim__have_host && gsim__host.watch) {
+    gsim__host.watch(gsim__host.ctx, name, value);
+  }
+}
+
+void gsim_event(int severity, const char *name, const char *message) {
+  if (gsim__have_host && gsim__host.event) {
+    gsim__host.event(gsim__host.ctx, severity, name, message);
+  }
+}
+
+#else
+
+void gsim_watch(const char *name, double value);
+void gsim_event(int severity, const char *name, const char *message);
+
+#endif /* GSIM_CSCRIPT_IMPLEMENT_HOST */
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
