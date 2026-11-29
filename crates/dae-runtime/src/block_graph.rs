@@ -2491,6 +2491,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
             }
             BlockKind::OctFunc {
                 path,
+                function,
                 output_names,
                 sample_time,
                 ..
@@ -2531,6 +2532,40 @@ pub fn simulate_transient_with_blocks_checkpointed(
                         .borrow_mut()
                         .add_path(&dir)
                         .map_err(DaeError::Octave)?;
+                }
+                // #123: `path=` did not select the file that runs. Octave resolves a name
+                // against its whole search path with the working directory first, so a netlist
+                // naming `path=./other/dbl2.m function=dbl2` ran `./dbl2.m` when one existed --
+                // a complete waveform, exit 0, computed by a file the netlist never mentioned.
+                //
+                // Two checks, in the order that gives the better message. The filesystem
+                // answers the first without a round trip; `which` answers the second
+                // authoritatively, because it is the same resolution the call will use.
+                let declared =
+                    path.canonicalize()
+                        .map_err(|_| DaeError::OctFunctionFileMissing {
+                            block_name: b.name.clone(),
+                            path: path.clone(),
+                        })?;
+                let resolved = session
+                    .borrow_mut()
+                    .which(function)
+                    .map_err(DaeError::Octave)?;
+                // An empty answer means the name resolves to nothing, which fails later with
+                // Octave's own "undefined function" naming the function rather than the file --
+                // a better message than anything this could write, so it is left alone.
+                if !resolved.is_empty()
+                    && std::path::Path::new(&resolved)
+                        .canonicalize()
+                        .ok()
+                        .as_deref()
+                        != Some(declared.as_path())
+                {
+                    return Err(DaeError::OctFunctionResolvesToAnotherFile {
+                        block_name: b.name.clone(),
+                        declared,
+                        resolved,
+                    });
                 }
                 BlockState::OctFunction {
                     session,
@@ -2631,6 +2666,31 @@ pub fn simulate_transient_with_blocks_checkpointed(
                         .borrow_mut()
                         .add_path(&dir)
                         .map_err(DaeError::Octave)?;
+                }
+                // The same hole `octfunc` had (#123), and #123 asks for it to be checked here
+                // too. The file checks above prove the directory holds what the contract needs;
+                // they cannot prove Octave will *call* those files, because the name is still
+                // resolved against the whole search path with the working directory first. A
+                // `ctrl_start.m` in the directory the solver was launched from shadows this
+                // block's own, and every file check above still passes.
+                //
+                // `<function>_start.m` is enough to catch it: all of this block's files live in
+                // one directory, so a shadow that reaches one reaches the rest.
+                let start = format!("{function}_start");
+                let resolved = session
+                    .borrow_mut()
+                    .which(&start)
+                    .map_err(DaeError::Octave)?;
+                let declared = dir.join(format!("{start}.m"));
+                if !resolved.is_empty()
+                    && std::path::Path::new(&resolved).canonicalize().ok()
+                        != declared.canonicalize().ok()
+                {
+                    return Err(DaeError::OctFunctionResolvesToAnotherFile {
+                        block_name: b.name.clone(),
+                        declared: declared.canonicalize().unwrap_or(declared),
+                        resolved,
+                    });
                 }
                 // Initialize this instance's own state slot once, at construction -- the same
                 // "first-touch" convention PyBlock's own instantiate() already uses (calling

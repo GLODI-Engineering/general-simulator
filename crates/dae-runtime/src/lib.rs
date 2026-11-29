@@ -211,6 +211,37 @@ pub enum DaeError {
         block_name: String,
         expected_path: std::path::PathBuf,
     },
+    /// An [`block_graph::BlockKind::OctFunction`] block's `function=` resolves to a file other
+    /// than its own `path=` (#123).
+    ///
+    /// Octave resolves a name against its whole search path, and the **current working
+    /// directory comes first**, so `path=` never selected the file that runs: it only added one
+    /// more directory where the name might be found. A netlist naming
+    /// `path=./other/dbl2.m function=dbl2` ran `./dbl2.m` when one existed, produced a complete
+    /// waveform and exited 0 — the worst class of failure this engine has, because every other
+    /// code-block failure is loud and this one hands back plausible numbers computed by a file
+    /// the netlist never mentioned.
+    ///
+    /// Checked once at construction, by asking Octave `which(<function>)` after the `addpath`.
+    /// That answer is authoritative: it is the same resolution the call itself will use.
+    OctFunctionResolvesToAnotherFile {
+        block_name: String,
+        /// What the netlist named, canonicalised.
+        declared: std::path::PathBuf,
+        /// What Octave will actually run. Empty is impossible here: a name that resolves to
+        /// nothing fails later with Octave's own "undefined function", which names it better.
+        resolved: String,
+    },
+    /// An [`block_graph::BlockKind::OctFunction`] block's `path=` does not exist (#123).
+    ///
+    /// Previously not an error at all: a path typo succeeded whenever the *name* happened to be
+    /// reachable from somewhere else on Octave's path, which is the same silent wrong answer
+    /// wearing a friendlier face. The filesystem has this answer without a round trip, so it is
+    /// checked the same way [`Self::OctBlockMissingRequiredFile`] is.
+    OctFunctionFileMissing {
+        block_name: String,
+        path: std::path::PathBuf,
+    },
     /// A netlist declares a [`block_graph::BlockKind::OctBlock`] block with `ts=variable`
     /// (`block_graph::SampleTimeSpec::Variable`), but `<function>_next_sample_hit.m` doesn't
     /// exist in its own `path=` directory — the `OctBlock` counterpart to
@@ -571,6 +602,26 @@ impl std::fmt::Display for DaeError {
                 f,
                 "block `{block_name}` needs the file {}, which does not exist",
                 expected_path.display()
+            ),
+            DaeError::OctFunctionResolvesToAnotherFile {
+                block_name,
+                declared,
+                resolved,
+            } => write!(
+                f,
+                "block `{block_name}` names {}, but Octave resolves that function to {resolved}. \
+                 Octave searches its whole path and the working directory comes first, so a \
+                 `path=` is not a choice of file unless they agree -- refusing rather than \
+                 running a file this netlist does not name",
+                declared.display()
+            ),
+            DaeError::OctFunctionFileMissing { block_name, path } => write!(
+                f,
+                "block `{block_name}` names the file {}, which does not exist. It is refused \
+                 rather than run: the function name alone may well resolve somewhere else on \
+                 Octave's path, and the run would then compute a complete answer from a file \
+                 this netlist never mentioned",
+                path.display()
             ),
             DaeError::OctBlockRequiresNextSampleHitForVariableSampleTime { block_name } => write!(
                 f,

@@ -542,6 +542,35 @@ impl OctaveSession {
         Ok(())
     }
 
+    /// Asks this session which file a name actually resolves to -- `which('<function>')`.
+    ///
+    /// Octave resolves a name against its **whole** search path and the current working
+    /// directory comes first, so an `addpath` does not select the file that will run: it only
+    /// adds one more place the name might be found. A netlist naming
+    /// `path=./other/dbl2.m function=dbl2` therefore ran `./dbl2.m` when one existed, produced
+    /// a complete waveform and exited 0 (#123).
+    ///
+    /// `which` is the one thing that tells the truth here. Measured against this crate's own
+    /// session, with two directories each defining `dbl2`: `addpath` the second, and `which`
+    /// names the **first** -- the same file the call then runs. So comparing its answer with
+    /// the block's `path=` turns the silent wrong answer into a refusal.
+    ///
+    /// Returns the path Octave printed, trimmed. An empty string means the name resolves to
+    /// nothing at all, which is a different problem and the caller's to report.
+    pub fn which(&mut self, function: &str) -> Result<String, OctaveError> {
+        let call_id = self.next_call_id;
+        self.next_call_id += 1;
+        let escaped = escape_octave_single_quoted(function);
+        // `disp` rather than `printf('%s')`: `which` returns an empty string for an unknown
+        // name, and `printf` with no argument would consume the next line of the script.
+        let script = format!(
+            "disp(which('{escaped}'));\nprintf(\"@@GS_OCT_{call_id}@@\\n\");\nfflush(stdout);\n"
+        );
+        self.write_and_flush(&script)?;
+        let lines = read_until_marker(&mut self.stdout, call_id, &self.stderr_rx)?;
+        Ok(lines.join("\n").trim().to_string())
+    }
+
     /// Calls `function`, an Octave function already on this session's own path (see
     /// [`Self::add_path`]), with `inputs` as literal positional numeric arguments (never
     /// assigned into a named workspace variable -- see the module doc comment for why this is

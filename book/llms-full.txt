@@ -5047,6 +5047,34 @@ t,SRC,G1
 `inputs=A,B` calling `f(A, B)` as two genuinely distinct positional arguments is exercised
 separately by `doc-verify/octfunc/example_two_inputs.cir`.
 
+## `path=` must be the file that runs
+
+Octave resolves a function **by name**, against its whole search path, and the current working
+directory comes first. `path=` only tells this engine which directory to `addpath`; it has never
+been able to outrank a definition of the same name that Octave finds sooner.
+
+So the engine checks. After the `addpath`, it asks Octave `which(<function>)` — the same
+resolution the call itself will use — and compares the answer with `path=`. They disagree, and
+the run refuses, naming both files:
+
+```text
+error: OctFunctionResolvesToAnotherFile: block `G1` names /project/other/dbl2.m, but Octave
+resolves that function to /project/run/dbl2.m. Octave searches its whole path and the working
+directory comes first, so a `path=` is not a choice of file unless they agree -- refusing rather
+than running a file this netlist does not name
+```
+
+A `path=` naming a file that does not exist is refused too, rather than succeeding because the
+*name* happened to be reachable from somewhere else. Both were silent before: the run completed,
+exited 0 and handed back a full waveform computed by a file the netlist never mentioned, which
+is the one failure mode here that looks exactly like success.
+
+A name that resolves to nothing at all is left to Octave, whose own "undefined function" names
+the function — a better message than anything this check could write.
+
+`kind=octblock` is checked the same way, through its `<function>_start.m`: all of a block's
+files live in one directory, so a shadow that reaches one reaches the rest.
+
 ### Parameters
 
 - `path=<file.m>` — the `.m` file containing `function`; its own file name (minus `.m`) must
