@@ -366,6 +366,7 @@ fn a_pyblock_state_round_trips_through_pickle() {
             },
         )
         .unwrap()
+        .final_checkpoint
         .unwrap();
         (rows, last)
     };
