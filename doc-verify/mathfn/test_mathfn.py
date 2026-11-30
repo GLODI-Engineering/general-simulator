@@ -112,7 +112,7 @@ def test_fn2_vector_length_mismatch_rejected():
         HERE / "error_size_mismatch.cir", tfinal=1e-4, dt=1e-5, expect_success=False
     )
     assert code != 0
-    assert "VectorSignalSizeMismatch" in stderr and "expected: 2, got: 3" in stderr
+    _lib.assert_vector_size_mismatch(stderr, "A", 2, 3)
 
 
 if __name__ == "__main__":
