@@ -334,3 +334,26 @@ fn capabilities_says_what_a_cscript_block_may_report() {
         "reporting is not advertised: {stdout}"
     );
 }
+
+/// And where it says which artifact a block's `lib=` actually resolved to (#139).
+///
+/// The same contract as the key above, for the same reason: a front end that wants to show a
+/// result's provenance must be able to ask whether this binary leaves any, rather than inferring
+/// it from a version number.
+#[test]
+fn capabilities_says_where_it_reports_what_it_loaded() {
+    let (_, stdout, _) = run(&["--capabilities"]);
+    let where_said = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("cscript_provenance="))
+        .expect("--capabilities says where the loaded artifact is reported");
+    let surfaces: Vec<&str> = where_said.split(',').collect();
+    assert!(
+        surfaces.contains(&"log"),
+        "the run log is the surface every caller has, and it is not advertised: {stdout}"
+    );
+    assert!(
+        surfaces.contains(&"events"),
+        "the events log carries a record per artifact, and it is not advertised: {stdout}"
+    );
+}

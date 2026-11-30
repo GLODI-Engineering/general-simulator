@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 
 use continuous_blocks::logic::{as_bool, from_bool, rising_edge, srlatch_next};
 use continuous_blocks::{math_ops, DiscretePidState, Hysteresis, Pmsm, StateSpace, Vco};
-use cscript_ffi::CScriptRegistry;
+use cscript_ffi::{CScriptRegistry, LibraryProvenance};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 
@@ -2079,6 +2079,8 @@ pub fn simulate_transient_with_blocks_streamed(
         |_| {},
         on_step,
     )
+    // Drops the `CompletedRun`: this wrapper's callers predate both the checkpoint and the
+    // library provenance, and a caller that wants either calls the entry point above.
     .map(|_| ())
 }
 
@@ -2102,6 +2104,34 @@ pub struct CheckpointControl<'a> {
 
 /// What [`CheckpointControl::on_checkpoint`] points at.
 pub type CheckpointSink<'a> = dyn FnMut(&Checkpoint) -> Result<(), DaeError> + 'a;
+
+/// What a completed run can say about itself, beyond the samples it streamed (#139).
+///
+/// Returned by [`simulate_transient_with_blocks_checkpointed`], which used to return the final
+/// checkpoint alone. A second thing a caller needs is the provenance of every `cscript` library
+/// the run loaded: a `lib=` names a file, and nothing in a netlist says what that file was
+/// compiled from or with which `-D` defines, so an artifact built at another sweep point loads
+/// cleanly and the run exits 0 with somebody else's constants inside the block.
+///
+/// This engine does **not** judge whether the netlist and the artifact agree — it cannot,
+/// without knowing the netlist's own parameters, and a false refusal on a correct deck would be
+/// worse than the silence it replaced (#139 records why option 1 was refused). It reports. What
+/// that buys is that a mismatch leaves a trace for everyone at once: the CLI user, an analysis
+/// script reading the manifest, and a second front end that never heard of a build record.
+///
+/// Only a run that **completed** produces one. A run that fails has loaded its libraries too,
+/// but it has no manifest to carry them and its error is the thing worth reading.
+#[derive(Debug, Default)]
+pub struct CompletedRun {
+    /// The run's final state, when [`CheckpointControl::final_snapshot`] asked for one.
+    pub final_checkpoint: Option<Checkpoint>,
+    /// Every `cscript` library this run loaded, in path order, with what each can be shown to
+    /// be — see [`LibraryProvenance`].
+    ///
+    /// Empty for a run with no `cscript` block, which is the common case and says exactly that:
+    /// nothing was loaded, so there is nothing that could disagree.
+    pub libraries: Vec<LibraryProvenance>,
+}
 
 /// [`simulate_transient_with_blocks_streamed`] plus checkpointing: optionally *starts from* a
 /// [`Checkpoint`], optionally hands one out every so often, and optionally returns the run's
@@ -2137,7 +2167,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
     // above do: this is the entry point a reporting caller uses.
     mut on_report: impl FnMut(BlockReport),
     mut on_step: impl FnMut(f64, OperatingPoint, BTreeMap<String, SignalValue>) -> Result<(), DaeError>,
-) -> Result<Option<Checkpoint>, DaeError> {
+) -> Result<CompletedRun, DaeError> {
     // Before anything is parsed or solved: a capture declared `after=error` that does not reach
     // the end of this run. Every other entry point delegates here, so one call covers them all.
     check_wave_coverage(blocks, t_final)?;
@@ -3200,10 +3230,20 @@ pub fn simulate_transient_with_blocks_checkpointed(
             dt_next_final = Some(dt_next);
         }
     }
+    // Read once, here, rather than per block call: the registry caches by path, so this is
+    // every distinct library the run actually loaded -- not one entry per block that used one.
+    let libraries = cscript_registry
+        .loaded()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
     if !checkpoints.final_snapshot {
-        return Ok(None);
+        return Ok(CompletedRun {
+            final_checkpoint: None,
+            libraries,
+        });
     }
-    snapshot(
+    let final_checkpoint = snapshot(
         &block_states,
         t,
         accepted_steps,
@@ -3218,8 +3258,11 @@ pub fn simulate_transient_with_blocks_checkpointed(
         &prev_segments,
         &prev_gate_states,
         &prev_outputs,
-    )
-    .map(Some)
+    )?;
+    Ok(CompletedRun {
+        final_checkpoint: Some(final_checkpoint),
+        libraries,
+    })
 }
 
 /// Every block's own state as a [`BlockSnapshot`], in block order — see `checkpoint`'s own

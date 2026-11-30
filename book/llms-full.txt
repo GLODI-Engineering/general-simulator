@@ -4784,6 +4784,60 @@ dropped — a nameless event is not something anyone can act on, and inventing a
 word in the author's mouth. A report with no *message* is kept: the name is what happened, the
 message only explains it.
 
+## What the run says about the library it loaded
+
+A `lib=` names a file. Nothing in the netlist says what that file was **compiled from**, or with
+which `-D` defines — and a C block is routinely rebuilt per operating point with defines derived
+from the same parameters that generated the deck. So a library built last week, on another branch
+or at another sweep point is newer than every source, loads cleanly, and the run exits 0 with
+somebody else's constants inside the block.
+
+Every run therefore says what it loaded:
+
+```text
+--- libraries ---
+  ./libgain -> ./libgain.so
+      build record:
+        {
+          "step": "gain",
+          "artifact": "libgain.so",
+          "defines": ["K_GAIN=3", "FSW=250000"]
+        }
+```
+
+Three things are in that block and each is there for a reason:
+
+- **what the netlist declared** and **what actually loaded**, because for a bare stem they
+  differ: `lib=./gain` is `./libgain.so` here and `gain.dll` elsewhere, and which candidate
+  answered is exactly what a reader cannot reconstruct afterwards.
+- **the build record beside the artifact**, verbatim. A build that writes
+  `<artifact>.gsim-build.json` carrying its resolved defines gets them reproduced here in full,
+  so a mismatch can be read off the log rather than guessed at. No record is the ordinary case
+  for a hand-compiled library and is stated as `no build record beside the artifact`, not left as
+  an absence you have to notice.
+
+A deck that declares a `kind=rule` card also gets a `"record": "library"` line per artifact in
+`events.jsonl`, next to its events and its per-rule summaries, which is what an analysis script
+reads. A deck with no rules writes no event files at all, so the run log is the surface that
+always carries it.
+
+**The engine does not judge this.** It cannot: a block card's `key=value` is not
+`.param`-substituted and the CLI never reads the sheet's `parameter_defaults`, so the engine
+knows only half of what it would have to compare — and a false refusal on a correct deck is worse
+than the silence it replaced. It writes down what can be known. A front end is free to check
+before starting a run (the editor does), and the difference is that this record cannot be
+bypassed: a run from the command line leaves the same evidence as a run from an editor.
+
+A library that loaded is **not a finding**. It carries no severity, so it never reaches
+`--fail-on` and never changes an exit code.
+
+**Ask the binary whether it leaves this evidence**, rather than inferring it from a version:
+
+```bash
+general-simulator --capabilities | grep cscript_provenance
+cscript_provenance=log,events
+```
+
 
 <!-- User Guide / The Python escape hatch -->
 
@@ -11984,7 +12038,7 @@ happened.
 | `rule` | the rule's name, as the deck spells it | yes |
 | `target` | the component, switch or signal watched — an **L0 name** | yes |
 | `record` | `event` — what shape this line is, so a reader never discriminates on a missing field | yes |
-| `kind` | `enter`, `leave`, `instant` | yes |
+| `kind` | `enter`, `leave`, `instant`, `report` | yes |
 | `severity` | `info`, `warning`, `error`, `fatal` | yes |
 | `action` | what was actually **done**, which is not always what the rule asked for | yes |
 | `value`, `limit` | what the rule compared | yes |
@@ -12023,10 +12077,44 @@ discarded), `suppressed` (records a `max_events` budget kept out of the log), `t
 `missing_samples` above zero means the rule was partly or wholly **blind**, which a displayer must
 not render as a pass. `filtered` above zero means the hold time is hiding something.
 
+### The loaded-library record
+
+One record per shared library the run loaded, tagged `"record": "library"`:
+
+```json
+{"record": "library", "declared": "./gain", "resolved": "/w/libgain.so",
+ "build_record": "{\"artifact\":\"libgain.so\",\"defines\":[\"K_GAIN=3\"]}"}
+```
+
+| Field | Meaning | Required |
+|---|---|---|
+| `record` | `library` | yes |
+| `declared` | the `lib=` as the netlist wrote it | yes |
+| `resolved` | the candidate that actually loaded — not the same thing for a bare stem | yes |
+| `build_record` | the `<artifact>.gsim-build.json` found beside it, **verbatim text** | no (absent = none was there) |
+
+1. **It is not an event**, which is why it is a third shape rather than a `kind`. An event has a
+   time, a severity and an action; a library that loaded has none of the three, and writing
+   `time 0.0` with a severity nobody chose would be a claim the engine cannot make. It therefore
+   never reaches `--fail-on` and never changes an exit code.
+2. **The engine reports; it does not judge.** Whether the artifact and the netlist agree is not
+   a question it can answer — it knows only half the netlist's own parameters — and a false
+   refusal on a correct deck would be worse than the silence it replaced. What this buys is that
+   a mismatch leaves a trace for every caller at once, including one that performed no check.
+3. **`build_record` is text, not an object.** It is reproduced exactly as it was found, parsed by
+   nobody, because a record this engine could not parse is still evidence worth putting in front
+   of a human — and refusing a run over a malformed diagnostic would turn a diagnostic into an
+   outage.
+4. **One record per artifact, not per block.** Two blocks sharing a library produce one line: the
+   question is about the file.
+5. A run that loaded nothing writes no such record, and its log is unchanged.
+
 **Status today:** written to `<netlist stem>.events.jsonl` (one JSON object per line) and
 `<netlist stem>.events.txt` — or wherever `--events <path>` / `--events-text <path>` ask for them,
-independently — plus the console for anything whose action earns it. Both shapes are tagged:
-every line carries `record`, `"event"` or `"summary"`, as its first field.
+independently — plus the console for anything whose action earns it. All three shapes are tagged:
+every line carries `record`, `"event"`, `"summary"` or `"library"`, as its first field. The
+library block is also written to the run log unconditionally, because a deck with no `kind=rule`
+card has no event files at all and the run log is the one surface every caller has.
 
 ---
 

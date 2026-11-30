@@ -111,7 +111,7 @@ fn run(
     Ok((
         rows,
         mid.into_inner(),
-        last.expect("final_snapshot was requested"),
+        last.final_checkpoint.expect("final_snapshot was requested"),
     ))
 }
 
@@ -315,7 +315,7 @@ fn resuming_past_t_final_is_an_empty_run() {
         |_, _, _| Ok(()),
     )
     .unwrap();
-    assert!(none.is_none());
+    assert!(none.final_checkpoint.is_none());
 }
 
 /// A `kind=pyblock`'s own state object rides along as `pickle` bytes: a split run through the
@@ -366,6 +366,7 @@ fn a_pyblock_state_round_trips_through_pickle() {
             },
         )
         .unwrap()
+        .final_checkpoint
         .unwrap();
         (rows, last)
     };
@@ -454,7 +455,7 @@ fn run_deck(
             Ok(())
         },
     )?;
-    Ok((rows, last))
+    Ok((rows, last.final_checkpoint))
 }
 
 /// The same split-run identity as the built-in blocks, on a `cscript` whose library exports
