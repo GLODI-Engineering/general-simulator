@@ -316,15 +316,21 @@ fn help_mentions_the_header_flag() {
 #[test]
 fn capabilities_says_what_a_cscript_block_may_report() {
     let (_, stdout, _) = run(&["--capabilities"]);
+    // Both halves of #65 are delivered now, and the key says so. It moved from `watch` to
+    // `watch,event` in the same commit that wired the second -- a capability and the behaviour
+    // behind it cannot be allowed to drift, since the whole point of the key is that a caller
+    // trusts it instead of guessing from a version number.
+    let reported = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("cscript_report="))
+        .expect("--capabilities says what a cscript block may report");
+    let kinds: Vec<&str> = reported.split(',').collect();
     assert!(
-        stdout.lines().any(|line| line == "cscript_report=watch"),
-        "--capabilities does not say that watching is delivered: {stdout}"
+        kinds.contains(&"watch"),
+        "watching is not advertised: {stdout}"
     );
-    // `event` is the second half of #65 and is not delivered. Listing it would promise
-    // something that does nothing, which is worse than not listing it: the header's
-    // `gsim_event` checks for the null pointer this engine passes and stays silent.
     assert!(
-        !stdout.contains("cscript_report=watch,event"),
-        "--capabilities promises event delivery, which this binary does not do: {stdout}"
+        kinds.contains(&"event"),
+        "reporting is not advertised: {stdout}"
     );
 }

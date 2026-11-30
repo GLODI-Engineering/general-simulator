@@ -1400,6 +1400,50 @@ pub struct EventPaths {
     pub text: Option<PathBuf>,
 }
 
+/// A block's own report, as the one record shape every output here already reads (#65).
+///
+/// Deliberately not a new kind of thing. `target` is the block, `rule` is the name the block
+/// passed, and the severity is the block's — so `--fail-on`, the console, `events.jsonl` and the
+/// end-of-run summary all work on it unchanged, and a reader does not have to learn a second
+/// vocabulary for "something a block noticed".
+///
+/// The **action** is `Log`, always, and that is the design rather than a default. A block that
+/// could say "stop the run" would be deciding policy for a deck it cannot see, and the same
+/// library is used by different decks. What to do about a report is the deck's to say, through
+/// an ordinary rule written against the block.
+pub fn block_report_event(
+    report: &dae_runtime::BlockReport,
+    severity: Severity,
+    step: usize,
+    t: f64,
+) -> EventRecord {
+    EventRecord {
+        time: t,
+        step,
+        step_time: t,
+        rule: report.name.clone(),
+        target: report.block.clone(),
+        kind: gsim_rules::EventKind::Report,
+        severity,
+        action: Action::Log,
+        // A report is not a comparison, so there is no value and no limit. Zero rather than a
+        // sentinel: a reader of the JSONL sees the `kind` and the absent `limit` semantics
+        // already, and NaN in a numeric column is the thing `finite` exists to catch.
+        value: 0.0,
+        limit: 0.0,
+        duration: None,
+        peak: None,
+        peak_time: None,
+        truncated: false,
+        detail: if report.message.is_empty() {
+            None
+        } else {
+            Some(report.message.clone())
+        },
+        unit: String::new(),
+    }
+}
+
 impl Reporter {
     /// `stem` is the netlist path: with neither override in `paths`, the two files land beside it
     /// as `<stem>.events.jsonl` and `<stem>.events.txt`, the same convention `kind=measure` uses

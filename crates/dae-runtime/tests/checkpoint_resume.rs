@@ -101,6 +101,8 @@ fn run(
             on_checkpoint: every.map(|_| &mut sink as &mut dae_runtime::CheckpointSink<'_>),
             final_snapshot: true,
         },
+        // Reports are not this file's subject: these tests are about checkpoint and resume.
+        |_report| {},
         |t, p, o| {
             rows.push(row(t, p, o));
             Ok(())
@@ -267,6 +269,7 @@ fn resuming_into_a_different_deck_is_refused() {
             resume: Some(&ckpt),
             ..CheckpointControl::default()
         },
+        |_report| {},
         |_, _, _| Ok(()),
     )
     .unwrap_err();
@@ -308,6 +311,7 @@ fn resuming_past_t_final_is_an_empty_run() {
         TimeStep::Fixed(2e-7),
         1_000_000,
         CheckpointControl::default(),
+        |_report| {},
         |_, _, _| Ok(()),
     )
     .unwrap();
@@ -354,6 +358,8 @@ fn a_pyblock_state_round_trips_through_pickle() {
                 final_snapshot: true,
                 ..CheckpointControl::default()
             },
+            // Reports are not this file's subject: these tests are about checkpoint and resume.
+            |_report| {},
             |t, p, o| {
                 rows.push(row(t, p, o));
                 Ok(())
@@ -441,6 +447,8 @@ fn run_deck(
             final_snapshot,
             ..CheckpointControl::default()
         },
+        // Reports are not this file's subject: these tests are about checkpoint and resume.
+        |_report| {},
         |t, p, o| {
             rows.push(row(t, p, o));
             Ok(())

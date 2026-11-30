@@ -1171,6 +1171,21 @@ struct HostTable {
     watch: Option<extern "C" fn(*mut c_void, *const c_char, f64)>,
 }
 
+/// One thing a block reported, as it crossed the boundary (#65).
+///
+/// Severity is the block's; the **action** is not. A block that said "stop the run" would be
+/// deciding policy for a deck it cannot see, and the same library is used by different decks —
+/// so this carries what was observed and the deck decides what to do about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockReport {
+    /// `GSIM_INFO`, `GSIM_WARNING` or `GSIM_ERROR` as the block passed it. Mapped by the
+    /// caller, which owns the vocabulary its log is written in.
+    pub severity: i32,
+    /// What the block called this observation. Becomes a rule name in the log.
+    pub name: String,
+    pub message: String,
+}
+
 /// Where a block's published values land until the engine takes them.
 ///
 /// Owned by the registry and never moved, so the pointer handed to C stays valid for the whole
@@ -1178,11 +1193,22 @@ struct HostTable {
 #[derive(Debug, Default)]
 pub struct WatchSink {
     published: std::cell::RefCell<Vec<(String, f64)>>,
+    reported: std::cell::RefCell<Vec<BlockReport>>,
 }
 
 impl WatchSink {
     fn push(&self, name: String, value: f64) {
         self.published.borrow_mut().push((name, value));
+    }
+
+    fn report(&self, report: BlockReport) {
+        self.reported.borrow_mut().push(report);
+    }
+
+    /// Take everything reported since the last drain — see [`Self::drain`] for why the host
+    /// holds these rather than the block.
+    pub fn drain_reports(&self) -> Vec<BlockReport> {
+        std::mem::take(&mut *self.reported.borrow_mut())
     }
 
     /// Take everything published since the last drain.
@@ -1220,6 +1246,45 @@ extern "C" fn watch_trampoline(ctx: *mut c_void, name: *const c_char, value: f64
     }
 }
 
+/// What `event` does: copy both strings out of C's memory and record them.
+///
+/// Same contract as [`watch_trampoline`]: the strings are borrowed for the call and copied
+/// here. A message that is not UTF-8 is replaced rather than dropped — unlike a watched value,
+/// a report with a mangled message is still a report that something happened, and losing it
+/// entirely would hide the event to protect its text.
+extern "C" fn event_trampoline(
+    ctx: *mut c_void,
+    severity: c_int,
+    name: *const c_char,
+    message: *const c_char,
+) {
+    if ctx.is_null() || name.is_null() {
+        return;
+    }
+    // SAFETY: as `watch_trampoline` — `ctx` is the registry-owned sink this crate handed over,
+    // and the call is synchronous from inside a call this crate made.
+    let sink = unsafe { &*(ctx as *const WatchSink) };
+    let text = |pointer: *const c_char| -> Option<String> {
+        if pointer.is_null() {
+            return None;
+        }
+        // SAFETY: the header specifies a NUL-terminated string owned for the call's duration.
+        Some(
+            unsafe { std::ffi::CStr::from_ptr(pointer) }
+                .to_string_lossy()
+                .into_owned(),
+        )
+    };
+    let Some(name) = text(name).filter(|n| !n.is_empty()) else {
+        return;
+    };
+    sink.report(BlockReport {
+        severity,
+        name,
+        message: text(message).unwrap_or_default(),
+    });
+}
+
 #[derive(Default)]
 pub struct CScriptRegistry {
     libraries: BTreeMap<PathBuf, Arc<CScriptLibrary>>,
@@ -1235,6 +1300,15 @@ impl CScriptLibrary {
 }
 
 impl CScriptRegistry {
+    /// Everything this run's blocks have reported since the last call (#65).
+    ///
+    /// Drained by the engine after each block call, like [`Self::drain_watches`], and for the
+    /// same reason: a rejected adaptive step re-runs the block graph, so a report has to be
+    /// held until the step it belongs to is accepted.
+    pub fn drain_reports(&self) -> Vec<BlockReport> {
+        self.sink.drain_reports()
+    }
+
     /// Everything this run's blocks have published since the last call (#65).
     ///
     /// Drained by the engine after each block call, and kept only for a step it accepts: see
@@ -1275,10 +1349,7 @@ impl CScriptRegistry {
                 let table = HostTable {
                     abi: HOST_ABI,
                     ctx: &*self.sink as *const WatchSink as *mut c_void,
-                    // Reserved. The header's `gsim_event` checks for null and does nothing, so
-                    // a block that calls it builds and runs against this engine unharmed --
-                    // rather than reporting into a void that silently swallows it.
-                    event: None,
+                    event: Some(event_trampoline),
                     watch: Some(watch_trampoline),
                 };
                 // SAFETY: the table is borrowed for this call only -- the header specifies that

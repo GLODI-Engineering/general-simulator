@@ -548,10 +548,52 @@ step, see it either way. A declared form that reserves a column is the natural n
 
 ```bash
 general-simulator --capabilities | grep cscript_report
-cscript_report=watch
+cscript_report=watch,event
 ```
 
-`gsim_event(severity, name, message)` — a block reporting something into the same event log a
-`kind=rule` card writes to — is the other half of this and is **not** delivered yet. The header
-declares it, and this engine passes a null pointer for it, so a source that calls it builds and
-runs unharmed and simply says nothing. The key above will name it when it does.
+## Reporting something, rather than publishing a number
+
+A watched value is a number a rule bounds. Sometimes a block has noticed something that is not
+a number at all — a state machine refusing a transition, an estimate crossing a knee, a lookup
+falling off the end of its table. `gsim_event` says so:
+
+```c
+if (flux > knee) {
+  gsim_event(GSIM_ERROR, "flux_saturation", "estimated flux is above the knee");
+}
+```
+
+```text
+[10.0000 us] ERROR G1.flux_saturation said  estimated flux is above the knee
+```
+
+It is **not a new kind of thing**. The report goes into the same event log a `kind=rule` card
+writes to, with the same severities, so `--fail-on`, `events.jsonl`, the console and the
+end-of-run summary all work on it unchanged — and an `error` a block reported fails the run
+exactly as an `error` a rule found does, **even in a deck with no rules at all**.
+
+The block's name is the target and nothing is asked of the author: the engine calls one block at
+a time, so whatever arrives after a call came from the block that just ran.
+
+### What a report does not carry
+
+A severity, a name and a message. **Not an action.** A block that could say "stop the run" would
+be deciding policy for a deck it cannot see, and the same library gets used by different decks —
+so what to do about a report is the deck's to say, through an ordinary rule written against the
+block.
+
+And no value or limit, because nothing was compared. A report prints as `said`, not as
+`at 0.0000 limit 0.0000`, which would be claiming a comparison that never happened.
+
+### Severity
+
+`GSIM_INFO`, `GSIM_WARNING`, `GSIM_ERROR` — the engine's own rule severities, so a report sits
+in the same ordering `--fail-on` reads.
+
+### The same rules as watching
+
+A rejected adaptive step reports nothing: the engine holds what a block said until the step it
+belongs to is accepted, because the block cannot know which it was. A report with no name is
+dropped — a nameless event is not something anyone can act on, and inventing a name would put a
+word in the author's mouth. A report with no *message* is kept: the name is what happened, the
+message only explains it.

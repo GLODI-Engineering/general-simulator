@@ -930,6 +930,24 @@ fn earliest_next_event_dt(
         })
 }
 
+/// Something a `cscript` block reported during a step, attributed to the block (#65).
+///
+/// The engine calls one block at a time, so whatever the sink holds after a call came from the
+/// block that just ran — the author writes `gsim_event(GSIM_WARNING, "flux", "...")` and never
+/// has to name themselves.
+///
+/// Severity is the block's; the **action** is not. A block saying "stop the run" would decide
+/// policy for a deck it cannot see, and the same library is used by different decks. The caller
+/// maps this onto whatever vocabulary its log is written in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockReport {
+    pub block: String,
+    /// `GSIM_INFO` (0), `GSIM_WARNING` (1) or `GSIM_ERROR` (2), as the block passed it.
+    pub severity: i32,
+    pub name: String,
+    pub message: String,
+}
+
 /// What one evaluation of the block graph needs beyond the blocks themselves.
 ///
 /// Grouped rather than passed one by one: these five travel together, every caller has all of
@@ -951,7 +969,7 @@ fn evaluate_blocks(
     order: &[usize],
     block_states: &mut [BlockState],
     step: StepInputs<'_>,
-) -> Result<BTreeMap<String, SignalValue>, DaeError> {
+) -> Result<(BTreeMap<String, SignalValue>, Vec<BlockReport>), DaeError> {
     let StepInputs {
         point_prev,
         prev_outputs,
@@ -960,6 +978,10 @@ fn evaluate_blocks(
         cscript_registry,
     } = step;
     let mut outputs: BTreeMap<String, SignalValue> = BTreeMap::new();
+    // Carried out beside the outputs rather than through a channel of their own, so a report
+    // and the step it belongs to cannot be separated: only an accepted step's map reaches
+    // `on_step`, and these travel with it.
+    let mut reports: Vec<BlockReport> = Vec::new();
     let resolve = |outputs: &BTreeMap<String, SignalValue>,
                    signal: &Signal|
      -> Result<SignalValue, DaeError> {
@@ -1554,6 +1576,16 @@ fn evaluate_blocks(
                         outputs
                             .insert(format!("{}.{name}", block.name), SignalValue::Scalar(value));
                     }
+                    // And anything it *said*, attributed to it because the engine calls one
+                    // block at a time and this is immediately after its own call.
+                    reports.extend(cscript_registry.drain_reports().into_iter().map(|r| {
+                        BlockReport {
+                            block: block.name.clone(),
+                            severity: r.severity,
+                            name: r.name,
+                            message: r.message,
+                        }
+                    }));
                 }
                 // The primary value (this block's own name) is last_output[0], inserted below
                 // like every other block; any additional declared output_names are inserted
@@ -1860,7 +1892,7 @@ fn evaluate_blocks(
         };
         outputs.insert(block.name.clone(), value);
     }
-    Ok(outputs)
+    Ok((outputs, reports))
 }
 
 /// Rejects a `kind=sig2phys` converter that was *wired into* the physical network — i.e. a block
@@ -2042,6 +2074,9 @@ pub fn simulate_transient_with_blocks_streamed(
         step,
         max_adaptive_steps,
         CheckpointControl::default(),
+        // This wrapper has no caller that wants a block's reports: it exists for the callers
+        // that predate them, and adding the parameter here would ripple into every one.
+        |_| {},
         on_step,
     )
     .map(|_| ())
@@ -2093,6 +2128,14 @@ pub fn simulate_transient_with_blocks_checkpointed(
     step: TimeStep,
     max_adaptive_steps: usize,
     mut checkpoints: CheckpointControl<'_>,
+    // What a `cscript` block said during this step (#65), delivered **only for a step that is
+    // accepted** and immediately before `on_step` for it. A rejected adaptive step re-runs the
+    // whole block graph, so a report delivered as it happened would describe a step that never
+    // took place -- and the block cannot know which it was, while this loop can.
+    //
+    // A caller with nothing to do with reports passes `|_| {}`, which is what the two wrappers
+    // above do: this is the entry point a reporting caller uses.
+    mut on_report: impl FnMut(BlockReport),
     mut on_step: impl FnMut(f64, OperatingPoint, BTreeMap<String, SignalValue>) -> Result<(), DaeError>,
 ) -> Result<Option<Checkpoint>, DaeError> {
     // Before anything is parsed or solved: a capture declared `after=error` that does not reach
@@ -2892,7 +2935,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
             for _ in 0..steps {
                 t += dt;
 
-                let outputs = evaluate_blocks(
+                let (outputs, reports) = evaluate_blocks(
                     blocks,
                     &order,
                     &mut block_states,
@@ -2961,6 +3004,9 @@ pub fn simulate_transient_with_blocks_checkpointed(
                 x_prev3 = x_prev_prev.replace(std::mem::replace(&mut x_prev, point.x.clone()));
                 point_prev = point.clone();
                 prev_outputs = outputs.clone();
+                for report in reports {
+                    on_report(report);
+                }
                 match on_step(t, point, outputs) {
                     Ok(()) => {}
                     // A cooperative stop: leave the loop the ordinary way so the final
@@ -3020,7 +3066,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
                 loop {
                     let mut trial_block_states = block_states.clone();
                     let t_candidate = t + dt;
-                    let outputs = evaluate_blocks(
+                    let (outputs, reports) = evaluate_blocks(
                         blocks,
                         &order,
                         &mut trial_block_states,
@@ -3104,6 +3150,9 @@ pub fn simulate_transient_with_blocks_checkpointed(
                     x_prev3 = x_prev_prev
                         .replace(std::mem::replace(&mut x_prev, attempt.point.x.clone()));
                     point_prev = attempt.point.clone();
+                    for report in reports {
+                        on_report(report);
+                    }
                     match on_step(t, attempt.point, outputs) {
                         Ok(()) => {}
                         Err(DaeError::StopRequested) => {

@@ -1250,6 +1250,16 @@ fn run_transient_streamed(
             event_paths,
         )?)
     };
+    // A `cscript` block's own reports (#65), handed over immediately before `on_step` for the
+    // step they belong to. A `RefCell` because two closures need them -- the one that receives
+    // them and the one that records them -- and the run loop calls them in that order on the
+    // same thread.
+    let block_reports: std::cell::RefCell<Vec<dae_runtime::BlockReport>> =
+        std::cell::RefCell::new(Vec::new());
+    // The worst severity a block reported, kept beside the reporter's own because a deck may
+    // have a reporting block and no `kind=rule` card at all -- and `--fail-on error` must still
+    // mean what it says when the error came from a block.
+    let mut worst_reported: Option<gsim_rules::Severity> = None;
     let mut steps_seen: usize = 0;
     // The unknown that went non-finite first, once one has. Held outside the step closure so
     // the run can report it after the loop, beside a rule stop.
@@ -1344,6 +1354,32 @@ fn run_transient_streamed(
                     reporter.record(&record).map_err(DaeError::Io)?;
                 }
                 non_finite = Some((name, steps_seen, t));
+            }
+        }
+
+        // What the step's blocks said (#65), before the rules see the step: a block's report is
+        // an observation about this step, and reading it after a rule fired on the same step
+        // would put the two in the wrong order in the log.
+        for report in block_reports.borrow_mut().drain(..) {
+            let severity = match report.severity {
+                0 => gsim_rules::Severity::Info,
+                1 => gsim_rules::Severity::Warning,
+                _ => gsim_rules::Severity::Error,
+            };
+            worst_reported = Some(match worst_reported {
+                Some(worst) => worst.max(severity),
+                None => severity,
+            });
+            let event = rules::block_report_event(&report, severity, steps_seen, t);
+            match &mut reporter {
+                // Through the reporter when the deck has one: the log, the console and the
+                // worst-severity tally are all its business, and a block's report is not a
+                // different kind of thing from a rule's.
+                Some(reporter) => reporter.record(&event).map_err(DaeError::Io)?,
+                // And to the console when it has not. A deck with a reporting block and no
+                // rules would otherwise have its blocks talking into nothing, which is the
+                // failure this whole facility exists to end.
+                None => eprintln!("{}", event.console_line()),
             }
         }
 
@@ -1442,6 +1478,7 @@ fn run_transient_streamed(
                     .map(|_| &mut write_checkpoint as &mut CheckpointSink<'_>),
                 final_snapshot: checkpoints.out.is_some(),
             },
+            |report| block_reports.borrow_mut().push(report),
             &mut on_step,
         )
     }
@@ -1556,7 +1593,13 @@ fn run_transient_streamed(
         eprintln!("stopped by rule '{name}'");
         return Ok(exit::STOPPED_BY_RULE);
     }
-    match reporter.as_ref().and_then(|r| r.worst) {
+    // A block's own reports count towards `--fail-on` exactly as a rule's do, including when
+    // the deck declares no rules and so has no reporter to tally them.
+    let worst = [reporter.as_ref().and_then(|r| r.worst), worst_reported]
+        .into_iter()
+        .flatten()
+        .max();
+    match worst {
         Some(severity) if severity >= fail_on => Ok(exit::RULE_ERROR),
         _ => Ok(exit::OK),
     }
@@ -1698,10 +1741,11 @@ fn capabilities() -> String {
         "cscript_header=embedded".to_string(),
         // What a `cscript` block may report back (#65), so a front end and a block author can
         // ask rather than assume. `watch` is a published named scalar an ordinary rule can
-        // bound; `event` is not delivered yet and is deliberately absent rather than listed as
-        // something that silently does nothing. A reader that does not know the key is
-        // unaffected, which is what this format is for.
-        "cscript_report=watch".to_string(),
+        // bound; `event` is an observation that reaches the same log a `kind=rule` card writes
+        // to. A reader that does not know the key is unaffected, which is what this format is
+        // for -- and a reader that does can tell a binary which delivers both from one which
+        // delivers only the first.
+        "cscript_report=watch,event".to_string(),
     ]
     .into_iter()
     .chain(cscript_include_dir().map(|dir| format!("cscript_include={}", dir.display())))
