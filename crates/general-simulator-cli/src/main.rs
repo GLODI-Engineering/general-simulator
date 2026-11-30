@@ -1448,7 +1448,7 @@ fn run_transient_streamed(
         Ok(())
     };
 
-    let final_checkpoint = if plain {
+    let completed = if plain {
         // The plain solver hands its step back by reference and has no block outputs, so the
         // closure sees an empty map -- exactly what it would have seen from the block-graph
         // solver on a deck with no blocks. One clone per step, where the old buffered path
@@ -1456,7 +1456,9 @@ fn run_transient_streamed(
         simulate_transient_streamed(netlist, dialect, diodes, None, t_final, step, |t, point| {
             on_step(t, point.clone(), BTreeMap::new())
         })
-        .map(|()| None)
+        // No blocks, so nothing was loaded and no checkpoint was asked for: the plain solver
+        // predates both.
+        .map(|()| dae_runtime::CompletedRun::default())
     } else {
         simulate_transient_with_blocks_checkpointed(
             netlist,
@@ -1483,6 +1485,27 @@ fn run_transient_streamed(
         )
     }
     .map_err(|e| dae_message(&e))?;
+    let final_checkpoint = completed.final_checkpoint;
+
+    // What the run loaded, before the rules table, because it says what *ran* and the table is
+    // the verdict on it (#139). A `lib=` names a file and nothing in the netlist says what that
+    // file was compiled from or with which `-D` defines, so an artifact built at another sweep
+    // point loads cleanly and the run exits 0 with somebody else's constants in the block. The
+    // engine does not judge that -- it cannot, knowing only half the netlist's parameters -- it
+    // writes it down, which is what no front end's check can be bypassed out of.
+    let loaded: Vec<gsim_rules::LoadedLibrary> = completed
+        .libraries
+        .iter()
+        .map(rules::loaded_library)
+        .collect();
+    if !loaded.is_empty() {
+        // The console unconditionally: the run log is the one surface every caller has, and a
+        // deck with no `kind=rule` card has no event files to write into at all.
+        eprint!("{}", gsim_rules::libraries_report(&loaded));
+        if let Some(reporter) = &mut reporter {
+            reporter.record_libraries(&loaded)?;
+        }
+    }
 
     // Close every rule out before the files are flushed, so a violation still in progress when
     // the run ended is reported as a truncated leave rather than vanishing, and the summary
@@ -1746,6 +1769,14 @@ fn capabilities() -> String {
         // for -- and a reader that does can tell a binary which delivers both from one which
         // delivers only the first.
         "cscript_report=watch,event".to_string(),
+        // Where this binary says which artifact a `cscript` block actually loaded (#139), so a
+        // front end can ask rather than assume -- the same reason `cscript_report` exists. `log`
+        // is the run log, which every caller has; `events` is a `"record": "library"` line per
+        // artifact in `events.jsonl`, which a deck declaring a `kind=rule` card gets. A front
+        // end that reads neither is unaffected; one that does can tell a binary that leaves this
+        // evidence from an older one that leaves none, and so knows whether a result it did not
+        // produce itself can be traced back to an artifact.
+        "cscript_provenance=log,events".to_string(),
     ]
     .into_iter()
     .chain(cscript_include_dir().map(|dir| format!("cscript_include={}", dir.display())))

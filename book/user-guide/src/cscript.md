@@ -597,3 +597,57 @@ belongs to is accepted, because the block cannot know which it was. A report wit
 dropped — a nameless event is not something anyone can act on, and inventing a name would put a
 word in the author's mouth. A report with no *message* is kept: the name is what happened, the
 message only explains it.
+
+## What the run says about the library it loaded
+
+A `lib=` names a file. Nothing in the netlist says what that file was **compiled from**, or with
+which `-D` defines — and a C block is routinely rebuilt per operating point with defines derived
+from the same parameters that generated the deck. So a library built last week, on another branch
+or at another sweep point is newer than every source, loads cleanly, and the run exits 0 with
+somebody else's constants inside the block.
+
+Every run therefore says what it loaded:
+
+```text
+--- libraries ---
+  ./libgain -> ./libgain.so
+      build record:
+        {
+          "step": "gain",
+          "artifact": "libgain.so",
+          "defines": ["K_GAIN=3", "FSW=250000"]
+        }
+```
+
+Three things are in that block and each is there for a reason:
+
+- **what the netlist declared** and **what actually loaded**, because for a bare stem they
+  differ: `lib=./gain` is `./libgain.so` here and `gain.dll` elsewhere, and which candidate
+  answered is exactly what a reader cannot reconstruct afterwards.
+- **the build record beside the artifact**, verbatim. A build that writes
+  `<artifact>.gsim-build.json` carrying its resolved defines gets them reproduced here in full,
+  so a mismatch can be read off the log rather than guessed at. No record is the ordinary case
+  for a hand-compiled library and is stated as `no build record beside the artifact`, not left as
+  an absence you have to notice.
+
+A deck that declares a `kind=rule` card also gets a `"record": "library"` line per artifact in
+`events.jsonl`, next to its events and its per-rule summaries, which is what an analysis script
+reads. A deck with no rules writes no event files at all, so the run log is the surface that
+always carries it.
+
+**The engine does not judge this.** It cannot: a block card's `key=value` is not
+`.param`-substituted and the CLI never reads the sheet's `parameter_defaults`, so the engine
+knows only half of what it would have to compare — and a false refusal on a correct deck is worse
+than the silence it replaced. It writes down what can be known. A front end is free to check
+before starting a run (the editor does), and the difference is that this record cannot be
+bypassed: a run from the command line leaves the same evidence as a run from an editor.
+
+A library that loaded is **not a finding**. It carries no severity, so it never reaches
+`--fail-on` and never changes an exit code.
+
+**Ask the binary whether it leaves this evidence**, rather than inferring it from a version:
+
+```bash
+general-simulator --capabilities | grep cscript_provenance
+cscript_provenance=log,events
+```

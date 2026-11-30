@@ -43,8 +43,8 @@ use general_mna::block_graph::GateBinding;
 use general_spice_core::ast::{ElementInstance, Statement};
 use general_spice_core::Dialect;
 use gsim_rules::{
-    Action, Condition, EventRecord, PeriodBoundary, PeriodMeasure, Qualifiers, Rule, RuleSummary,
-    Sample, Severity, Watch,
+    libraries_report, Action, Condition, EventRecord, LoadedLibrary, PeriodBoundary, PeriodMeasure,
+    Qualifiers, Rule, RuleSummary, Sample, Severity, Watch,
 };
 
 /// A declared power port: a voltage measured across one node pair, a current measured through
@@ -1444,6 +1444,24 @@ pub fn block_report_event(
     }
 }
 
+/// A loaded library as the record every output here already reads (#139).
+///
+/// The same shape as [`block_report_event`] above and for the same reason: `cscript-ffi`
+/// collects the evidence at load time and this crate owns how a log says things, so the
+/// translation happens once, here, rather than at each writer.
+///
+/// `PathBuf` becomes `String` through `display()`, which is lossy for a path that is not UTF-8.
+/// That is the right trade for a diagnostic: the alternative is a record that cannot be written
+/// at all for a path the loader nevertheless opened, and a lossy name in the log still sends a
+/// reader to the right file.
+pub fn loaded_library(provenance: &cscript_ffi::LibraryProvenance) -> LoadedLibrary {
+    LoadedLibrary {
+        declared: provenance.declared.display().to_string(),
+        resolved: provenance.resolved.display().to_string(),
+        build_record: provenance.build_record.clone(),
+    }
+}
+
 impl Reporter {
     /// `stem` is the netlist path: with neither override in `paths`, the two files land beside it
     /// as `<stem>.events.jsonl` and `<stem>.events.txt`, the same convention `kind=measure` uses
@@ -1491,6 +1509,33 @@ impl Reporter {
         // above the console threshold whatever its own action says.
         if event.action != Action::Log || event.severity >= self.console_at {
             eprintln!("{line}");
+        }
+        Ok(())
+    }
+
+    /// Writes the artifacts this run loaded into both event files (#139).
+    ///
+    /// Not through [`Self::record`]: that takes an [`EventRecord`], tallies a severity into
+    /// `worst` and so feeds `--fail-on`. A library that loaded is not a finding and must not
+    /// change a run's exit code — the engine reports what it loaded and leaves the judgement
+    /// out, which is the whole of #139's decision.
+    ///
+    /// The console is the caller's, not this method's: a deck with no `kind=rule` card has no
+    /// reporter at all, and the run log is the one surface every caller has, so printing it
+    /// here would make it depend on whether the deck happened to declare a rule.
+    pub fn record_libraries(&mut self, loaded: &[LoadedLibrary]) -> Result<(), String> {
+        if loaded.is_empty() {
+            return Ok(());
+        }
+        if let Some(writer) = &mut self.jsonl {
+            for library in loaded {
+                writeln!(writer, "{}", library.to_json_line())
+                    .map_err(|e| format!("writing the event log: {e}"))?;
+            }
+        }
+        if let Some(writer) = &mut self.text {
+            write!(writer, "\n{}", libraries_report(loaded))
+                .map_err(|e| format!("writing the event log: {e}"))?;
         }
         Ok(())
     }

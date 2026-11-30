@@ -43,10 +43,12 @@
 
 mod engine;
 mod event;
+mod library;
 mod rule;
 mod summary;
 
 pub use engine::{worst_severity, RuleEngine, Sample};
 pub use event::{format_magnitude, format_time, Action, EventKind, EventRecord, Severity};
+pub use library::{libraries_report, LoadedLibrary};
 pub use rule::{Condition, PeriodBoundary, PeriodMeasure, Qualifiers, Rule, Watch};
 pub use summary::RuleSummary;

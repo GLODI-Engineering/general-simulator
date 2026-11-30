@@ -194,7 +194,7 @@ happened.
 | `rule` | the rule's name, as the deck spells it | yes |
 | `target` | the component, switch or signal watched — an **L0 name** | yes |
 | `record` | `event` — what shape this line is, so a reader never discriminates on a missing field | yes |
-| `kind` | `enter`, `leave`, `instant` | yes |
+| `kind` | `enter`, `leave`, `instant`, `report` | yes |
 | `severity` | `info`, `warning`, `error`, `fatal` | yes |
 | `action` | what was actually **done**, which is not always what the rule asked for | yes |
 | `value`, `limit` | what the rule compared | yes |
@@ -233,10 +233,44 @@ discarded), `suppressed` (records a `max_events` budget kept out of the log), `t
 `missing_samples` above zero means the rule was partly or wholly **blind**, which a displayer must
 not render as a pass. `filtered` above zero means the hold time is hiding something.
 
+### The loaded-library record
+
+One record per shared library the run loaded, tagged `"record": "library"`:
+
+```json
+{"record": "library", "declared": "./gain", "resolved": "/w/libgain.so",
+ "build_record": "{\"artifact\":\"libgain.so\",\"defines\":[\"K_GAIN=3\"]}"}
+```
+
+| Field | Meaning | Required |
+|---|---|---|
+| `record` | `library` | yes |
+| `declared` | the `lib=` as the netlist wrote it | yes |
+| `resolved` | the candidate that actually loaded — not the same thing for a bare stem | yes |
+| `build_record` | the `<artifact>.gsim-build.json` found beside it, **verbatim text** | no (absent = none was there) |
+
+1. **It is not an event**, which is why it is a third shape rather than a `kind`. An event has a
+   time, a severity and an action; a library that loaded has none of the three, and writing
+   `time 0.0` with a severity nobody chose would be a claim the engine cannot make. It therefore
+   never reaches `--fail-on` and never changes an exit code.
+2. **The engine reports; it does not judge.** Whether the artifact and the netlist agree is not
+   a question it can answer — it knows only half the netlist's own parameters — and a false
+   refusal on a correct deck would be worse than the silence it replaced. What this buys is that
+   a mismatch leaves a trace for every caller at once, including one that performed no check.
+3. **`build_record` is text, not an object.** It is reproduced exactly as it was found, parsed by
+   nobody, because a record this engine could not parse is still evidence worth putting in front
+   of a human — and refusing a run over a malformed diagnostic would turn a diagnostic into an
+   outage.
+4. **One record per artifact, not per block.** Two blocks sharing a library produce one line: the
+   question is about the file.
+5. A run that loaded nothing writes no such record, and its log is unchanged.
+
 **Status today:** written to `<netlist stem>.events.jsonl` (one JSON object per line) and
 `<netlist stem>.events.txt` — or wherever `--events <path>` / `--events-text <path>` ask for them,
-independently — plus the console for anything whose action earns it. Both shapes are tagged:
-every line carries `record`, `"event"` or `"summary"`, as its first field.
+independently — plus the console for anything whose action earns it. All three shapes are tagged:
+every line carries `record`, `"event"`, `"summary"` or `"library"`, as its first field. The
+library block is also written to the run log unconditionally, because a deck with no `kind=rule`
+card has no event files at all and the run log is the one surface every caller has.
 
 ---
 
