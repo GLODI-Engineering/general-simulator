@@ -104,3 +104,30 @@ def run_all(module):
     print(f"\n{len(fns) - len(failures)}/{len(fns)} passed")
     if failures:
         raise SystemExit(1)
+
+
+# The sentences the Component Reference quotes for the two vector-shape errors, exactly as the
+# CLI prints them.
+#
+# They live here, in one place, because `general-mna`'s `BlockKind` doc comments quote them and
+# those comments are generated into `book/user-guide/src/component-reference.md`. #59 is what
+# happens without this: the doc comments quoted the Rust `Debug` spelling
+# (`VectorSignalSizeMismatch { block: "<name>", ... }`), `GLODI-Engineering/general-simulator#121`
+# gave `DaeError` a real `Display`, and nothing failed -- because every assertion here checked
+# only `"VectorSignalSizeMismatch" in stderr` and a fragment. A documented sentence that no
+# test compares against the printed one is prose, and drifts.
+VECTOR_NOT_SUPPORTED = "was handed a vector signal, and it only reads scalars"
+VECTOR_SIZE_MISMATCH = "was handed a vector signal of the wrong length -- expected: {expected}, got: {got}"
+
+
+def assert_vector_not_supported(stderr, block):
+    """The whole line a user sees for a Vector handed to a scalar-only block."""
+    expected = f"VectorSignalNotSupported: block `{block}` {VECTOR_NOT_SUPPORTED}"
+    assert expected in stderr, f"expected {expected!r} in:\n{stderr}"
+
+
+def assert_vector_size_mismatch(stderr, block, expected_len, got_len):
+    """The whole line a user sees for Vectors whose lengths disagree."""
+    tail = VECTOR_SIZE_MISMATCH.format(expected=expected_len, got=got_len)
+    expected = f"VectorSignalSizeMismatch: block `{block}` {tail}"
+    assert expected in stderr, f"expected {expected!r} in:\n{stderr}"
