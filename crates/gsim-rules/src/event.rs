@@ -61,6 +61,14 @@ pub enum EventKind {
     /// A condition with no duration -- it was true at one instant and the question of when it
     /// stops does not arise.
     Instant,
+    /// Something a block **said**, rather than a condition anything compared (#65).
+    ///
+    /// A `cscript` block calling `gsim_event` is reporting an observation it alone could make:
+    /// an estimated flux above a knee, a state machine refusing a transition. There is no value
+    /// and no limit, because nothing was compared -- and a record that printed `at 0.0000 limit
+    /// 0.0000` would be claiming a comparison that did not happen, which is the kind of
+    /// confident wrong statement this crate exists to avoid.
+    Report,
 }
 
 /// One thing that happened, in the form every output reads.
@@ -190,10 +198,25 @@ impl EventRecord {
                 format!("{}{unit}", format_magnitude(value))
             }
         };
+        // A report has no numbers, so it prints none: the block's name, what it called the
+        // observation, and what it said.
+        if self.kind == EventKind::Report {
+            let mut line = format!(
+                "[{:>9}] {} {:<18} said",
+                format_time(self.time),
+                self.severity.label(),
+                format!("{}.{}", self.target, self.rule),
+            );
+            if let Some(detail) = &self.detail {
+                line.push_str(&format!("  {detail}"));
+            }
+            return line;
+        }
         let kind = match self.kind {
             EventKind::Enter => "enter",
             EventKind::Leave => "leave",
             EventKind::Instant => "at",
+            EventKind::Report => unreachable!("handled above"),
         };
         let mut line = format!(
             "[{:>9}] {} {:<18} {:<6} {}",

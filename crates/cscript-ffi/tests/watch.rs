@@ -178,10 +178,10 @@ fn a_value_that_is_not_a_number_is_dropped_rather_than_published() {
 }
 
 #[test]
-fn an_event_is_accepted_and_does_nothing_yet() {
-    // The second half of #65 is not delivered, and the header's `gsim_event` checks for the
-    // null pointer this engine passes. A block calling it must still run -- the alternative is
-    // a source that cannot be written until both halves exist.
+fn a_block_that_does_both_still_computes_its_output() {
+    // Reporting is beside the signal path, not in it. A block that watches and reports must
+    // return exactly what it would have returned otherwise -- the whole facility is worthless
+    // if using it changes the answer.
     let Some((dir, stem)) = block(
         "event",
         r#"gsim_event(GSIM_WARNING, "flux", "saturating"); gsim_watch("x", 2.0);"#,
@@ -194,6 +194,113 @@ fn an_event_is_accepted_and_does_nothing_yet() {
     let mut instance = registry.instantiate(&stem).unwrap();
     assert_eq!(instance.call(&[1.0], 1e-6, 1), vec![2.0]);
     assert_eq!(registry.drain_watches(), vec![("x".to_string(), 2.0)]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// The other half: a block reports something (#65)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_reported_event_reaches_the_host_with_its_severity_and_message() {
+    let Some((dir, stem)) = block(
+        "event-live",
+        r#"gsim_event(GSIM_WARNING, "flux_saturation", "estimated flux above the knee");"#,
+        true,
+    ) else {
+        eprintln!("skipping: no C compiler available");
+        return;
+    };
+    let mut registry = CScriptRegistry::new();
+    let mut instance = registry.instantiate(&stem).unwrap();
+    instance.call(&[1.0], 1e-6, 1);
+
+    let reported = registry.drain_reports();
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0].severity, 1, "GSIM_WARNING is 1");
+    assert_eq!(reported[0].name, "flux_saturation");
+    assert_eq!(reported[0].message, "estimated flux above the knee");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reports_and_watches_are_separate_streams() {
+    // A block does both in one call, and neither drains the other: a watched value is a
+    // number a rule bounds, a report is something that happened.
+    let Some((dir, stem)) = block(
+        "both",
+        r#"gsim_watch("x", 2.0); gsim_event(GSIM_ERROR, "limit", "clamped");"#,
+        true,
+    ) else {
+        eprintln!("skipping: no C compiler available");
+        return;
+    };
+    let mut registry = CScriptRegistry::new();
+    let mut instance = registry.instantiate(&stem).unwrap();
+    instance.call(&[1.0], 1e-6, 1);
+
+    assert_eq!(registry.drain_watches(), vec![("x".to_string(), 2.0)]);
+    let reported = registry.drain_reports();
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0].severity, 2, "GSIM_ERROR is 2");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_report_with_no_message_is_still_a_report() {
+    // The message is the explanation; the name is the thing that happened. A block that
+    // passes an empty one has still said something.
+    let Some((dir, stem)) = block("no-message", r#"gsim_event(GSIM_INFO, "mode", "");"#, true)
+    else {
+        eprintln!("skipping: no C compiler available");
+        return;
+    };
+    let mut registry = CScriptRegistry::new();
+    let mut instance = registry.instantiate(&stem).unwrap();
+    instance.call(&[0.0], 1e-6, 1);
+
+    let reported = registry.drain_reports();
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0].name, "mode");
+    assert!(reported[0].message.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_report_with_no_name_is_dropped() {
+    // A nameless event cannot become a log line anyone can act on, and inventing a name here
+    // would put a word in the author's mouth.
+    let Some((dir, stem)) = block(
+        "no-name",
+        r#"gsim_event(GSIM_WARNING, "", "something");"#,
+        true,
+    ) else {
+        eprintln!("skipping: no C compiler available");
+        return;
+    };
+    let mut registry = CScriptRegistry::new();
+    let mut instance = registry.instantiate(&stem).unwrap();
+    instance.call(&[0.0], 1e-6, 1);
+    assert!(registry.drain_reports().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn draining_reports_takes_them_once() {
+    let Some((dir, stem)) = block("once-r", r#"gsim_event(GSIM_INFO, "tick", "x");"#, true) else {
+        eprintln!("skipping: no C compiler available");
+        return;
+    };
+    let mut registry = CScriptRegistry::new();
+    let mut instance = registry.instantiate(&stem).unwrap();
+    instance.call(&[0.0], 1e-6, 1);
+    assert_eq!(registry.drain_reports().len(), 1);
+    assert!(registry.drain_reports().is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -34,10 +34,10 @@ mod topology;
 pub use block_graph::{
     reject_sig2phys_wired_into_circuit, simulate_transient_with_blocks,
     simulate_transient_with_blocks_capped, simulate_transient_with_blocks_checkpointed,
-    simulate_transient_with_blocks_streamed, BlockInstance, BlockKind, CheckpointControl,
-    CheckpointSink, ConstValue, GainValue, GateBinding, Phys2SigTarget, PhysicalDomain, PidClamp,
-    SampleTimeSpec, Signal, SignalValue, TransientWithBlocksStep, WaveAfter, WaveInterp,
-    ADAPTIVE_STEP_HARD_CAP,
+    simulate_transient_with_blocks_streamed, BlockInstance, BlockKind, BlockReport,
+    CheckpointControl, CheckpointSink, ConstValue, GainValue, GateBinding, Phys2SigTarget,
+    PhysicalDomain, PidClamp, SampleTimeSpec, Signal, SignalValue, TransientWithBlocksStep,
+    WaveAfter, WaveInterp, ADAPTIVE_STEP_HARD_CAP,
 };
 pub use closed_loop::{sawtooth_carrier, simulate_closed_loop};
 pub use step_control::{AdaptiveConfig, TimeStep};
