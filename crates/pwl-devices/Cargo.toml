@@ -11,5 +11,9 @@ documentation = "https://docs.rs/pwl-devices"
 keywords = ["spice", "diode", "mosfet", "circuit-simulation"]
 categories = ["science", "simulation"]
 
-[dependencies]
+# `lcp-solver` is used by `tests/two_ideal_diode_circuit.rs` and by nothing under `src/`:
+# this crate builds the companion models that an LCP is assembled *from*, and solving one
+# is the caller's job. Declared here rather than as a dependency so that a consumer of
+# `pwl-devices` does not pull a solver into their graph to compile a test they never run.
+[dev-dependencies]
 lcp-solver = { path = "../lcp-solver", version = "0.14.1" }
