@@ -50,16 +50,19 @@ fn the_working_directory_outranks_the_directory_the_netlist_names() {
     let root = temp_root("precedence");
     let (here, other) = two_definitions(&root);
 
-    // `octave-cli` inherits this process's current directory -- which is how a solver launched
-    // from a scratch directory ends up resolving against a directory the user never chose.
-    let restore = std::env::current_dir().unwrap();
-    std::env::set_current_dir(&here).unwrap();
-    let mut session = OctaveSession::spawn().expect("octave-cli must be on PATH for this test");
+    // Octave's working directory is `here`, which is how a solver launched from a scratch
+    // directory ends up resolving against a directory the user never chose.
+    //
+    // Given to the child rather than set on this process. `std::env::set_current_dir` would
+    // change it for the whole process, and cargo runs this file's four tests as threads of one
+    // process -- which is exactly what made this suite fail about half the time (#162), once
+    // with an assertion naming another test's temporary directory.
+    let mut session =
+        OctaveSession::spawn_in(&here).expect("octave-cli must be on PATH for this test");
     session.add_path(&other).unwrap();
 
     let resolved = session.which("dbl2").unwrap();
     let call = session.call("dbl2", &[3.0], 1).unwrap();
-    std::env::set_current_dir(&restore).unwrap();
 
     assert_eq!(
         std::path::Path::new(&resolved).canonicalize().unwrap(),
@@ -74,6 +77,9 @@ fn the_working_directory_outranks_the_directory_the_netlist_names() {
         "the call ran a different file from the one `which` named"
     );
 
+    // Dropped before the directory it is sitting in goes away: Octave answers
+    // "unable to find current directory" once its cwd has been removed underneath it.
+    drop(session);
     let _ = std::fs::remove_dir_all(&root);
 }
 
