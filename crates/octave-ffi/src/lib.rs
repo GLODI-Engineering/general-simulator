@@ -466,7 +466,33 @@ impl OctaveSession {
     /// of tests; `octave-cli` on `PATH` (via [`Self::spawn`]) is the only supported way to reach
     /// a real Octave.
     pub fn spawn_with_command(command: &Path) -> Result<Self, OctaveError> {
-        let mut child = Command::new(command)
+        Self::spawn_with_command_in(command, None)
+    }
+
+    /// Spawns `octave-cli` with its working directory **given explicitly** rather than inherited
+    /// from this process.
+    ///
+    /// Which directory Octave starts in is not a detail: it is searched for a function name
+    /// *before* the search path, so it outranks every `addpath` this crate performs. Inheriting
+    /// it means a solver launched from a scratch directory resolves an `octfunc` name against a
+    /// directory the user never chose -- the defect #123 measured.
+    ///
+    /// The alternative, `std::env::set_current_dir`, changes the directory for the **whole
+    /// process**. That is what `tests/which_resolves_truthfully.rs` used to do, and because
+    /// cargo runs a file's tests as threads of one process it moved the ground under the other
+    /// three while they were mid-flight: the suite failed about half the time, and one failing
+    /// assertion named another test's temporary directory (#162). Passing the directory to the
+    /// child is the same intent without a global.
+    pub fn spawn_in(dir: &Path) -> Result<Self, OctaveError> {
+        Self::spawn_with_command_in(Path::new("octave-cli"), Some(dir))
+    }
+
+    fn spawn_with_command_in(command: &Path, dir: Option<&Path>) -> Result<Self, OctaveError> {
+        let mut builder = Command::new(command);
+        if let Some(dir) = dir {
+            builder.current_dir(dir);
+        }
+        let mut child = builder
             // --no-gui: never try to open a graphical window.
             // --norc: don't read the user's own ~/.octaverc -- a session used by this crate
             //   should behave identically regardless of whichever machine it runs on.
