@@ -7,7 +7,6 @@ license.workspace = true
 readme = "README.md"
 publish.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/general-simulator-cli"
 keywords = ["circuit-simulation", "spice", "cli"]
 categories = ["science", "simulation", "command-line-utilities"]

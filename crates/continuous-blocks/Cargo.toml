@@ -7,7 +7,6 @@ license.workspace = true
 readme = "README.md"
 publish.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/continuous-blocks"
 keywords = ["control-systems", "state-space", "pid", "simulation"]
 categories = ["science", "simulation"]
