@@ -1,0 +1,41 @@
+* Three buck legs on one DC bus, each feeding an RL branch into a common star point.
+*
+* A benchmark deck, not a design: it exists so a solver change can be quoted as a ratio against
+* a number that is in the repository (#168). Three switches and three freewheel diodes give the
+* fold six piecewise-linear devices, against the single switch and single diode of
+* checkpoint_buck.cir -- which is why that deck shows almost nothing for a change whose gain
+* scales with the device count and the system order.
+VDC vdc 0 400
+* -- leg A --------------------------------------------------------------------
+DSA vdc na idealswitchmodel
+DSA kind=ideal_switch r_on=0.02 body_g_breakdown=0 body_v_breakdown=-800 body_g_off=1e-9 body_v_f=0.7 body_g_on=100 v_gs_th=0.5 gate=block ctrl=GA
+DFA 0 na dmodel
+DFA kind=ideal_diode g_breakdown=0 v_breakdown=-800 g_off=1e-9 v_f=0.7 g_on=100
+LA na sa 500e-6
+RA sa star 2.0
+* -- leg B --------------------------------------------------------------------
+DSB vdc nb idealswitchmodel
+DSB kind=ideal_switch r_on=0.02 body_g_breakdown=0 body_v_breakdown=-800 body_g_off=1e-9 body_v_f=0.7 body_g_on=100 v_gs_th=0.5 gate=block ctrl=GB
+DFB 0 nb dmodel
+DFB kind=ideal_diode g_breakdown=0 v_breakdown=-800 g_off=1e-9 v_f=0.7 g_on=100
+LB nb sb 500e-6
+RB sb star 2.0
+* -- leg C --------------------------------------------------------------------
+DSC vdc nc idealswitchmodel
+DSC kind=ideal_switch r_on=0.02 body_g_breakdown=0 body_v_breakdown=-800 body_g_off=1e-9 body_v_f=0.7 body_g_on=100 v_gs_th=0.5 gate=block ctrl=GC
+DFC 0 nc dmodel
+DFC kind=ideal_diode g_breakdown=0 v_breakdown=-800 g_off=1e-9 v_f=0.7 g_on=100
+LC nc sc 500e-6
+RC sc star 2.0
+* -- star point to ground ------------------------------------------------------
+RSTAR star 0 0.5
+* -- modulation ----------------------------------------------------------------
+DUTYA kind=const value=0.6
+DUTYB kind=const value=0.45
+DUTYC kind=const value=0.3
+PWMA kind=pwm freq=20000 in=DUTYA
+PWMB kind=pwm freq=20000 in=DUTYB
+PWMC kind=pwm freq=20000 in=DUTYC
+GA kind=sig2phys domain=voltage in=PWMA
+GB kind=sig2phys domain=voltage in=PWMB
+GC kind=sig2phys domain=voltage in=PWMC

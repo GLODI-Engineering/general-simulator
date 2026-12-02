@@ -50,7 +50,7 @@ use general_mna::{
 use general_spice_core::ast::Statement;
 use general_spice_core::Dialect;
 use lcp_solver::LcpError;
-use linsolve::{dense_solve, SingularMatrix};
+use linsolve::{factor_once, SingularMatrix};
 use pwl_devices::{IdealDiode, IdealSwitch};
 
 pub use general_mna::SwitchState as GateState;
@@ -1582,6 +1582,11 @@ fn fold_and_solve(
 
     let mut u_eff = u_eff_base;
     let mut infos = Vec::with_capacity(diodes.len());
+    // One elimination for the whole fold. `a_eff` is built above and never touched again, and
+    // every column below is solved against it: `d` of them, one per piecewise-linear device,
+    // plus the operating point at the end. Eliminating per column rediscovered the same pivots
+    // and multipliers `d + 1` times for a matrix that had not changed between them.
+    let factored = factor_once(&a_eff).map_err(DaeError::Linear)?;
     for (name, diode) in diodes {
         let column = system
             .inputs
@@ -1605,7 +1610,9 @@ fn fold_and_solve(
             }
         }
 
-        let w = dense_solve(&a_eff, &b_col).map_err(DaeError::Linear)?;
+        let w = factored
+            .solve(&b_col)
+            .expect("the column has the order the factorisation was built from");
 
         let terminals = &nodes[name];
         let p = topology::node_index(&system.unknowns, &terminals.positive);
@@ -1620,7 +1627,9 @@ fn fold_and_solve(
         });
     }
 
-    let x0 = dense_solve(&a_eff, &u_eff).map_err(DaeError::Linear)?;
+    let x0 = factored
+        .solve(&u_eff)
+        .expect("the column has the order the factorisation was built from");
 
     let get = |x: &[f64], index: Option<usize>| index.map(|i| x[i]).unwrap_or(0.0);
 
