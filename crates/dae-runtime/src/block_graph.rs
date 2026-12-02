@@ -42,6 +42,8 @@ use cscript_ffi::{CScriptRegistry, LibraryProvenance};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 
+use crate::linsolve::FactorCache;
+
 use crate::checkpoint::{BlockSnapshot, Checkpoint, PointSnapshot, SignalSnapshot};
 use crate::{
     classify_segments, sawtooth_carrier, step_control, step_with_fallback, DaeError, GateState,
@@ -2827,6 +2829,9 @@ pub fn simulate_transient_with_blocks_checkpointed(
     let mut prev_segments: Option<Vec<Segment>> = None;
     let mut prev_gate_states: Option<BTreeMap<String, GateState>> = None;
     let mut ringing_cooldown: u32 = 0;
+    // Held across the whole run. `a_eff` is the same matrix on most steps -- see `FactorCache`
+    // for why the key is the matrix itself rather than `(dt, scheme, gates)`.
+    let mut factors = FactorCache::default();
     // The assembled system, kept across steps. Its only time-varying input is the `GateState`
     // half of `states`, so between two gate edges every rebuild produced a system equal to the
     // one before it. See the same cache in `simulate_transient_with_ideal_switches`.
@@ -3036,6 +3041,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
                     t,
                     &scalar_only(&outputs),
                     &scalar_only(&prev_outputs),
+                    &mut factors,
                 )?;
                 ringing_cooldown = crate::next_ringing_cooldown(
                     ringing_cooldown,
@@ -3187,6 +3193,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
                         t,
                         &scalar_only(&outputs),
                         &scalar_only(&prev_outputs),
+                        &mut factors,
                     )?;
 
                     if !attempt.accept {

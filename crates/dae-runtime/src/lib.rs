@@ -50,7 +50,7 @@ use general_mna::{
 use general_spice_core::ast::Statement;
 use general_spice_core::Dialect;
 use lcp_solver::LcpError;
-use linsolve::{factor_once, SingularMatrix};
+use linsolve::{FactorCache, SingularMatrix};
 use pwl_devices::{IdealDiode, IdealSwitch};
 
 pub use general_mna::SwitchState as GateState;
@@ -766,6 +766,8 @@ pub fn solve_dc(
         0.0,
         &BTreeMap::new(),
         &BTreeMap::new(),
+        // A single operating point has nothing to reuse a factorisation for.
+        &mut FactorCache::default(),
     )
 }
 
@@ -953,6 +955,9 @@ pub fn simulate_transient_streamed(
     let mut prev_diode_raw_ioff: BTreeMap<String, f64> = BTreeMap::new();
     let mut prev_segments: Option<Vec<Segment>> = None;
     let mut ringing_cooldown: u32 = 0;
+    // Held across the whole run. `a_eff` is the same matrix on most steps -- see `FactorCache`
+    // for why the key is the matrix itself rather than `(dt, scheme, gates)`.
+    let mut factors = FactorCache::default();
 
     let mut t = 0.0;
 
@@ -977,6 +982,7 @@ pub fn simulate_transient_streamed(
                     t,
                     &BTreeMap::new(),
                     &BTreeMap::new(),
+                    &mut factors,
                 )?;
                 ringing_cooldown =
                     next_ringing_cooldown(ringing_cooldown, used_backward_euler, fresh_reason);
@@ -1012,6 +1018,7 @@ pub fn simulate_transient_streamed(
                     forced,
                     &config,
                     t,
+                    &mut factors,
                 )?;
                 ringing_cooldown =
                     next_ringing_cooldown(ringing_cooldown, used_backward_euler, fresh_reason);
@@ -1212,6 +1219,7 @@ fn step_with_fallback(
     t: f64,
     extra_values: &BTreeMap<String, f64>,
     extra_values_prev: &BTreeMap<String, f64>,
+    factors: &mut FactorCache,
 ) -> Result<(OperatingPoint, bool), DaeError> {
     if force_backward_euler {
         return fold_and_solve(
@@ -1222,6 +1230,7 @@ fn step_with_fallback(
             t,
             extra_values,
             extra_values_prev,
+            factors,
         )
         .map(|point| (point, true));
     }
@@ -1237,6 +1246,7 @@ fn step_with_fallback(
         t,
         extra_values,
         extra_values_prev,
+        factors,
     )?;
     let trial_segments = classify_segments(&trial);
     let segments_changed = Some(&trial_segments) != prev_segments.as_ref();
@@ -1250,6 +1260,7 @@ fn step_with_fallback(
             t,
             extra_values,
             extra_values_prev,
+            factors,
         )
         .map(|point| (point, true))
     } else {
@@ -1290,6 +1301,8 @@ pub fn solve_dc_with_ideal_switches(
         0.0,
         &BTreeMap::new(),
         &BTreeMap::new(),
+        // A single operating point has nothing to reuse a factorisation for.
+        &mut FactorCache::default(),
     )
 }
 
@@ -1341,6 +1354,9 @@ pub fn simulate_transient_with_ideal_switches(
     let mut prev_segments: Option<Vec<Segment>> = None;
     let mut prev_gate_states: Option<BTreeMap<String, GateState>> = None;
     let mut ringing_cooldown: u32 = 0;
+    // Held across the whole run. `a_eff` is the same matrix on most steps -- see `FactorCache`
+    // for why the key is the matrix itself rather than `(dt, scheme, gates)`.
+    let mut factors = FactorCache::default();
     // The assembled system, kept across steps.
     //
     // `build_with_ideal_switches` parses nothing -- `statements` is already flattened -- but it
@@ -1411,6 +1427,7 @@ pub fn simulate_transient_with_ideal_switches(
             t,
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &mut factors,
         )?;
         ringing_cooldown =
             next_ringing_cooldown(ringing_cooldown, used_backward_euler, fresh_reason);
@@ -1466,6 +1483,7 @@ fn fold_and_solve(
     t: f64,
     extra_values: &BTreeMap<String, f64>,
     extra_values_prev: &BTreeMap<String, f64>,
+    factors: &mut FactorCache,
 ) -> Result<OperatingPoint, DaeError> {
     let nodes = topology::diode_nodes(statements);
     let order = system.order();
@@ -1586,7 +1604,7 @@ fn fold_and_solve(
     // every column below is solved against it: `d` of them, one per piecewise-linear device,
     // plus the operating point at the end. Eliminating per column rediscovered the same pivots
     // and multipliers `d + 1` times for a matrix that had not changed between them.
-    let factored = factor_once(&a_eff).map_err(DaeError::Linear)?;
+    let factored = factors.factor(&a_eff).map_err(DaeError::Linear)?;
     for (name, diode) in diodes {
         let column = system
             .inputs
@@ -1728,6 +1746,7 @@ mod scheme_tests {
         let steps = (t_final / dt).round() as usize;
 
         let mut x = vec![0.0; system.order()];
+        let mut factors = FactorCache::default();
         for step in 0..steps {
             let t = (step + 1) as f64 * dt;
             let use_be = matches!(kind, Kind::BackwardEuler) || step == 0;
@@ -1740,6 +1759,7 @@ mod scheme_tests {
                     t,
                     &BTreeMap::new(),
                     &BTreeMap::new(),
+                    &mut factors,
                 )
             } else {
                 fold_and_solve(
@@ -1754,6 +1774,7 @@ mod scheme_tests {
                     t,
                     &BTreeMap::new(),
                     &BTreeMap::new(),
+                    &mut factors,
                 )
             }
             .unwrap();

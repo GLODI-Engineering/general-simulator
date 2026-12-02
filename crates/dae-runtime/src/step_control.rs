@@ -17,7 +17,8 @@ use general_spice_core::ast::Statement;
 use pwl_devices::IdealDiode;
 
 use crate::{
-    classify_segments, fold_and_solve, is_ringing, DaeError, OperatingPoint, Scheme, Segment,
+    classify_segments, fold_and_solve, is_ringing, DaeError, FactorCache, OperatingPoint, Scheme,
+    Segment,
 };
 
 /// How a transient run picks its step size.
@@ -130,6 +131,7 @@ pub(crate) fn lte_attempt(
     t_start: f64,
     extra_values: &BTreeMap<String, f64>,
     extra_values_prev: &BTreeMap<String, f64>,
+    factors: &mut FactorCache,
 ) -> Result<LteAttempt, DaeError> {
     let t = t_start + dt;
     if force_backward_euler {
@@ -141,6 +143,7 @@ pub(crate) fn lte_attempt(
             t,
             extra_values,
             extra_values_prev,
+            factors,
         )?;
         let suggested_dt_next = (dt * 0.5).clamp(config.dt_min, config.dt_max);
         return Ok(LteAttempt {
@@ -159,6 +162,7 @@ pub(crate) fn lte_attempt(
         t,
         extra_values,
         extra_values_prev,
+        factors,
     )?;
     let trap = fold_and_solve(
         system,
@@ -172,6 +176,7 @@ pub(crate) fn lte_attempt(
         t,
         extra_values,
         extra_values_prev,
+        factors,
     )?;
 
     let trial_segments = classify_segments(&trap);
@@ -238,6 +243,7 @@ pub(crate) fn adaptive_step(
     force_backward_euler: bool,
     config: &AdaptiveConfig,
     t_start: f64,
+    factors: &mut FactorCache,
 ) -> Result<(OperatingPoint, bool, f64, f64), DaeError> {
     let mut dt = dt_trial.clamp(config.dt_min, config.dt_max);
     let empty = BTreeMap::new();
@@ -257,6 +263,7 @@ pub(crate) fn adaptive_step(
             t_start,
             &empty,
             &empty,
+            factors,
         )?;
         if attempt.accept {
             return Ok((

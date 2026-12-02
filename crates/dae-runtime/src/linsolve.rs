@@ -56,6 +56,74 @@ mod tests {
         assert!(factor_once(&a).is_err());
     }
 
+    fn m3(values: &[f64]) -> Matrix<f64> {
+        Matrix::from_vec(3, 3, values.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn the_same_matrix_is_factored_once_and_then_reused() {
+        // The claim of the cache, and the only way to see it from outside: a second call with
+        // an equal matrix must not add an entry. Without this, "it is reused" is an assertion
+        // about code nobody checked.
+        let a = m3(&[0.0, 2.0, 1.0, 4.0, 1.0, -1.0, 2.0, -3.0, 5.0]);
+        let mut cache = FactorCache::default();
+        assert!(cache.is_empty());
+
+        let first = cache.factor(&a).unwrap().solve(&[1.0, 2.0, 3.0]).unwrap();
+        assert_eq!(cache.len(), 1);
+
+        // Equal by value, not the same allocation -- which is what a fresh `a_eff` is each step.
+        let rebuilt = m3(&[0.0, 2.0, 1.0, 4.0, 1.0, -1.0, 2.0, -3.0, 5.0]);
+        let again = cache
+            .factor(&rebuilt)
+            .unwrap()
+            .solve(&[1.0, 2.0, 3.0])
+            .unwrap();
+        assert_eq!(cache.len(), 1, "an equal matrix was factored a second time");
+        assert_eq!(
+            first, again,
+            "the reused factorisation gave a different answer"
+        );
+    }
+
+    #[test]
+    fn two_schemes_at_one_step_both_stay_cached() {
+        // The adaptive controller solves backward Euler and trapezoidal at the same `dt`, and
+        // those are different matrices (`a + k/dt` against `a/2 + k/dt`). A single slot would
+        // miss on every call; this is why the cache holds two.
+        let be = m3(&[4.0, 1.0, 0.0, 1.0, 3.0, 1.0, 0.0, 1.0, 2.0]);
+        let trap = m3(&[2.0, 0.5, 0.0, 0.5, 1.5, 0.5, 0.0, 0.5, 1.0]);
+        let mut cache = FactorCache::default();
+        for _ in 0..5 {
+            cache.factor(&be).unwrap();
+            cache.factor(&trap).unwrap();
+        }
+        assert_eq!(cache.len(), 2, "alternating schemes should both stay held");
+    }
+
+    #[test]
+    fn a_changed_matrix_is_not_answered_from_the_cache() {
+        // The failure the content key exists to prevent: a gate moves, the matrix changes, and
+        // a cache keyed on anything else would answer for the circuit that is no longer drawn.
+        let before = m3(&[4.0, 1.0, 0.0, 1.0, 3.0, 1.0, 0.0, 1.0, 2.0]);
+        let after = m3(&[4.0, 1.0, 0.0, 1.0, 3.0, 1.0, 0.0, 1.0, 9.0]);
+        let b = [1.0, 0.0, 0.0];
+        let mut cache = FactorCache::default();
+        let x_before = cache.factor(&before).unwrap().solve(&b).unwrap();
+        let x_after = cache.factor(&after).unwrap().solve(&b).unwrap();
+        assert_ne!(
+            x_before, x_after,
+            "the changed matrix was answered from the stale entry"
+        );
+        // And each is right for its own system, checked by substitution.
+        for (a, x) in [(&before, &x_before), (&after, &x_after)] {
+            for row in 0..3 {
+                let residual: f64 = (0..3).map(|col| a[(row, col)] * x[col]).sum::<f64>() - b[row];
+                assert!(residual.abs() < 1e-9, "row {row} residual {residual}");
+            }
+        }
+    }
+
     #[test]
     fn one_factorisation_answers_every_column_of_a_fold() {
         // The shape `fold_and_solve` has: one matrix, several right-hand sides. Each answer is
@@ -74,5 +142,73 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+/// Factorisations held across steps, with the matrix each came from.
+///
+/// `fold_and_solve` rebuilds `a_eff` on every step and, until this existed, factored it on every
+/// step too. It is the *same matrix* on most of them: the conductances are built from component
+/// values and the timestep, the diode conductances are pinned at their canonical `g_off`, and
+/// everything that varies with time lands in the right-hand side. Between two gate edges, at a
+/// fixed `dt`, nothing in it moves.
+///
+/// # Why the key is the matrix itself
+///
+/// The obvious cache is keyed on `(dt, scheme, gate states)`. That is an argument about which
+/// symbols reach `A` today, not a guarantee — `base_values` also carries transient-source values
+/// and the whole block-output map, and they stay out of `A` only because a source stamps into the
+/// right-hand side. A key that is wrong produces no error: it returns a factorisation of a
+/// different circuit, and the run reports plausible numbers for a system nobody asked for.
+///
+/// So the key *is* the matrix. Building `a_eff` is `O(n²)` and happens anyway; comparing it to a
+/// cached one is another `O(n²)`; factoring is `O(n³)`. Paying the comparison to skip the
+/// elimination is the trade, and it cannot be invalidated by a future change to what feeds the
+/// build — a different matrix simply misses.
+///
+/// # Why more than one entry
+///
+/// The adaptive controller solves backward Euler *and* trapezoidal at the same `dt` to estimate
+/// the local error, and those build genuinely different matrices (`a + k/dt` against
+/// `a/2 + k/dt`). A single slot would miss on every call and pay the comparison for nothing.
+#[derive(Default)]
+pub struct FactorCache {
+    entries: Vec<(Matrix<f64>, general_mna::Factored)>,
+}
+
+impl FactorCache {
+    /// Enough for the two schemes the adaptive path alternates between.
+    const CAPACITY: usize = 2;
+
+    /// The factorisation of `a`, reusing a held one when `a` is the matrix it came from.
+    pub fn factor(&mut self, a: &Matrix<f64>) -> Result<&general_mna::Factored, SingularMatrix> {
+        if let Some(hit) = self.entries.iter().position(|(held, _)| held == a) {
+            // Most-recently-used last, so the eviction below drops the colder of the two.
+            let entry = self.entries.remove(hit);
+            self.entries.push(entry);
+            return Ok(&self.entries.last().expect("just pushed").1);
+        }
+        let factored = factor_once(a)?;
+        if self.entries.len() == Self::CAPACITY {
+            self.entries.remove(0);
+        }
+        self.entries.push((a.clone(), factored));
+        Ok(&self.entries.last().expect("just pushed").1)
+    }
+
+    /// How many factorisations are held.
+    ///
+    /// Test-only, and `#[cfg(test)]` rather than `#[allow(dead_code)]` so it says so: reuse is
+    /// invisible from the outside otherwise -- the answers are identical either way -- and this
+    /// is the only handle a test has on whether the elimination was skipped.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether nothing is held yet. Test-only, as above.
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 }

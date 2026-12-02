@@ -22,6 +22,8 @@ use continuous_blocks::StateSpace;
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 
+use crate::linsolve::FactorCache;
+
 use crate::{classify_segments, step_with_fallback, DaeError, GateState, OperatingPoint, Segment};
 
 /// A free-running sawtooth PWM carrier in `[0, 1)` at frequency `freq_hz`. Compare a duty
@@ -92,6 +94,10 @@ pub fn simulate_closed_loop(
         &initial_states,
         shared_r_on,
     )?;
+    // Held across the whole run, including the priming step below -- that one factors the very
+    // matrix the first loop iteration will want. `a_eff` is the same matrix on most steps; see
+    // `FactorCache` for why the key is the matrix itself rather than `(dt, scheme, gates)`.
+    let mut factors = FactorCache::default();
     let mut x_prev = crate::resolve_initial_state(&system0, &all_diodes0, x_initial)?;
     let (mut point_prev, _) = step_with_fallback(
         &system0,
@@ -107,6 +113,7 @@ pub fn simulate_closed_loop(
         0.0,
         &BTreeMap::new(),
         &BTreeMap::new(),
+        &mut factors,
     )?;
     let mut x_prev_prev: Option<Vec<f64>> =
         Some(std::mem::replace(&mut x_prev, point_prev.x.clone()));
@@ -176,6 +183,7 @@ pub fn simulate_closed_loop(
             t,
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &mut factors,
         )?;
         ringing_cooldown =
             crate::next_ringing_cooldown(ringing_cooldown, used_backward_euler, fresh_reason);
