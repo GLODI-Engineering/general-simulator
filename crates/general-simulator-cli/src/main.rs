@@ -402,6 +402,16 @@ fn dae_message(error: &DaeError) -> String {
 }
 
 fn main() -> ExitCode {
+    #[cfg(feature = "probe_phases")]
+    struct ProbeReport;
+    #[cfg(feature = "probe_phases")]
+    impl Drop for ProbeReport {
+        fn drop(&mut self) {
+            dae_runtime::probe::report();
+        }
+    }
+    #[cfg(feature = "probe_phases")]
+    let _probe = ProbeReport;
     match run() {
         Ok(code) => ExitCode::from(code),
         Err(message) => {

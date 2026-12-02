@@ -16,6 +16,7 @@ name = "general-simulator"
 path = "src/main.rs"
 
 [features]
+probe_phases = ["dae-runtime/probe_phases"]
 default = []
 # Propagates dae-runtime's own optional pyo3-embedding feature -- kind=pyblock/kind=pyfunc
 # netlist support needs a discoverable Python/libpython at build/link time; off by default so

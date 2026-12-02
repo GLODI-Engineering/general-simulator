@@ -1475,6 +1475,36 @@ fn build_with_ideal_switches(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "probe_phases")]
+pub mod probe {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    pub static EVAL: AtomicU64 = AtomicU64::new(0);
+    pub static FACTOR: AtomicU64 = AtomicU64::new(0);
+    pub static SOLVE: AtomicU64 = AtomicU64::new(0);
+    pub static SUBST: AtomicU64 = AtomicU64::new(0);
+    pub static LOOKUP: AtomicU64 = AtomicU64::new(0);
+    pub static TOTAL: AtomicU64 = AtomicU64::new(0);
+    pub fn add(c: &AtomicU64, d: std::time::Duration) {
+        c.fetch_add(d.as_nanos() as u64, Ordering::Relaxed);
+    }
+    pub fn report() {
+        let g = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
+        eprintln!(
+            "PROBE eval={:.2}s factor={:.2}s subst={:.2}s lookup={:.2}s solve_region={:.2}s fold={:.2}s",
+            g(&EVAL),
+            g(&FACTOR),
+            g(&SUBST),
+            g(&LOOKUP),
+            g(&SOLVE),
+            g(&TOTAL)
+        );
+    }
+}
+
+// Eight, as the rest of this stepping path already is. The real fix is one struct carrying the
+// step's context instead of a growing parameter list -- filed, not done here, because it touches
+// every call site in four modules and would bury a measured perf change in a refactor.
+#[allow(clippy::too_many_arguments)]
 fn fold_and_solve(
     system: &MnaSystem,
     statements: &[Statement],
@@ -1485,6 +1515,8 @@ fn fold_and_solve(
     extra_values_prev: &BTreeMap<String, f64>,
     factors: &mut FactorCache,
 ) -> Result<OperatingPoint, DaeError> {
+    #[cfg(feature = "probe_phases")]
+    let _fold_start = std::time::Instant::now();
     let nodes = topology::diode_nodes(statements);
     let order = system.order();
 
@@ -1513,7 +1545,11 @@ fn fold_and_solve(
     for (name, value) in extra_values {
         base_values.insert(name.clone(), *value);
     }
+    #[cfg(feature = "probe_phases")]
+    let _eval_start = std::time::Instant::now();
     let numeric0 = system.evaluate(&base_values).map_err(DaeError::Evaluate)?;
+    #[cfg(feature = "probe_phases")]
+    probe::add(&probe::EVAL, _eval_start.elapsed());
 
     // a_eff/u_eff_base: the effective matrix and the part of the effective RHS that doesn't
     // depend on this step's own diode currents (those are added per-diode below, since
@@ -1604,14 +1640,29 @@ fn fold_and_solve(
     // every column below is solved against it: `d` of them, one per piecewise-linear device,
     // plus the operating point at the end. Eliminating per column rediscovered the same pivots
     // and multipliers `d + 1` times for a matrix that had not changed between them.
+    #[cfg(feature = "probe_phases")]
+    let _factor_start = std::time::Instant::now();
     let factored = factors.factor(&a_eff).map_err(DaeError::Linear)?;
+    #[cfg(feature = "probe_phases")]
+    probe::add(&probe::FACTOR, _factor_start.elapsed());
+    #[cfg(feature = "probe_phases")]
+    let _solve_start = std::time::Instant::now();
+    // Hoisted out of the loop below, which runs `d` times per step and on every step of the
+    // run. Each iteration used to allocate two vectors of `order`: this one for the column it
+    // reads out of `numeric0.b`, and one inside `solve` for the answer. At a dozen devices and
+    // 200,000 steps that is millions of allocations, and this half of them were read once and
+    // dropped. The answer's own vector cannot be hoisted the same way -- `infos` keeps it -- but
+    // `solve_into` at least writes it without allocating a second one to copy from.
+    let mut b_col = vec![0.0; order];
     for (name, diode) in diodes {
         let column = system
             .inputs
             .iter()
             .position(|input| input == name)
             .ok_or_else(|| DaeError::UnknownDiodeInput(name.clone()))?;
-        let b_col: Vec<f64> = (0..order).map(|row| numeric0.b[(row, column)]).collect();
+        for (row, slot) in b_col.iter_mut().enumerate() {
+            *slot = numeric0.b[(row, column)];
+        }
 
         // Trapezoidal history: the previous step's already-known diode current contributes
         // its own (B/2)*raw_Ioff_n term to this step's effective RHS directly (only this
@@ -1628,13 +1679,22 @@ fn fold_and_solve(
             }
         }
 
-        let w = factored
-            .solve(&b_col)
+        #[cfg(feature = "probe_phases")]
+        let _subst_start = std::time::Instant::now();
+        let mut w = vec![0.0; order];
+        factored
+            .solve_into(&b_col, &mut w)
             .expect("the column has the order the factorisation was built from");
+        #[cfg(feature = "probe_phases")]
+        probe::add(&probe::SUBST, _subst_start.elapsed());
 
+        #[cfg(feature = "probe_phases")]
+        let _lookup_start = std::time::Instant::now();
         let terminals = &nodes[name];
         let p = topology::node_index(&system.unknowns, &terminals.positive);
         let n = topology::node_index(&system.unknowns, &terminals.negative);
+        #[cfg(feature = "probe_phases")]
+        probe::add(&probe::LOOKUP, _lookup_start.elapsed());
 
         infos.push(DiodeInfo {
             name: name.clone(),
@@ -1710,6 +1770,11 @@ fn fold_and_solve(
         diode_raw_ioff.push(raw_ioff);
     }
 
+    #[cfg(feature = "probe_phases")]
+    {
+        probe::add(&probe::SOLVE, _solve_start.elapsed());
+        probe::add(&probe::TOTAL, _fold_start.elapsed());
+    }
     Ok(OperatingPoint {
         unknowns: system.unknowns.clone(),
         x,
