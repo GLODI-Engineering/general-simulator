@@ -2827,6 +2827,10 @@ pub fn simulate_transient_with_blocks_checkpointed(
     let mut prev_segments: Option<Vec<Segment>> = None;
     let mut prev_gate_states: Option<BTreeMap<String, GateState>> = None;
     let mut ringing_cooldown: u32 = 0;
+    // The assembled system, kept across steps. Its only time-varying input is the `GateState`
+    // half of `states`, so between two gate edges every rebuild produced a system equal to the
+    // one before it. See the same cache in `simulate_transient_with_ideal_switches`.
+    let mut built: Option<(general_mna::MnaSystem, BTreeMap<String, IdealDiode>)> = None;
     // Empty on the first step, matching every dynamic block's own "starts at rest" convention
     // -- any Signal::BlockPrev reference resolves to 0.0 before any block has ever produced an
     // output.
@@ -2995,17 +2999,33 @@ pub fn simulate_transient_with_blocks_checkpointed(
                 let fresh_reason = step_index == 0 || gate_changed;
                 let forced = fresh_reason || ringing_cooldown > 0;
 
-                let (system, all_diodes) = crate::build_with_ideal_switches(
-                    &statements,
-                    dialect,
-                    diodes,
-                    &states,
-                    shared_r_on,
-                )?;
+                if built.is_none() || gate_changed {
+                    built = Some(crate::build_with_ideal_switches(
+                        &statements,
+                        dialect,
+                        diodes,
+                        &states,
+                        shared_r_on,
+                    )?);
+                }
+                let (system, all_diodes) = built
+                    .as_ref()
+                    .expect("built on the first step and on a gate change");
+                debug_assert!(
+                    {
+                        let (fresh, fresh_diodes) = crate::build_with_ideal_switches(
+                            &statements, dialect, diodes, &states, shared_r_on,
+                        )
+                        .expect("the same build that succeeded above");
+                        &fresh == system && &fresh_diodes == all_diodes
+                    },
+                    "the cached MNA system differs from a freshly built one: something other than the \
+                     gate states feeds the build"
+                );
                 let (point, used_backward_euler) = step_with_fallback(
-                    &system,
+                    system,
                     &statements,
-                    &all_diodes,
+                    all_diodes,
                     x_prev3.as_deref(),
                     x_prev_prev.as_deref(),
                     &x_prev,
@@ -3129,17 +3149,33 @@ pub fn simulate_transient_with_blocks_checkpointed(
                     let fresh_reason = step_index == 0 || gate_changed;
                     let forced = fresh_reason || ringing_cooldown > 0;
 
-                    let (system, all_diodes) = crate::build_with_ideal_switches(
-                        &statements,
-                        dialect,
-                        diodes,
-                        &states,
-                        shared_r_on,
-                    )?;
+                    if built.is_none() || gate_changed {
+                        built = Some(crate::build_with_ideal_switches(
+                            &statements,
+                            dialect,
+                            diodes,
+                            &states,
+                            shared_r_on,
+                        )?);
+                    }
+                    let (system, all_diodes) = built
+                        .as_ref()
+                        .expect("built on the first step and on a gate change");
+                    debug_assert!(
+                        {
+                            let (fresh, fresh_diodes) = crate::build_with_ideal_switches(
+                                &statements, dialect, diodes, &states, shared_r_on,
+                            )
+                            .expect("the same build that succeeded above");
+                            &fresh == system && &fresh_diodes == all_diodes
+                        },
+                        "the cached MNA system differs from a freshly built one: something other than the \
+                         gate states feeds the build"
+                    );
                     let attempt = step_control::lte_attempt(
-                        &system,
+                        system,
                         &statements,
-                        &all_diodes,
+                        all_diodes,
                         x_prev3.as_deref(),
                         x_prev_prev.as_deref(),
                         &x_prev,
