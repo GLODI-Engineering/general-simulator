@@ -50,7 +50,7 @@ use general_mna::{
 use general_spice_core::ast::Statement;
 use general_spice_core::Dialect;
 use lcp_solver::LcpError;
-use linsolve::{FactorCache, SingularMatrix};
+use linsolve::{SingularMatrix, SystemCaches};
 use pwl_devices::{IdealDiode, IdealSwitch};
 
 pub use general_mna::SwitchState as GateState;
@@ -766,8 +766,8 @@ pub fn solve_dc(
         0.0,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        // A single operating point has nothing to reuse a factorisation for.
-        &mut FactorCache::default(),
+        // A single operating point has nothing to reuse.
+        &mut SystemCaches::for_system(&system),
     )
 }
 
@@ -955,9 +955,10 @@ pub fn simulate_transient_streamed(
     let mut prev_diode_raw_ioff: BTreeMap<String, f64> = BTreeMap::new();
     let mut prev_segments: Option<Vec<Segment>> = None;
     let mut ringing_cooldown: u32 = 0;
-    // Held across the whole run. `a_eff` is the same matrix on most steps -- see `FactorCache`
-    // for why the key is the matrix itself rather than `(dt, scheme, gates)`.
-    let mut factors = FactorCache::default();
+    // Held for as long as this built system is. `a_eff` is the same matrix on most steps and
+    // `A`/`K` are the same on all of them; see `SystemCaches` for why both are validated rather
+    // than keyed, and why a rebuild must replace this rather than keep it.
+    let mut caches = SystemCaches::for_system(&system);
 
     let mut t = 0.0;
 
@@ -982,7 +983,7 @@ pub fn simulate_transient_streamed(
                     t,
                     &BTreeMap::new(),
                     &BTreeMap::new(),
-                    &mut factors,
+                    &mut caches,
                 )?;
                 ringing_cooldown =
                     next_ringing_cooldown(ringing_cooldown, used_backward_euler, fresh_reason);
@@ -1018,7 +1019,7 @@ pub fn simulate_transient_streamed(
                     forced,
                     &config,
                     t,
-                    &mut factors,
+                    &mut caches,
                 )?;
                 ringing_cooldown =
                     next_ringing_cooldown(ringing_cooldown, used_backward_euler, fresh_reason);
@@ -1219,7 +1220,7 @@ fn step_with_fallback(
     t: f64,
     extra_values: &BTreeMap<String, f64>,
     extra_values_prev: &BTreeMap<String, f64>,
-    factors: &mut FactorCache,
+    caches: &mut SystemCaches,
 ) -> Result<(OperatingPoint, bool), DaeError> {
     if force_backward_euler {
         return fold_and_solve(
@@ -1230,7 +1231,7 @@ fn step_with_fallback(
             t,
             extra_values,
             extra_values_prev,
-            factors,
+            caches,
         )
         .map(|point| (point, true));
     }
@@ -1246,7 +1247,7 @@ fn step_with_fallback(
         t,
         extra_values,
         extra_values_prev,
-        factors,
+        caches,
     )?;
     let trial_segments = classify_segments(&trial);
     let segments_changed = Some(&trial_segments) != prev_segments.as_ref();
@@ -1260,7 +1261,7 @@ fn step_with_fallback(
             t,
             extra_values,
             extra_values_prev,
-            factors,
+            caches,
         )
         .map(|point| (point, true))
     } else {
@@ -1301,8 +1302,8 @@ pub fn solve_dc_with_ideal_switches(
         0.0,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        // A single operating point has nothing to reuse a factorisation for.
-        &mut FactorCache::default(),
+        // A single operating point has nothing to reuse.
+        &mut SystemCaches::for_system(&system),
     )
 }
 
@@ -1354,9 +1355,6 @@ pub fn simulate_transient_with_ideal_switches(
     let mut prev_segments: Option<Vec<Segment>> = None;
     let mut prev_gate_states: Option<BTreeMap<String, GateState>> = None;
     let mut ringing_cooldown: u32 = 0;
-    // Held across the whole run. `a_eff` is the same matrix on most steps -- see `FactorCache`
-    // for why the key is the matrix itself rather than `(dt, scheme, gates)`.
-    let mut factors = FactorCache::default();
     // The assembled system, kept across steps.
     //
     // `build_with_ideal_switches` parses nothing -- `statements` is already flattened -- but it
@@ -1364,7 +1362,10 @@ pub fn simulate_transient_with_ideal_switches(
     // that varies with time is the `GateState` half of `states`. Between two gate edges it
     // therefore produced a system equal to the one before it, hundreds of times over on a PWM
     // run, and that work was thrown away each step.
-    let mut built: Option<(MnaSystem, BTreeMap<String, IdealDiode>)> = None;
+    // The per-system caches live in this same slot, so replacing the system cannot leave them
+    // behind: a stale `EvaluationCache` would serve the previous gate configuration's
+    // conductances without erroring. See `SystemCaches`.
+    let mut built: Option<(MnaSystem, BTreeMap<String, IdealDiode>, SystemCaches)> = None;
 
     let steps = (t_final / dt).round() as usize;
     let mut trace = Vec::with_capacity(steps);
@@ -1385,16 +1386,13 @@ pub fn simulate_transient_with_ideal_switches(
         let forced = fresh_reason || ringing_cooldown > 0;
 
         if built.is_none() || gate_changed {
-            built = Some(build_with_ideal_switches(
-                &statements,
-                dialect,
-                diodes,
-                &states,
-                shared_r_on,
-            )?);
+            let (fresh_system, fresh_all_diodes) =
+                build_with_ideal_switches(&statements, dialect, diodes, &states, shared_r_on)?;
+            let fresh_caches = SystemCaches::for_system(&fresh_system);
+            built = Some((fresh_system, fresh_all_diodes, fresh_caches));
         }
-        let (system, all_diodes) = built
-            .as_ref()
+        let (system, all_diodes, caches) = built
+            .as_mut()
             .expect("built on the first step and on a gate change");
 
         // The cache is checked, not trusted. A stale system does not fail loudly -- it produces
@@ -1427,7 +1425,7 @@ pub fn simulate_transient_with_ideal_switches(
             t,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &mut factors,
+            caches,
         )?;
         ringing_cooldown =
             next_ringing_cooldown(ringing_cooldown, used_backward_euler, fresh_reason);
@@ -1483,6 +1481,10 @@ pub mod probe {
     pub static SOLVE: AtomicU64 = AtomicU64::new(0);
     pub static SUBST: AtomicU64 = AtomicU64::new(0);
     pub static LOOKUP: AtomicU64 = AtomicU64::new(0);
+    pub static X0: AtomicU64 = AtomicU64::new(0);
+    pub static MBUILD: AtomicU64 = AtomicU64::new(0);
+    pub static LCP: AtomicU64 = AtomicU64::new(0);
+    pub static AEFF: AtomicU64 = AtomicU64::new(0);
     pub static TOTAL: AtomicU64 = AtomicU64::new(0);
     pub fn add(c: &AtomicU64, d: std::time::Duration) {
         c.fetch_add(d.as_nanos() as u64, Ordering::Relaxed);
@@ -1490,11 +1492,15 @@ pub mod probe {
     pub fn report() {
         let g = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
         eprintln!(
-            "PROBE eval={:.2}s factor={:.2}s subst={:.2}s lookup={:.2}s solve_region={:.2}s fold={:.2}s",
+            "PROBE eval={:.2} aeff={:.2} factor={:.2} subst={:.2} lookup={:.2} x0={:.2} mbuild={:.2} lcp={:.2} | solve_region={:.2} fold={:.2}",
             g(&EVAL),
+            g(&AEFF),
             g(&FACTOR),
             g(&SUBST),
             g(&LOOKUP),
+            g(&X0),
+            g(&MBUILD),
+            g(&LCP),
             g(&SOLVE),
             g(&TOTAL)
         );
@@ -1513,7 +1519,7 @@ fn fold_and_solve(
     t: f64,
     extra_values: &BTreeMap<String, f64>,
     extra_values_prev: &BTreeMap<String, f64>,
-    factors: &mut FactorCache,
+    caches: &mut SystemCaches,
 ) -> Result<OperatingPoint, DaeError> {
     #[cfg(feature = "probe_phases")]
     let _fold_start = std::time::Instant::now();
@@ -1547,9 +1553,18 @@ fn fold_and_solve(
     }
     #[cfg(feature = "probe_phases")]
     let _eval_start = std::time::Instant::now();
-    let numeric0 = system.evaluate(&base_values).map_err(DaeError::Evaluate)?;
+    // `A` and `K` are conductances: component values and the diodes' pinned reference slopes.
+    // Nothing in them moves between steps, while the sources move every step, so re-evaluating
+    // them walked two `order x order` fields of expression trees per step to reproduce exactly
+    // what the step before produced. The cache validates against the symbols those two matrices
+    // actually read rather than assuming which inputs vary.
+    let numeric0 = system
+        .evaluate_cached(&base_values, &mut caches.evaluations)
+        .map_err(DaeError::Evaluate)?;
     #[cfg(feature = "probe_phases")]
     probe::add(&probe::EVAL, _eval_start.elapsed());
+    #[cfg(feature = "probe_phases")]
+    let _aeff_start = std::time::Instant::now();
 
     // a_eff/u_eff_base: the effective matrix and the part of the effective RHS that doesn't
     // depend on this step's own diode currents (those are added per-diode below, since
@@ -1559,28 +1574,43 @@ fn fold_and_solve(
         match scheme {
             Scheme::Dc => (numeric0.a.clone(), numeric0.u.clone(), 1.0),
             Scheme::BackwardEuler { x_prev, dt } => {
+                // Written over the flat row-major slices rather than with `[(row, col)]`.
+                // `Matrix`'s `Index` asserts both subscripts on every access, so the subscripted
+                // form paid two comparisons and a branch per element and could not vectorise --
+                // and this is `order^2` elements on every step of the run.
+                //
+                // The division stays per element rather than being hoisted into one reciprocal
+                // and a multiply. Hoisting it measured as nothing here and is not the same
+                // arithmetic: `k * (1/dt)` rounds twice where `k / dt` rounds once, so it would
+                // move results in the last bits for no gain.
                 let mut a_eff = numeric0.a.clone();
-                for row in 0..order {
-                    for col in 0..order {
-                        a_eff[(row, col)] += numeric0.k[(row, col)] / dt;
-                    }
+                for (a, k) in a_eff
+                    .as_mut_slice()
+                    .iter_mut()
+                    .zip(numeric0.k.as_slice().iter())
+                {
+                    *a += k / dt;
                 }
+                let k_rows = numeric0.k.as_slice();
                 let u_eff: Vec<f64> = (0..order)
                     .map(|row| {
-                        let k_x: f64 = (0..order)
-                            .map(|col| numeric0.k[(row, col)] * x_prev[col])
-                            .sum();
+                        let k_row = &k_rows[row * order..row * order + order];
+                        let k_x: f64 = k_row.iter().zip(x_prev.iter()).map(|(k, x)| k * x).sum();
                         numeric0.u[row] + k_x / dt
                     })
                     .collect();
                 (a_eff, u_eff, 1.0)
             }
             Scheme::Trapezoidal { x_prev, dt, .. } => {
+                // Flat slices, per-element division, for the reasons in the backward-Euler
+                // arm above.
                 let mut a_eff = numeric0.a.clone();
-                for row in 0..order {
-                    for col in 0..order {
-                        a_eff[(row, col)] = a_eff[(row, col)] / 2.0 + numeric0.k[(row, col)] / dt;
-                    }
+                for (a, k) in a_eff
+                    .as_mut_slice()
+                    .iter_mut()
+                    .zip(numeric0.k.as_slice().iter())
+                {
+                    *a = *a / 2.0 + k / dt;
                 }
                 // True trapezoidal RHS uses (B/2)*(u_n + u_{n+1}), not B*u_{n+1} alone (see
                 // Scheme::Trapezoidal's own doc comment) -- correct as-is only because every
@@ -1606,18 +1636,30 @@ fn fold_and_solve(
                         for (name, value) in extra_values_prev {
                             base_values_prev.insert(name.clone(), *value);
                         }
+                        // `evaluate_u`, not `evaluate`: only `u` is read here, and `evaluate`
+                        // would also walk both `order x order` expression matrices to build an
+                        // `A` and a `K` that are discarded on the next line. That second full
+                        // evaluation measured as the largest single phase of a transient run.
                         system
-                            .evaluate(&base_values_prev)
+                            .evaluate_u(&base_values_prev)
                             .map_err(DaeError::Evaluate)?
-                            .u
                     };
+                // Row slices rather than `[(row, col)]`, as in the backward-Euler arm: two
+                // `order x order` passes per step, each a dot product against `x_prev`.
+                let k_rows = numeric0.k.as_slice();
+                let a_rows = numeric0.a.as_slice();
                 let u_eff: Vec<f64> = (0..order)
                     .map(|row| {
-                        let k_x: f64 = (0..order)
-                            .map(|col| numeric0.k[(row, col)] * x_prev[col])
+                        let span = row * order..row * order + order;
+                        let k_x: f64 = k_rows[span.clone()]
+                            .iter()
+                            .zip(x_prev.iter())
+                            .map(|(k, x)| k * x)
                             .sum();
-                        let a_x: f64 = (0..order)
-                            .map(|col| numeric0.a[(row, col)] * x_prev[col])
+                        let a_x: f64 = a_rows[span]
+                            .iter()
+                            .zip(x_prev.iter())
+                            .map(|(a, x)| a * x)
                             .sum();
                         (numeric0.u[row] + u_prev[row]) / 2.0 + k_x / dt - a_x / 2.0
                     })
@@ -1641,8 +1683,10 @@ fn fold_and_solve(
     // plus the operating point at the end. Eliminating per column rediscovered the same pivots
     // and multipliers `d + 1` times for a matrix that had not changed between them.
     #[cfg(feature = "probe_phases")]
+    probe::add(&probe::AEFF, _aeff_start.elapsed());
+    #[cfg(feature = "probe_phases")]
     let _factor_start = std::time::Instant::now();
-    let factored = factors.factor(&a_eff).map_err(DaeError::Linear)?;
+    let factored = caches.factors.factor(&a_eff).map_err(DaeError::Linear)?;
     #[cfg(feature = "probe_phases")]
     probe::add(&probe::FACTOR, _factor_start.elapsed());
     #[cfg(feature = "probe_phases")]
@@ -1705,10 +1749,16 @@ fn fold_and_solve(
         });
     }
 
+    #[cfg(feature = "probe_phases")]
+    let _x0_start = std::time::Instant::now();
     let x0 = factored
         .solve(&u_eff)
         .expect("the column has the order the factorisation was built from");
+    #[cfg(feature = "probe_phases")]
+    probe::add(&probe::X0, _x0_start.elapsed());
 
+    #[cfg(feature = "probe_phases")]
+    let _mbuild_start = std::time::Instant::now();
     let get = |x: &[f64], index: Option<usize>| index.map(|i| x[i]).unwrap_or(0.0);
 
     let n_diodes = infos.len();
@@ -1750,7 +1800,14 @@ fn fold_and_solve(
         m[row_w2][2 * k + 1] += 1.0;
     }
 
+    #[cfg(feature = "probe_phases")]
+    probe::add(&probe::MBUILD, _mbuild_start.elapsed());
+
+    #[cfg(feature = "probe_phases")]
+    let _lcp_start = std::time::Instant::now();
     let sol = lcp_solver::solve(&m, &q).map_err(DaeError::Lcp)?;
+    #[cfg(feature = "probe_phases")]
+    probe::add(&probe::LCP, _lcp_start.elapsed());
 
     let mut x = x0;
     let mut diode_z = Vec::with_capacity(n_diodes);
@@ -1811,7 +1868,7 @@ mod scheme_tests {
         let steps = (t_final / dt).round() as usize;
 
         let mut x = vec![0.0; system.order()];
-        let mut factors = FactorCache::default();
+        let mut caches = SystemCaches::for_system(&system);
         for step in 0..steps {
             let t = (step + 1) as f64 * dt;
             let use_be = matches!(kind, Kind::BackwardEuler) || step == 0;
@@ -1824,7 +1881,7 @@ mod scheme_tests {
                     t,
                     &BTreeMap::new(),
                     &BTreeMap::new(),
-                    &mut factors,
+                    &mut caches,
                 )
             } else {
                 fold_and_solve(
@@ -1839,7 +1896,7 @@ mod scheme_tests {
                     t,
                     &BTreeMap::new(),
                     &BTreeMap::new(),
-                    &mut factors,
+                    &mut caches,
                 )
             }
             .unwrap();

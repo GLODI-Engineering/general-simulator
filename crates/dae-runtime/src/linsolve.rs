@@ -212,3 +212,41 @@ impl FactorCache {
         self.entries.is_empty()
     }
 }
+
+/// The caches that live exactly as long as one built `MnaSystem`.
+///
+/// Both hold work derived from a system's symbolic matrices, and both must be dropped when that
+/// system is rebuilt — which is why they travel together rather than as two parameters.
+///
+/// # Why rebuilding the system must reset this
+///
+/// `build_with_ideal_switches` produces a *different* system for different gate states: a closed
+/// switch stamps its on-conductance, an open one stamps the diode symbol that stands in for it.
+/// So `A`'s entries, and the set of symbols they read, both change at a gate edge.
+///
+/// [`general_mna::EvaluationCache`] validates against the symbols it was told to watch. Given a
+/// system whose `A` now reads a symbol outside that list, it would compare the old symbols, find
+/// them unchanged — component values do not move — and hand back the **previous** system's
+/// conductances. The run would then report plausible numbers for the circuit as it was before
+/// the switch moved. Nothing would error.
+///
+/// [`FactorCache`] is content-keyed and cannot go stale that way, but after a gate edge its
+/// entries are factorisations of a matrix that no longer arises, so there is nothing to keep.
+pub struct SystemCaches {
+    /// Factorisations of `a_eff`, keyed on the matrix itself.
+    pub factors: FactorCache,
+    /// The evaluated `A` and `K`, validated against the symbols they read.
+    pub evaluations: general_mna::EvaluationCache,
+}
+
+impl SystemCaches {
+    /// Caches for `system`, holding nothing yet.
+    ///
+    /// Call this again — do not keep the old value — whenever the system is rebuilt.
+    pub fn for_system(system: &general_mna::MnaSystem) -> Self {
+        Self {
+            factors: FactorCache::default(),
+            evaluations: general_mna::EvaluationCache::new(system),
+        }
+    }
+}
