@@ -1805,7 +1805,17 @@ fn fold_and_solve(
 
     #[cfg(feature = "probe_phases")]
     let _lcp_start = std::time::Instant::now();
-    let sol = lcp_solver::solve(&m, &q).map_err(DaeError::Lcp)?;
+    // The previous step's active set, offered as a hypothesis. `solve_warm` solves for it
+    // directly and accepts the result only if it satisfies every condition of the LCP on the
+    // full problem; anything else falls back to Lemke, unmodified, from its own starting basis.
+    let sol =
+        lcp_solver::solve_warm(&m, &q, caches.previous_z.as_deref()).map_err(DaeError::Lcp)?;
+    // Copied into the held buffer rather than cloned into a new one: this runs on every step
+    // of the run, and the allocation showed up against the LCP time it saves on a small circuit.
+    match &mut caches.previous_z {
+        Some(held) if held.len() == sol.z.len() => held.copy_from_slice(&sol.z),
+        slot => *slot = Some(sol.z.clone()),
+    }
     #[cfg(feature = "probe_phases")]
     probe::add(&probe::LCP, _lcp_start.elapsed());
 

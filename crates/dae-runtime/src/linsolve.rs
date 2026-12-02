@@ -237,6 +237,14 @@ pub struct SystemCaches {
     pub factors: FactorCache,
     /// The evaluated `A` and `K`, validated against the symbols they read.
     pub evaluations: general_mna::EvaluationCache,
+    /// The `z` of the previous step's complementarity solution, offered to the next step as an
+    /// active set to try before pivoting for a new one.
+    ///
+    /// Belongs here rather than beside the step's other history because it is sized by the
+    /// device count and meaningless against a different system: a gate edge rebuilds the
+    /// system, and is also exactly when the active set genuinely changes, so starting the next
+    /// step cold there costs nothing and keeps this from outliving what it describes.
+    pub previous_z: Option<Vec<f64>>,
 }
 
 impl SystemCaches {
@@ -247,6 +255,7 @@ impl SystemCaches {
         Self {
             factors: FactorCache::default(),
             evaluations: general_mna::EvaluationCache::new(system),
+            previous_z: None,
         }
     }
 }

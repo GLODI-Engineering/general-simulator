@@ -19,6 +19,7 @@
 //! for hand-solved textbook cases).
 
 mod lemke;
+mod reduced;
 mod tableau;
 
-pub use lemke::{solve, solve_with_covering_vector, LcpError, Solution};
+pub use lemke::{solve, solve_warm, solve_with_covering_vector, LcpError, Solution};
