@@ -42,6 +42,8 @@ use cscript_ffi::{CScriptRegistry, LibraryProvenance};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 
+use crate::linsolve::SystemCaches;
+
 use crate::checkpoint::{BlockSnapshot, Checkpoint, PointSnapshot, SignalSnapshot};
 use crate::{
     classify_segments, sawtooth_carrier, step_control, step_with_fallback, DaeError, GateState,
@@ -2830,7 +2832,15 @@ pub fn simulate_transient_with_blocks_checkpointed(
     // The assembled system, kept across steps. Its only time-varying input is the `GateState`
     // half of `states`, so between two gate edges every rebuild produced a system equal to the
     // one before it. See the same cache in `simulate_transient_with_ideal_switches`.
-    let mut built: Option<(general_mna::MnaSystem, BTreeMap<String, IdealDiode>)> = None;
+    //
+    // The per-system caches are held *in this same slot* rather than beside it, so that
+    // replacing the system cannot leave them behind: a stale `EvaluationCache` would serve the
+    // previous gate configuration's conductances without erroring. See `SystemCaches`.
+    let mut built: Option<(
+        general_mna::MnaSystem,
+        BTreeMap<String, IdealDiode>,
+        SystemCaches,
+    )> = None;
     // Empty on the first step, matching every dynamic block's own "starts at rest" convention
     // -- any Signal::BlockPrev reference resolves to 0.0 before any block has ever produced an
     // output.
@@ -3000,17 +3010,21 @@ pub fn simulate_transient_with_blocks_checkpointed(
                 let forced = fresh_reason || ringing_cooldown > 0;
 
                 if built.is_none() || gate_changed {
-                    built = Some(crate::build_with_ideal_switches(
+                    let (system, all_diodes) = crate::build_with_ideal_switches(
                         &statements,
                         dialect,
                         diodes,
                         &states,
                         shared_r_on,
-                    )?);
+                    )?;
+                    let caches = SystemCaches::for_system(&system);
+                    built = Some((system, all_diodes, caches));
                 }
-                let (system, all_diodes) = built
-                    .as_ref()
+                let (system, all_diodes, caches) = built
+                    .as_mut()
                     .expect("built on the first step and on a gate change");
+                let system = &*system;
+                let all_diodes = &*all_diodes;
                 debug_assert!(
                     {
                         let (fresh, fresh_diodes) = crate::build_with_ideal_switches(
@@ -3036,6 +3050,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
                     t,
                     &scalar_only(&outputs),
                     &scalar_only(&prev_outputs),
+                    caches,
                 )?;
                 ringing_cooldown = crate::next_ringing_cooldown(
                     ringing_cooldown,
@@ -3150,17 +3165,21 @@ pub fn simulate_transient_with_blocks_checkpointed(
                     let forced = fresh_reason || ringing_cooldown > 0;
 
                     if built.is_none() || gate_changed {
-                        built = Some(crate::build_with_ideal_switches(
+                        let (system, all_diodes) = crate::build_with_ideal_switches(
                             &statements,
                             dialect,
                             diodes,
                             &states,
                             shared_r_on,
-                        )?);
+                        )?;
+                        let caches = SystemCaches::for_system(&system);
+                        built = Some((system, all_diodes, caches));
                     }
-                    let (system, all_diodes) = built
-                        .as_ref()
+                    let (system, all_diodes, caches) = built
+                        .as_mut()
                         .expect("built on the first step and on a gate change");
+                    let system = &*system;
+                    let all_diodes = &*all_diodes;
                     debug_assert!(
                         {
                             let (fresh, fresh_diodes) = crate::build_with_ideal_switches(
@@ -3187,6 +3206,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
                         t,
                         &scalar_only(&outputs),
                         &scalar_only(&prev_outputs),
+                        caches,
                     )?;
 
                     if !attempt.accept {

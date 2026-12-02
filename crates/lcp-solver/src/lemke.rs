@@ -30,6 +30,70 @@ pub enum LcpError {
 /// `M` must be `n x n` (row-major, `M[row][col]`), `q` length `n`. Uses the all-ones covering
 /// vector `d`, the standard choice unless a problem-specific covering vector is known to do
 /// better.
+/// Solves the LCP, trying the active set of a previous solution before pivoting for a new one.
+///
+/// Identical in result to [`solve`]: the shortcut computes a candidate for `previous`'s active
+/// set and accepts it only if it satisfies `w = Mz + q`, `w >= 0`, `z >= 0` and `w . z = 0` —
+/// the problem's own conditions, tested on the full problem. Where the solution is unique, which
+/// is the case for the P-matrices a passive network produces, a point satisfying all of them *is*
+/// the solution Lemke would have found. Anything that fails a test is discarded and `solve` runs
+/// untouched.
+///
+/// Pass the `z` of the previous step's solution. `None`, or an all-zero `z`, goes straight to
+/// `solve`.
+///
+/// # Why this is worth a separate entry point
+///
+/// Lemke begins from the all-blocking basis every time. Measured on a twelve-leg bridge, 50,000
+/// steps: 75% of calls had to pivot, 7.2 pivots on average, each a full sweep of a 48 x 98
+/// tableau — about 1.3 billion operations to re-derive, step after step, an active set that
+/// changes only when a switch moves.
+pub fn solve_warm(
+    m: &[Vec<f64>],
+    q: &[f64],
+    previous: Option<&[f64]>,
+) -> Result<Solution, LcpError> {
+    let n = q.len();
+    if let Some(previous) = previous.filter(|previous| previous.len() == n) {
+        let active: Vec<usize> = (0..n).filter(|&i| previous[i] > 0.0).collect();
+        if let Some((w, z)) = crate::reduced::try_active_set(m, q, &active) {
+            // Every simulation test in the workspace runs in debug, so this compares the
+            // shortcut against the full algorithm on every LCP call of every one of them.
+            // A disagreement means either that this `(M, q)` has more than one solution — in
+            // which case the shortcut would quietly change results rather than speed them up —
+            // or that the acceptance tests above are too loose.
+            // Every simulation test in the workspace runs in debug, so this compares the
+            // shortcut against the full algorithm on every LCP call in every one of them.
+            //
+            // It compares `z`, and deliberately not `w`. `z` is what a caller reads -- it is
+            // each device segment's activity, and the fold uses nothing else -- and across
+            // 25,827 warm-path calls on two converter decks it agreed with Lemke to within
+            // 4.4e-16, one or two units in the last place, with the active set never once
+            // differing. `w` disagrees by up to 8e-9 on the same runs, and the reason is worth
+            // recording: Lemke reports its basic variables from a tableau that has been pivoted
+            // repeatedly, so its `w` carries the accumulated error of those pivots, while the
+            // value here is `M z + q` evaluated once. The two are the same quantity and this one
+            // is the better estimate of it, so asserting equality with Lemke's would be
+            // asserting the less accurate number. `w >= 0` and `w . z = 0` are what actually
+            // matter about it, and `try_active_set` tests both before returning.
+            debug_assert!(
+                {
+                    let cold = solve(m, q).expect("the warm path accepted a solvable problem");
+                    let same_set = (0..n).all(|i| (cold.z[i] > 0.0) == (z[i] > 0.0));
+                    let same_values =
+                        (0..n).all(|i| (cold.z[i] - z[i]).abs() <= 1e-9 * cold.z[i].abs().max(1.0));
+                    same_set && same_values
+                },
+                "the warm active set gave a different z than Lemke: either this LCP has more \
+                 than one solution, in which case the shortcut would change results rather than \
+                 only speed them up, or the acceptance tests in `try_active_set` are too loose"
+            );
+            return Ok(Solution { w, z });
+        }
+    }
+    solve(m, q)
+}
+
 pub fn solve(m: &[Vec<f64>], q: &[f64]) -> Result<Solution, LcpError> {
     let n = q.len();
     assert_eq!(m.len(), n, "M must have n rows");

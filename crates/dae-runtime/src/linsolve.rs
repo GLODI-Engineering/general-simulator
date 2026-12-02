@@ -13,62 +13,28 @@ pub struct SingularMatrix {
 }
 
 /// Solves `a * x = b` for `x`. `a` must be square.
-pub fn dense_solve(a: &Matrix<f64>, b: &[f64]) -> Result<Vec<f64>, SingularMatrix> {
-    let n = a.rows();
-    assert_eq!(a.cols(), n, "matrix must be square");
-    assert_eq!(b.len(), n, "rhs length must match matrix order");
+/// The pivot magnitude below which a column is treated as having no pivot.
+///
+/// Shared with [`factor_once`] so the two paths agree about which systems are singular: a
+/// matrix that one refuses and the other accepts would make a run's outcome depend on how many
+/// right-hand sides it happened to have.
+pub const PIVOT_TOLERANCE: f64 = 1e-12;
 
-    let mut augmented = vec![vec![0.0; n + 1]; n];
-    for row in 0..n {
-        for col in 0..n {
-            augmented[row][col] = a[(row, col)];
-        }
-        augmented[row][n] = b[row];
-    }
-
-    for pivot_col in 0..n {
-        let pivot_row = (pivot_col..n)
-            .max_by(|&l, &r| {
-                augmented[l][pivot_col]
-                    .abs()
-                    .total_cmp(&augmented[r][pivot_col].abs())
-            })
-            .expect("range is nonempty");
-        if augmented[pivot_row][pivot_col].abs() <= 1e-12 {
-            return Err(SingularMatrix {
-                pivot_column: pivot_col,
-            });
-        }
-        augmented.swap(pivot_row, pivot_col);
-
-        let pivot = augmented[pivot_col][pivot_col];
-        // `skip(pivot_col)` is exactly `pivot_col..=n`: each augmented row is the matrix row
-        // plus the RHS, so it holds `n + 1` entries.
-        for v in augmented[pivot_col].iter_mut().skip(pivot_col) {
-            *v /= pivot;
-        }
-        for row in 0..n {
-            if row == pivot_col {
-                continue;
-            }
-            let factor = augmented[row][pivot_col];
-            if factor == 0.0 {
-                continue;
-            }
-            // Indexed deliberately, against `clippy::needless_range_loop`: this reads one row
-            // while writing another, so an iterator over `augmented` would need the rows split
-            // apart or the pivot row copied. `augmented[row][col] -= factor *
-            // augmented[pivot_col][col]` is the textbook spelling of a Gauss-Jordan row
-            // operation, and in numerical code matching the reference form is worth more than
-            // satisfying a style lint. Every index is in `pivot_col..=n`, inside both rows.
-            #[allow(clippy::needless_range_loop)]
-            for col in pivot_col..=n {
-                augmented[row][col] -= factor * augmented[pivot_col][col];
-            }
-        }
-    }
-
-    Ok((0..n).map(|row| augmented[row][n]).collect())
+/// Factors `a` once, for a caller with more than one right-hand side.
+///
+/// `dense_solve` eliminates per right-hand side and keeps nothing, which is the wrong shape for
+/// `fold_and_solve`: it holds one matrix and `d + 1` columns. This returns the factorisation, so
+/// the elimination happens once and each column costs two triangular sweeps.
+pub fn factor_once(a: &Matrix<f64>) -> Result<general_mna::Factored, SingularMatrix> {
+    general_mna::factor(a, PIVOT_TOLERANCE).map_err(|e| match e {
+        general_mna::FactorError::Singular { column } => SingularMatrix {
+            pivot_column: column,
+        },
+        // `fold_and_solve` builds `a_eff` square by construction, so this cannot arise there;
+        // reported as column 0 rather than panicking, because a target that grows a new caller
+        // should get an error it can handle rather than an abort.
+        general_mna::FactorError::NotSquare { .. } => SingularMatrix { pivot_column: 0 },
+    })
 }
 
 #[cfg(test)]
@@ -79,7 +45,7 @@ mod tests {
     fn solves_a_hand_checkable_system() {
         // [2 1; 1 3] x = [5; 10]  =>  x = [1, 3] (2*1+1*3=5, 1*1+3*3=10).
         let a = Matrix::from_vec(2, 2, vec![2.0, 1.0, 1.0, 3.0]).unwrap();
-        let x = dense_solve(&a, &[5.0, 10.0]).unwrap();
+        let x = factor_once(&a).unwrap().solve(&[5.0, 10.0]).unwrap();
         assert!((x[0] - 1.0).abs() < 1e-9);
         assert!((x[1] - 3.0).abs() < 1e-9);
     }
@@ -87,6 +53,209 @@ mod tests {
     #[test]
     fn reports_singular_matrix() {
         let a = Matrix::from_vec(2, 2, vec![1.0, 1.0, 2.0, 2.0]).unwrap();
-        assert!(dense_solve(&a, &[1.0, 2.0]).is_err());
+        assert!(factor_once(&a).is_err());
+    }
+
+    fn m3(values: &[f64]) -> Matrix<f64> {
+        Matrix::from_vec(3, 3, values.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn the_same_matrix_is_factored_once_and_then_reused() {
+        // The claim of the cache, and the only way to see it from outside: a second call with
+        // an equal matrix must not add an entry. Without this, "it is reused" is an assertion
+        // about code nobody checked.
+        let a = m3(&[0.0, 2.0, 1.0, 4.0, 1.0, -1.0, 2.0, -3.0, 5.0]);
+        let mut cache = FactorCache::default();
+        assert!(cache.is_empty());
+
+        let first = cache.factor(&a).unwrap().solve(&[1.0, 2.0, 3.0]).unwrap();
+        assert_eq!(cache.len(), 1);
+
+        // Equal by value, not the same allocation -- which is what a fresh `a_eff` is each step.
+        let rebuilt = m3(&[0.0, 2.0, 1.0, 4.0, 1.0, -1.0, 2.0, -3.0, 5.0]);
+        let again = cache
+            .factor(&rebuilt)
+            .unwrap()
+            .solve(&[1.0, 2.0, 3.0])
+            .unwrap();
+        assert_eq!(cache.len(), 1, "an equal matrix was factored a second time");
+        assert_eq!(
+            first, again,
+            "the reused factorisation gave a different answer"
+        );
+    }
+
+    #[test]
+    fn two_schemes_at_one_step_both_stay_cached() {
+        // The adaptive controller solves backward Euler and trapezoidal at the same `dt`, and
+        // those are different matrices (`a + k/dt` against `a/2 + k/dt`). A single slot would
+        // miss on every call; this is why the cache holds two.
+        let be = m3(&[4.0, 1.0, 0.0, 1.0, 3.0, 1.0, 0.0, 1.0, 2.0]);
+        let trap = m3(&[2.0, 0.5, 0.0, 0.5, 1.5, 0.5, 0.0, 0.5, 1.0]);
+        let mut cache = FactorCache::default();
+        for _ in 0..5 {
+            cache.factor(&be).unwrap();
+            cache.factor(&trap).unwrap();
+        }
+        assert_eq!(cache.len(), 2, "alternating schemes should both stay held");
+    }
+
+    #[test]
+    fn a_changed_matrix_is_not_answered_from_the_cache() {
+        // The failure the content key exists to prevent: a gate moves, the matrix changes, and
+        // a cache keyed on anything else would answer for the circuit that is no longer drawn.
+        let before = m3(&[4.0, 1.0, 0.0, 1.0, 3.0, 1.0, 0.0, 1.0, 2.0]);
+        let after = m3(&[4.0, 1.0, 0.0, 1.0, 3.0, 1.0, 0.0, 1.0, 9.0]);
+        let b = [1.0, 0.0, 0.0];
+        let mut cache = FactorCache::default();
+        let x_before = cache.factor(&before).unwrap().solve(&b).unwrap();
+        let x_after = cache.factor(&after).unwrap().solve(&b).unwrap();
+        assert_ne!(
+            x_before, x_after,
+            "the changed matrix was answered from the stale entry"
+        );
+        // And each is right for its own system, checked by substitution.
+        for (a, x) in [(&before, &x_before), (&after, &x_after)] {
+            for row in 0..3 {
+                let residual: f64 = (0..3).map(|col| a[(row, col)] * x[col]).sum::<f64>() - b[row];
+                assert!(residual.abs() < 1e-9, "row {row} residual {residual}");
+            }
+        }
+    }
+
+    #[test]
+    fn one_factorisation_answers_every_column_of_a_fold() {
+        // The shape `fold_and_solve` has: one matrix, several right-hand sides. Each answer is
+        // checked by substitution rather than against a number typed here, so the test says
+        // "this solves the system" rather than "this matches what I expected it to print".
+        let a =
+            Matrix::from_vec(3, 3, vec![0.0, 2.0, 1.0, 4.0, 1.0, -1.0, 2.0, -3.0, 5.0]).unwrap();
+        let factored = factor_once(&a).unwrap();
+        for b in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [3.5, -2.0, 11.25]] {
+            let x = factored.solve(&b).unwrap();
+            for row in 0..3 {
+                let residual: f64 = (0..3).map(|col| a[(row, col)] * x[col]).sum::<f64>() - b[row];
+                assert!(
+                    residual.abs() < 1e-9,
+                    "row {row} of {b:?} residual {residual}"
+                );
+            }
+        }
+    }
+}
+
+/// Factorisations held across steps, with the matrix each came from.
+///
+/// `fold_and_solve` rebuilds `a_eff` on every step and, until this existed, factored it on every
+/// step too. It is the *same matrix* on most of them: the conductances are built from component
+/// values and the timestep, the diode conductances are pinned at their canonical `g_off`, and
+/// everything that varies with time lands in the right-hand side. Between two gate edges, at a
+/// fixed `dt`, nothing in it moves.
+///
+/// # Why the key is the matrix itself
+///
+/// The obvious cache is keyed on `(dt, scheme, gate states)`. That is an argument about which
+/// symbols reach `A` today, not a guarantee — `base_values` also carries transient-source values
+/// and the whole block-output map, and they stay out of `A` only because a source stamps into the
+/// right-hand side. A key that is wrong produces no error: it returns a factorisation of a
+/// different circuit, and the run reports plausible numbers for a system nobody asked for.
+///
+/// So the key *is* the matrix. Building `a_eff` is `O(n²)` and happens anyway; comparing it to a
+/// cached one is another `O(n²)`; factoring is `O(n³)`. Paying the comparison to skip the
+/// elimination is the trade, and it cannot be invalidated by a future change to what feeds the
+/// build — a different matrix simply misses.
+///
+/// # Why more than one entry
+///
+/// The adaptive controller solves backward Euler *and* trapezoidal at the same `dt` to estimate
+/// the local error, and those build genuinely different matrices (`a + k/dt` against
+/// `a/2 + k/dt`). A single slot would miss on every call and pay the comparison for nothing.
+#[derive(Default)]
+pub struct FactorCache {
+    entries: Vec<(Matrix<f64>, general_mna::Factored)>,
+}
+
+impl FactorCache {
+    /// Enough for the two schemes the adaptive path alternates between.
+    const CAPACITY: usize = 2;
+
+    /// The factorisation of `a`, reusing a held one when `a` is the matrix it came from.
+    pub fn factor(&mut self, a: &Matrix<f64>) -> Result<&general_mna::Factored, SingularMatrix> {
+        if let Some(hit) = self.entries.iter().position(|(held, _)| held == a) {
+            // Most-recently-used last, so the eviction below drops the colder of the two.
+            let entry = self.entries.remove(hit);
+            self.entries.push(entry);
+            return Ok(&self.entries.last().expect("just pushed").1);
+        }
+        let factored = factor_once(a)?;
+        if self.entries.len() == Self::CAPACITY {
+            self.entries.remove(0);
+        }
+        self.entries.push((a.clone(), factored));
+        Ok(&self.entries.last().expect("just pushed").1)
+    }
+
+    /// How many factorisations are held.
+    ///
+    /// Test-only, and `#[cfg(test)]` rather than `#[allow(dead_code)]` so it says so: reuse is
+    /// invisible from the outside otherwise -- the answers are identical either way -- and this
+    /// is the only handle a test has on whether the elimination was skipped.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether nothing is held yet. Test-only, as above.
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// The caches that live exactly as long as one built `MnaSystem`.
+///
+/// Both hold work derived from a system's symbolic matrices, and both must be dropped when that
+/// system is rebuilt — which is why they travel together rather than as two parameters.
+///
+/// # Why rebuilding the system must reset this
+///
+/// `build_with_ideal_switches` produces a *different* system for different gate states: a closed
+/// switch stamps its on-conductance, an open one stamps the diode symbol that stands in for it.
+/// So `A`'s entries, and the set of symbols they read, both change at a gate edge.
+///
+/// [`general_mna::EvaluationCache`] validates against the symbols it was told to watch. Given a
+/// system whose `A` now reads a symbol outside that list, it would compare the old symbols, find
+/// them unchanged — component values do not move — and hand back the **previous** system's
+/// conductances. The run would then report plausible numbers for the circuit as it was before
+/// the switch moved. Nothing would error.
+///
+/// [`FactorCache`] is content-keyed and cannot go stale that way, but after a gate edge its
+/// entries are factorisations of a matrix that no longer arises, so there is nothing to keep.
+pub struct SystemCaches {
+    /// Factorisations of `a_eff`, keyed on the matrix itself.
+    pub factors: FactorCache,
+    /// The evaluated `A` and `K`, validated against the symbols they read.
+    pub evaluations: general_mna::EvaluationCache,
+    /// The `z` of the previous step's complementarity solution, offered to the next step as an
+    /// active set to try before pivoting for a new one.
+    ///
+    /// Belongs here rather than beside the step's other history because it is sized by the
+    /// device count and meaningless against a different system: a gate edge rebuilds the
+    /// system, and is also exactly when the active set genuinely changes, so starting the next
+    /// step cold there costs nothing and keeps this from outliving what it describes.
+    pub previous_z: Option<Vec<f64>>,
+}
+
+impl SystemCaches {
+    /// Caches for `system`, holding nothing yet.
+    ///
+    /// Call this again — do not keep the old value — whenever the system is rebuilt.
+    pub fn for_system(system: &general_mna::MnaSystem) -> Self {
+        Self {
+            factors: FactorCache::default(),
+            evaluations: general_mna::EvaluationCache::new(system),
+            previous_z: None,
+        }
     }
 }

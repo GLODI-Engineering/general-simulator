@@ -13,6 +13,8 @@ categories = ["science", "simulation"]
 
 [features]
 default = []
+# Temporary: coarse phase timers for finding where a step's time goes. Not for release.
+probe_phases = []
 # pyblock-ffi embeds a Python interpreter (via pyo3), which needs a discoverable Python/libpython
 # at build/link time -- opt-in, not required for the core simulator (kind=cscript covers the
 # same "dynamically-loaded custom block" need without that build dependency). Mirrors
