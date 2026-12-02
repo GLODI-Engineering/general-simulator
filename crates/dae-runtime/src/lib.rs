@@ -1341,6 +1341,14 @@ pub fn simulate_transient_with_ideal_switches(
     let mut prev_segments: Option<Vec<Segment>> = None;
     let mut prev_gate_states: Option<BTreeMap<String, GateState>> = None;
     let mut ringing_cooldown: u32 = 0;
+    // The assembled system, kept across steps.
+    //
+    // `build_with_ideal_switches` parses nothing -- `statements` is already flattened -- but it
+    // re-stamps every element into a fresh `Matrix<Expression>` of order n, and its only input
+    // that varies with time is the `GateState` half of `states`. Between two gate edges it
+    // therefore produced a system equal to the one before it, hundreds of times over on a PWM
+    // run, and that work was thrown away each step.
+    let mut built: Option<(MnaSystem, BTreeMap<String, IdealDiode>)> = None;
 
     let steps = (t_final / dt).round() as usize;
     let mut trace = Vec::with_capacity(steps);
@@ -1360,12 +1368,39 @@ pub fn simulate_transient_with_ideal_switches(
         let fresh_reason = step_index == 0 || gate_changed;
         let forced = fresh_reason || ringing_cooldown > 0;
 
-        let (system, all_diodes) =
-            build_with_ideal_switches(&statements, dialect, diodes, &states, shared_r_on)?;
+        if built.is_none() || gate_changed {
+            built = Some(build_with_ideal_switches(
+                &statements,
+                dialect,
+                diodes,
+                &states,
+                shared_r_on,
+            )?);
+        }
+        let (system, all_diodes) = built
+            .as_ref()
+            .expect("built on the first step and on a gate change");
+
+        // The cache is checked, not trusted. A stale system does not fail loudly -- it produces
+        // a plausible waveform for a circuit the user did not draw, which is the worst failure
+        // this crate has. In a debug build the system is rebuilt and compared, so a future
+        // input that varies with time without moving a gate is caught here rather than in
+        // somebody's results.
+        debug_assert!(
+            {
+                let (fresh, fresh_diodes) =
+                    build_with_ideal_switches(&statements, dialect, diodes, &states, shared_r_on)
+                        .expect("the same build that succeeded above");
+                &fresh == system && &fresh_diodes == all_diodes
+            },
+            "the cached MNA system differs from a freshly built one at t = {t}: something \
+             other than the gate states feeds the build"
+        );
+
         let (point, used_backward_euler) = step_with_fallback(
-            &system,
+            system,
             &statements,
-            &all_diodes,
+            all_diodes,
             x_prev3.as_deref(),
             x_prev_prev.as_deref(),
             &x_prev,
