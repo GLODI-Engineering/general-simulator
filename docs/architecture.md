@@ -224,10 +224,22 @@ the rule-engine phases tracked in the issue tracker.)
 
 ## Numeric stack
 
-- Rust throughout; `faer` for the sparse/dense linear algebra the circuit-facing crates need.
-  `lcp-solver` itself deliberately uses a plain dense tableau (see its own module docs) —
-  Lemke's algorithm operates on small, inherently dense systems (one row per complementarity
-  pair, i.e. per PWL device), so a sparse representation buys nothing there.
+- Rust throughout, with **no external linear-algebra dependency**. The dense solve is
+  `general-mna`'s own `factor` — an LU with partial pivoting whose factorisation a caller can
+  keep — and `lcp-solver` uses a plain dense tableau. `faer` is intended for the sparse/dense
+  numeric layer *once* the circuit-facing crates need it, which is the same conditional
+  `AGENTS.md` states; nothing here depends on it today, and `grep -rn faer --include=Cargo.toml`
+  is the check.
+- That condition is further off than it looks, and there is now a number for it: on a twelve-leg
+  bridge (MNA order 48, 24 piecewise-linear devices) the factorisation is **0.03 s of a 6.33 s
+  run — 0.4%**. The $n/3$ that reusing a factorisation promises, and the $n^3/3$ against $n^3/2$
+  that a better elimination promises, are both real and both unreachable as wins at this size.
+  A transient run's time goes to evaluating the symbolic system into numbers, to the
+  complementarity solve, and to building the effective matrix — not to solving it. Measure with
+  `--features probe_phases` before assuming otherwise.
+- `lcp-solver` stays dense on its own merits regardless: Lemke's algorithm operates on small,
+  inherently dense systems (one row per complementarity pair, i.e. per PWL device), so a sparse
+  representation buys nothing there.
 - Implicit trapezoidal integration by default; backward Euler at startup and immediately after
   a resolved mode switch.
 - Fixed *or* adaptive step size, the caller's choice per run (`dae_runtime::TimeStep`):
