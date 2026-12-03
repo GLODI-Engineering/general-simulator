@@ -1,6 +1,6 @@
 [package]
 name = "pwl-devices"
-version = "0.16.0"
+version = "0.17.0"
 description = "Piecewise-linear device companion models (ideal diode, ideal switch) in Chua-Lin canonical form, for LCP-based mode selection instead of Newton-Raphson + voltage limiting."
 edition.workspace = true
 license.workspace = true
@@ -16,4 +16,4 @@ categories = ["science", "simulation"]
 # is the caller's job. Declared here rather than as a dependency so that a consumer of
 # `pwl-devices` does not pull a solver into their graph to compile a test they never run.
 [dev-dependencies]
-lcp-solver = { path = "../lcp-solver", version = "0.16.0" }
+lcp-solver = { path = "../lcp-solver", version = "0.17.0" }
