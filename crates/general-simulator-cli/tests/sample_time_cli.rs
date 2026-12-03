@@ -118,10 +118,21 @@ fn ts_offset_delays_the_first_hit_without_changing_the_period() {
 
 #[test]
 fn ts_offset_omitted_reproduces_the_pre_existing_immediate_first_hit_behavior() {
-    // No `to=` at all -- must behave exactly like it always did: due on the very first
-    // evaluate_blocks call, not delayed by a full period. This is the mandatory backward-
-    // compatibility case: every `ts=`-only netlist in this workspace (and an internal sibling
-    // archive of validation netlists) depends on this not changing.
+    // No `to=` at all -- the first hit is still due on the very first evaluate_blocks call,
+    // not delayed by a full period. That is the backward-compatibility case this test was
+    // written for and it is unchanged.
+    //
+    // The hits *after* the first moved in #177, and this is the test that says so: they now land
+    // on the multiples of the period (2.0, 4.0) rather than one period after wherever the
+    // previous hit fell (2.1, 4.1). The old instants were the scheduler re-anchoring itself to
+    // the first hit's one-step lateness and then keeping it forever; `offset` is documented as
+    // putting the first hit at `t = offset`, which only means anything if the schedule is
+    // `offset + k*period` in absolute time.
+    //
+    // Worth stating because this test's own note warned of it: an internal sibling archive of
+    // validation netlists compares against stored results, and every `ts=` block in it will now
+    // sample up to one step earlier than those were recorded. The traces will differ. That is
+    // this fix, not a regression -- but it is a re-record, not a no-op.
     let lib = compile_c_fixture("call_counter");
     let devices = format!(
         "SRC kind=const value=0\n\
@@ -136,6 +147,8 @@ fn ts_offset_omitted_reproduces_the_pre_existing_immediate_first_hit_behavior() 
             .1
     };
     assert_eq!(value_at(0.1), 1.0); // due immediately, on the very first resolved step
-    assert_eq!(value_at(2.0), 1.0); // held until the next full period
-    assert_eq!(value_at(2.1), 2.0); // second hit, one period after the first
+    assert_eq!(value_at(1.9), 1.0); // held up to the period
+    assert_eq!(value_at(2.0), 2.0); // second hit, on the period itself
+    assert_eq!(value_at(2.1), 2.0); // held after it
+    assert_eq!(value_at(4.0), 3.0); // third hit, on the next multiple -- no drift
 }

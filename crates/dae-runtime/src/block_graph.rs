@@ -701,6 +701,69 @@ fn sample_threshold(sample_time: Option<&SampleTimeSpec>, next_hit_dt: f64) -> O
     }
 }
 
+/// How much of a step may land past a block's threshold before the hit is held to the next one.
+///
+/// The same `1e-15` every one of these sites used inline, named once so the eight of them cannot
+/// drift apart. It is an absolute tolerance on a time in seconds, which is deliberate: it exists
+/// to stop a `dt` that divides the period exactly in binary-arithmetic terms from missing by one
+/// unit in the last place, not to scale with anything.
+const SAMPLE_HIT_EPS: f64 = 1e-15;
+
+/// Whether a zero-order-hold block is due on this step, and the interval to tell it when it is.
+///
+/// `carry` is the block's persisted accumulator, advanced by `dt` here. **It is reduced by the
+/// threshold on a hit, not reset to zero**, and that is the whole substance of this function.
+///
+/// # Why the remainder has to be kept
+///
+/// Resetting to zero means a hit can only ever land on a multiple of the solver's step, so the
+/// realised period is `ceil(ts / dt) * dt` rather than `ts` — and the error is always in the same
+/// direction, a block clocked slower than it asked for, never faster. It is exact whenever `dt`
+/// divides `ts`, which is why it survived: a 20 us loop at a fixed 10 ns step is exact. At
+/// `ts = 25 ns` and `dt = 10 ns` it is 30 ns, **20% slow**, on every hit and for the whole run.
+///
+/// Subtracting the threshold instead carries the overshoot into the next interval, so the hits
+/// land at the nearest step to each true multiple of `ts` and the error never accumulates. On
+/// that same deck the hits fall at 30, 50, 80, 100 ns — individual gaps of 30 and 20, averaging
+/// exactly 25, against a steady 30 before.
+///
+/// # Why a hit is told the threshold and not the measured gap
+///
+/// `elapsed` is the interval the block integrates over, and it is the threshold — the period the
+/// block was configured with — rather than the accumulator's value. Identical whenever `dt`
+/// divides the period, which is every honoured fixed-step case. Where they differ, a discrete
+/// controller's gains were chosen for `ts`: handing it the jittering gap would make its loop gain
+/// a function of how the step happened to fall, which is the defect this function exists to
+/// remove rather than one to pass along. Over any number of hits the total told is the total
+/// elapsed, because `carry` stays bounded.
+fn advance_sample_clock(carry: &mut f64, threshold: Option<f64>, dt: f64) -> (bool, f64) {
+    match threshold {
+        // No threshold at all: a block with no `sample_time` runs on every step and is told the
+        // step, exactly as before.
+        None => (true, dt),
+        Some(threshold) => {
+            *carry += dt;
+            if *carry + SAMPLE_HIT_EPS >= threshold {
+                // Keep the overshoot, bounded to one period either side.
+                //
+                // The lower clamp is float noise insurance. The upper one matters: a `dt` larger
+                // than the whole period asks for a block to run faster than the solver steps,
+                // and the most that can be done is to run it on every step. Without the clamp
+                // the unpayable remainder accumulates for the whole run -- at `dt = 10 * ts`
+                // the carry grows by `9 * ts` per step forever -- and that debt is persisted in
+                // a checkpoint and would be burned off as a long run of spurious back-to-back
+                // hits if the step later dropped below the period, which an adaptive run does.
+                // Capping it at one period says the only honest thing: overdue, by as much as
+                // can be acted on.
+                *carry = (*carry - threshold).clamp(0.0, threshold);
+                (true, threshold)
+            } else {
+                (false, 0.0)
+            }
+        }
+    }
+}
+
 /// Smallest non-negative relative `dt` (from "now") at which a zero-order-hold block next
 /// becomes due, given its currently-persisted `time_since_sample` accumulator and (already
 /// resolved) `threshold`. `None` propagates through (never due on its own -- e.g. `sample_time
@@ -1290,9 +1353,8 @@ fn evaluate_blocks(
                          ts=variable for kind=discretestatespace"
                     ),
                 };
-                *time_since_sample += dt;
-                if *time_since_sample + 1e-15 >= period {
-                    *time_since_sample = 0.0;
+                let (due, _) = advance_sample_clock(time_since_sample, Some(period), dt);
+                if due {
                     let u = flatten(&input_vals);
                     let expected = state_space.inputs();
                     if u.len() != expected {
@@ -1329,9 +1391,8 @@ fn evaluate_blocks(
                          ts=variable for kind=discretetf"
                     ),
                 };
-                *time_since_sample += dt;
-                if *time_since_sample + 1e-15 >= period {
-                    *time_since_sample = 0.0;
+                let (due, _) = advance_sample_clock(time_since_sample, Some(period), dt);
+                if due {
                     let u = require_all_scalar(&block.name, &input_vals)?;
                     *x = state_space.discrete_step(x, &u);
                     *last_output = state_space.output(x, &u);
@@ -1363,9 +1424,8 @@ fn evaluate_blocks(
                     PidClamp::Dynamic => (scalars[1], scalars[2]),
                 };
                 let error = scalars[0];
-                *time_since_sample += dt;
-                if *time_since_sample + 1e-15 >= period {
-                    *time_since_sample = 0.0;
+                let (due, _) = advance_sample_clock(time_since_sample, Some(period), dt);
+                if due {
                     // Same tentative-step/reject anti-windup as BlockKind::Pid's own continuous
                     // arm above, adapted to a discrete recursion: step a *copy* of the state,
                     // and only commit it if doing so wouldn't push the output further past
@@ -1529,19 +1589,7 @@ fn evaluate_blocks(
                 // -- xc never advances on a step this block isn't "due" on, exactly like
                 // last_output is held rather than recomputed on those steps.
                 let threshold = sample_threshold(sample_time.as_ref(), *next_hit_dt);
-                let (due, elapsed) = match threshold {
-                    None => (true, dt),
-                    Some(threshold) => {
-                        *time_since_sample += dt;
-                        if *time_since_sample + 1e-15 >= threshold {
-                            let elapsed = *time_since_sample;
-                            *time_since_sample = 0.0;
-                            (true, elapsed)
-                        } else {
-                            (false, 0.0)
-                        }
-                    }
-                };
+                let (due, elapsed) = advance_sample_clock(time_since_sample, threshold, dt);
                 if due {
                     // Flattened the same way StateSpace/CoordinateTransform/Pmsm's inputs are --
                     // each declared `inputs=` entry independently scalar or vector, concatenated
@@ -1620,19 +1668,7 @@ fn evaluate_blocks(
                 // Identical sample_time/xc gating to BlockKind::CScript's own arm above -- see
                 // its own comment for the full rationale, unchanged here.
                 let threshold = sample_threshold(sample_time.as_ref(), *next_hit_dt);
-                let (due, elapsed) = match threshold {
-                    None => (true, dt),
-                    Some(threshold) => {
-                        *time_since_sample += dt;
-                        if *time_since_sample + 1e-15 >= threshold {
-                            let elapsed = *time_since_sample;
-                            *time_since_sample = 0.0;
-                            (true, elapsed)
-                        } else {
-                            (false, 0.0)
-                        }
-                    }
-                };
+                let (due, elapsed) = advance_sample_clock(time_since_sample, threshold, dt);
                 if due {
                     // Unlike CScript's own flat C array, each declared input keeps its own
                     // scalar/vector shape here -- Python can express "a list of values, each
@@ -1708,13 +1744,7 @@ fn evaluate_blocks(
                     // Variable is unreachable here -- rejected at parse time for PyFunction.
                     Some(SampleTimeSpec::Variable) => true,
                     Some(SampleTimeSpec::Periodic { period, .. }) => {
-                        *time_since_sample += dt;
-                        if *time_since_sample + 1e-15 >= *period {
-                            *time_since_sample = 0.0;
-                            true
-                        } else {
-                            false
-                        }
+                        advance_sample_clock(time_since_sample, Some(*period), dt).0
                     }
                 };
                 if due {
@@ -1757,13 +1787,7 @@ fn evaluate_blocks(
                     // Variable is unreachable here -- rejected at parse time for OctFunc.
                     Some(SampleTimeSpec::Variable) => true,
                     Some(SampleTimeSpec::Periodic { period, .. }) => {
-                        *time_since_sample += dt;
-                        if *time_since_sample + 1e-15 >= *period {
-                            *time_since_sample = 0.0;
-                            true
-                        } else {
-                            false
-                        }
+                        advance_sample_clock(time_since_sample, Some(*period), dt).0
                     }
                 };
                 if due {
@@ -1807,19 +1831,7 @@ fn evaluate_blocks(
                 // own contract functions take `t`/`dt` explicitly (see BlockKind::OctBlock's own
                 // file-per-function table), so the accumulated `elapsed` matters here.
                 let threshold = sample_threshold(sample_time.as_ref(), *next_hit_dt);
-                let (due, elapsed) = match threshold {
-                    None => (true, dt),
-                    Some(threshold) => {
-                        *time_since_sample += dt;
-                        if *time_since_sample + 1e-15 >= threshold {
-                            let elapsed = *time_since_sample;
-                            *time_since_sample = 0.0;
-                            (true, elapsed)
-                        } else {
-                            (false, 0.0)
-                        }
-                    }
-                };
+                let (due, elapsed) = advance_sample_clock(time_since_sample, threshold, dt);
                 if due {
                     // No vector-input support -- same scalar-only restriction OctFunc already
                     // has (see octave_ffi's own literal-numeric-argument protocol).
@@ -3664,6 +3676,88 @@ fn restore_block_states(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod sample_clock_tests {
+    use super::{advance_sample_clock, SAMPLE_HIT_EPS};
+
+    /// The carry is bounded by one period, in both directions, however far the step overshoots.
+    ///
+    /// This is the clamp's own test because the behaviour it prevents is not observable from a
+    /// fixed-step run: there, a block whose period is below the step fires once per step either
+    /// way, and the banked remainder is invisible in the trace. It becomes visible only when the
+    /// step later drops below the period -- an adaptive run whose circuit got easier, or a
+    /// checkpoint resumed at a finer step -- and is then spent as a burst of back-to-back hits.
+    /// Asserting the invariant here catches it without having to construct that sequence.
+    #[test]
+    fn the_sample_carry_never_exceeds_one_period() {
+        let period = 1e-3;
+        let dt = 1e-2; // ten times the period: nine periods of unpayable debt per step
+        let mut carry = period;
+        for step in 0..10_000 {
+            let (due, elapsed) = advance_sample_clock(&mut carry, Some(period), dt);
+            assert!(
+                due,
+                "a block whose period is below the step must run on every step"
+            );
+            assert!(
+                (elapsed - period).abs() < 1e-18,
+                "told {elapsed}, not its period"
+            );
+            assert!(
+                carry <= period + SAMPLE_HIT_EPS,
+                "after {step} steps the carry is {carry}, more than one period ({period}): the \
+                 unpayable remainder is accumulating and would be spent as a burst of hits if \
+                 the step later dropped below the period"
+            );
+            assert!(
+                carry >= 0.0,
+                "the carry went negative at step {step}: {carry}"
+            );
+        }
+    }
+
+    /// The hits track the true multiples of the period, with the error bounded by one step and
+    /// never accumulating -- the whole point of carrying the remainder rather than discarding it.
+    #[test]
+    fn hits_track_the_multiples_of_the_period_without_drifting() {
+        let period = 2.5e-3;
+        let dt = 1e-3; // 2.5 steps per period: never lands exactly
+        let mut carry = period; // the always-due-first convention
+        let mut t = 0.0;
+        let mut hits = Vec::new();
+        for _ in 0..1_000 {
+            t += dt;
+            if advance_sample_clock(&mut carry, Some(period), dt).0 {
+                hits.push(t);
+            }
+        }
+
+        let expected = (t / period).floor() as usize;
+        assert!(
+            hits.len().abs_diff(expected) <= 1,
+            "{} hits in {t} s at a {period} s period; expected about {expected}",
+            hits.len()
+        );
+        for (k, hit) in hits.iter().enumerate().skip(1) {
+            let ideal = period * k as f64;
+            assert!(
+                (hit - ideal).abs() <= dt + 1e-12,
+                "hit {k} at {hit} has drifted more than one step from {ideal}"
+            );
+        }
+    }
+
+    /// No threshold at all: a block with no `sample_time` is due every step and told the step.
+    #[test]
+    fn a_block_with_no_period_runs_every_step() {
+        let mut carry = 0.0;
+        let (due, elapsed) = advance_sample_clock(&mut carry, None, 7e-6);
+        assert!(due);
+        assert_eq!(elapsed, 7e-6);
+        assert_eq!(carry, 0.0, "a block with no period must not accumulate one");
+    }
 }
 
 #[cfg(test)]
