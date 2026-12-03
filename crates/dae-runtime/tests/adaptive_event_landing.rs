@@ -21,9 +21,11 @@
 
 use std::collections::BTreeMap;
 
+use continuous_blocks::StateSpace;
 use dae_runtime::{
     simulate_transient_with_blocks, AdaptiveConfig, BlockInstance, BlockKind, ConstValue,
-    GateBinding, PhysicalDomain, Signal, SignalValue, TimeStep, TransientWithBlocksStep,
+    GateBinding, PhysicalDomain, SampleTimeSpec, Signal, SignalValue, TimeStep,
+    TransientWithBlocksStep,
 };
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
@@ -210,6 +212,114 @@ fn adaptive_step_lands_exactly_on_pwm_edges_no_missed_edges() {
              than the event clamp should ever need -- looks like a near-zero-dt stall, not \
              normal LTE-driven refinement",
             trace.len()
+        );
+    }
+}
+
+/// A block's own sample period is honoured **exactly** under adaptive stepping, where the solver
+/// is free to land on it.
+///
+/// **This test passes against the accumulate-and-reset scheduler too, and that is the finding
+/// rather than a weakness.** #177 asserted that adaptive stepping suffered worse than a fixed
+/// step, because `dt` varies there. It does not, and the reason is machinery that was already
+/// here: `earliest_next_event_dt` clamps the trial `dt` to the next predicted block hit, so the
+/// stepper **lands on** each hit instead of striding past it. Discarding the overshoot is
+/// harmless when there is no overshoot — a hit that lands exactly on `k * ts` makes "one period
+/// from here" and "the next multiple" the same instant.
+///
+/// So the defect is a fixed-step one, and
+/// `a_period_that_is_not_a_multiple_of_the_step_still_averages_to_the_period` in
+/// `discrete_blocks.rs` is the test that catches it; this one was written expecting to be a
+/// second guard and was watched *passing* against the old code, which is what established the
+/// above.
+///
+/// It is kept because the property is worth pinning regardless of which scheduler is in place:
+/// the hits fall at `k * ts` to solver precision — not to within a step, *on* it — and a future
+/// change to the event clamp that stopped landing on block hits would fail here and nowhere else.
+/// The period is deliberately not a round multiple of anything the stepper would pick on its own,
+/// and `dt_max` is coarse enough that an unclamped stepper would stride past several hits.
+#[test]
+fn a_blocks_sample_period_is_exact_under_adaptive_stepping() {
+    const TS: f64 = 1.7e-5;
+
+    let blocks = vec![
+        BlockInstance {
+            name: "U".to_string(),
+            kind: BlockKind::Const(ConstValue::Scalar(1.0)),
+            inputs: vec![],
+            ic: None,
+        },
+        BlockInstance {
+            name: "COUNT".to_string(),
+            kind: BlockKind::DiscreteStateSpace {
+                ss: StateSpace::new(
+                    vec![vec![1.0]],
+                    vec![vec![1.0]],
+                    vec![vec![1.0]],
+                    vec![vec![0.0]],
+                    None,
+                )
+                .unwrap(),
+                sample_time: SampleTimeSpec::Periodic {
+                    period: TS,
+                    offset: 0.0,
+                },
+            },
+            inputs: vec![Signal::Block("U".to_string())],
+            ic: None,
+        },
+    ];
+
+    let t_final = TS * 12.0;
+    // A plain RC and no gates: this test is about the block clock, so nothing here should
+    // depend on the switching fixture the rest of this file shares.
+    let trace = simulate_transient_with_blocks(
+        "V1 a 0 5
+R1 a b 1k
+C1 b 0 1u",
+        Dialect::Ngspice,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &blocks,
+        &BTreeMap::new(),
+        0.1,
+        None,
+        t_final,
+        TimeStep::Adaptive(AdaptiveConfig {
+            dt_init: TS / 3.0,
+            dt_min: TS * 1e-6,
+            // Deliberately coarse: large enough that a stepper which did not clamp to the next
+            // hit would stride straight past several of them.
+            dt_max: TS * 0.9,
+            reltol: 1e-3,
+            abstol: 1e-6,
+        }),
+    )
+    .unwrap();
+
+    let mut hits: Vec<f64> = Vec::new();
+    let mut previous = f64::NAN;
+    for (t, _, outputs) in &trace {
+        if let Some(SignalValue::Scalar(value)) = outputs.get("COUNT") {
+            if previous.is_nan() || (value - previous).abs() > 1e-12 {
+                hits.push(*t);
+                previous = *value;
+            }
+        }
+    }
+
+    // The first hit is the always-due-first convention and lands on whatever the first step was;
+    // every one after it must sit on a multiple of TS.
+    assert!(
+        hits.len() >= 10,
+        "expected at least 10 hits in {t_final} s at ts={TS}, got {}: {hits:?}",
+        hits.len()
+    );
+    for (k, hit) in hits.iter().enumerate().skip(1) {
+        let ideal = TS * k as f64;
+        assert!(
+            (hit - ideal).abs() < TS * 1e-6,
+            "hit {k} landed at {hit}, not on {ideal} (ts={TS}); all hits: {hits:?}"
         );
     }
 }
