@@ -55,10 +55,12 @@ The rest of that section fills in what the boundary implies, in both directions:
   API — trusting it on its own hand-solved fixtures before anything builds on top. That one
   sentence is the seed of the whole incremental-verification order below.
 - **The numeric stack is Rust throughout, with one deliberate exception.** No C/C++ FFI
-  except the explicit, opt-in `kind=cscript` escape hatch (`crate-cscript-ffi.md`); `faer` is
-  deferred until circuit size/sparsity justify it (`crates/dae-runtime/src/linsolve.rs`'s module
-  doc comment commits to it "once circuit size or sparsity actually make it worth the
-  dependency — revisit then, not before"). Default integrator: implicit trapezoidal, with
+  except the explicit, opt-in `kind=cscript` escape hatch (`crate-cscript-ffi.md`), and **no
+  external linear-algebra dependency at all**: the dense solve is `general-mna`'s own `factor`.
+  `faer` is deferred until circuit size or sparsity justify it, and
+  `crates/dae-runtime/src/linsolve.rs`'s module doc carries the measurement that says they do not
+  yet — the factorisation is 0.4% of a run at MNA order 48, so "a dependency bought to speed up
+  four tenths of one percent would be a dependency bought for nothing". Default integrator: implicit trapezoidal, with
   backward Euler as the startup step and as the fallback immediately after a mode switch —
   `dae-integration.md` and `ringing-and-fallback.md` carry the derivations.
 
@@ -121,5 +123,5 @@ contributor rediscover it. Both conventions are spelled out in `journal-and-gotc
   incremental verification order).
 - `crates/continuous-blocks/src/lib.rs` — the standalone-crate verification rationale quoted
   above.
-- `crates/dae-runtime/src/linsolve.rs` — the `faer` deferral commitment.
+- `crates/dae-runtime/src/linsolve.rs` — why `faer` has not come due, with the measurement.
 - `book/dev-guide/src/verification-discipline.md` — linked, not duplicated.

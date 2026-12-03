@@ -10536,11 +10536,14 @@ numerically risky part of this project small enough to verify against hand-deriv
   than re-parsing raw text is what keeps a diode declared inside a `.subckt` body visible
   under its flattened, dotted-path name (`X1.D1`) — a fresh from-scratch text re-parse would
   never see it.
-- **`linsolve.rs`** — a small hand-rolled dense solve (Gauss-Jordan, partial pivoting) used to
-  fold a circuit's linear part into the LCP. Deliberately hand-rolled rather than `faer`:
-  "at this milestone every circuit is small and dense, and a solver this size is easy to read
-  and trust outright" — `docs/architecture.md` already commits to `faer` once size or
-  sparsity make it worth the dependency.
+- **`linsolve.rs`** — the circuit-facing side of the dense solve that folds a circuit's linear
+  part into the LCP, plus the caches that keep its work across steps (`SystemCaches`). The
+  elimination itself is `general-mna`'s `factor`, an LU with partial pivoting whose factorisation
+  a caller can keep; the Gauss-Jordan that used to live here was deleted once there was a
+  factorisation to reuse instead.
+  Still hand-rolled rather than `faer`, and `docs/architecture.md` holds that as a *condition* —
+  once the circuit-facing crates need it — rather than a standing commitment. The number there is
+  why it has not come due: the factorisation is 0.4% of a run at MNA order 48.
 
 ## Where the rest of the story lives
 
@@ -12375,10 +12378,12 @@ The rest of that section fills in what the boundary implies, in both directions:
   API — trusting it on its own hand-solved fixtures before anything builds on top. That one
   sentence is the seed of the whole incremental-verification order below.
 - **The numeric stack is Rust throughout, with one deliberate exception.** No C/C++ FFI
-  except the explicit, opt-in `kind=cscript` escape hatch (`crate-cscript-ffi.md`); `faer` is
-  deferred until circuit size/sparsity justify it (`crates/dae-runtime/src/linsolve.rs`'s module
-  doc comment commits to it "once circuit size or sparsity actually make it worth the
-  dependency — revisit then, not before"). Default integrator: implicit trapezoidal, with
+  except the explicit, opt-in `kind=cscript` escape hatch (`crate-cscript-ffi.md`), and **no
+  external linear-algebra dependency at all**: the dense solve is `general-mna`'s own `factor`.
+  `faer` is deferred until circuit size or sparsity justify it, and
+  `crates/dae-runtime/src/linsolve.rs`'s module doc carries the measurement that says they do not
+  yet — the factorisation is 0.4% of a run at MNA order 48, so "a dependency bought to speed up
+  four tenths of one percent would be a dependency bought for nothing". Default integrator: implicit trapezoidal, with
   backward Euler as the startup step and as the fallback immediately after a mode switch —
   `dae-integration.md` and `ringing-and-fallback.md` carry the derivations.
 
@@ -12441,7 +12446,7 @@ contributor rediscover it. Both conventions are spelled out in `journal-and-gotc
   incremental verification order).
 - `crates/continuous-blocks/src/lib.rs` — the standalone-crate verification rationale quoted
   above.
-- `crates/dae-runtime/src/linsolve.rs` — the `faer` deferral commitment.
+- `crates/dae-runtime/src/linsolve.rs` — why `faer` has not come due, with the measurement.
 - `book/dev-guide/src/verification-discipline.md` — linked, not duplicated.
 
 

@@ -1,9 +1,16 @@
-//! A small dense linear solve (Gauss-Jordan, partial pivoting), used to fold a generic
-//! circuit's linear part into an LCP. Deliberately hand-rolled rather than pulling in `faer`
-//! yet: at this milestone every circuit is small and dense, and a solver this size is easy to
-//! read and trust outright. `docs/architecture.md` already commits to `faer` for the
-//! sparse/dense numeric layer once circuit size or sparsity actually make it worth the
-//! dependency — revisit then, not before.
+//! The dense linear solve used to fold a generic circuit's linear part into an LCP, and the
+//! caches that keep its work across steps.
+//!
+//! The elimination itself lives in `general-mna` (`factor`: an LU with partial pivoting whose
+//! factorisation a caller can keep). This module is the circuit-facing side of it: `factor_once`
+//! for the one-shot case, and `SystemCaches` for the two things a transient run would otherwise
+//! re-derive on every step.
+//!
+//! It is still hand-rolled rather than `faer`, and `docs/architecture.md` holds the condition for
+//! changing that — *once* the circuit-facing crates need it, not as a standing commitment. The
+//! measurement there is the reason it has not come due: the factorisation is 0.4% of a run at
+//! MNA order 48. A dependency bought to speed up four tenths of one percent would be a
+//! dependency bought for nothing.
 
 use general_mna::Matrix;
 

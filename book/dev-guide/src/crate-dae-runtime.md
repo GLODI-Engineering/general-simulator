@@ -95,11 +95,14 @@ numerically risky part of this project small enough to verify against hand-deriv
   than re-parsing raw text is what keeps a diode declared inside a `.subckt` body visible
   under its flattened, dotted-path name (`X1.D1`) — a fresh from-scratch text re-parse would
   never see it.
-- **`linsolve.rs`** — a small hand-rolled dense solve (Gauss-Jordan, partial pivoting) used to
-  fold a circuit's linear part into the LCP. Deliberately hand-rolled rather than `faer`:
-  "at this milestone every circuit is small and dense, and a solver this size is easy to read
-  and trust outright" — `docs/architecture.md` already commits to `faer` once size or
-  sparsity make it worth the dependency.
+- **`linsolve.rs`** — the circuit-facing side of the dense solve that folds a circuit's linear
+  part into the LCP, plus the caches that keep its work across steps (`SystemCaches`). The
+  elimination itself is `general-mna`'s `factor`, an LU with partial pivoting whose factorisation
+  a caller can keep; the Gauss-Jordan that used to live here was deleted once there was a
+  factorisation to reuse instead.
+  Still hand-rolled rather than `faer`, and `docs/architecture.md` holds that as a *condition* —
+  once the circuit-facing crates need it — rather than a standing commitment. The number there is
+  why it has not come due: the factorisation is 0.4% of a run at MNA order 48.
 
 ## Where the rest of the story lives
 
