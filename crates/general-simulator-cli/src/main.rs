@@ -311,6 +311,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dae_runtime::checkpoint::Checkpoint;
+use dae_runtime::diagnostic;
 use dae_runtime::{
     simulate_transient_streamed, simulate_transient_with_blocks_checkpointed, solve_dc,
     AdaptiveConfig, BlockInstance, BlockKind, CheckpointControl, CheckpointSink, DaeError,
@@ -349,56 +350,126 @@ enum OutputFormat {
     Samples,
 }
 
-/// A `DaeError`'s variant path, with none of its fields: `CScriptArityMismatch`,
-/// `CScript(MissingSymbol)`, `Octave(NotFound)`.
-///
-/// Read off the `Debug` derive rather than from a second exhaustive match, which could only
-/// drift: `Debug` opens with the variant's own name, then as many `Name(` wrappers as the error
-/// nests, and the first character that is neither an identifier character nor `(` is where the
-/// fields begin. Both levels are kept because both are documented and grepped for -- this
-/// project's own `doc-verify` scripts look for the *inner* name (`MissingSymbol`) as often as
-/// the outer one.
-///
-/// Deliberately *not* a method on `DaeError`: it exists for this binary's own stderr line, and
-/// nothing else should grow a dependency on a variant name being stable text.
-fn variant_name(error: &DaeError) -> String {
-    let debug = format!("{error:?}");
-    let mut path = String::new();
-    let mut depth = 0usize;
-    for c in debug.chars() {
-        if c.is_alphanumeric() || c == '_' {
-            path.push(c);
-        } else if c == '(' {
-            path.push(c);
-            depth += 1;
-        } else {
-            break;
-        }
-    }
-    // `Parse("...")`/`Io("...")` wrap a bare string, so the scan stops immediately after their
-    // own `(` with nothing inside it; the name alone is the whole of what is worth printing.
-    while path.ends_with('(') {
-        path.pop();
-        depth -= 1;
-    }
-    for _ in 0..depth {
-        path.push(')');
-    }
-    path
-}
-
-/// A `DaeError` as a line a user can act on: its variant name, then its own sentence.
+/// A `DaeError` as a line a user can act on: its variant path, then its own sentence.
 ///
 /// The sentence comes from `DaeError`'s `Display`, which has an arm per variant (see that impl
 /// -- adding a variant without a sentence is a compile error). Before this, the default arm
 /// here was `format!("{other:?}")`, so what a user actually saw was the `Debug` derive of a
 /// Rust enum -- `CScript(Load { path: "./gain.so", message: "dlopen failed" })` -- and every
 /// `Display` impl in `cscript-ffi`, `pyblock-ffi`, `octave-ffi` and `DaeError` itself was dead
-/// code. The variant name is kept in front, because this project's own doc-verify scripts and
-/// CLI tests grep stderr for it and it is genuinely useful in a bug report; everything after
-/// the colon is a sentence with no braces in it.
+/// code.
+///
+/// The variant path in front used to be *scraped* off that same `Debug` derive, by a
+/// hand-written character scan in this file, which made the spelling of a Rust enum variant a
+/// public API that nobody had declared (#188). It now comes from
+/// `dae_runtime::diagnostic::variant_path`, one exhaustive match with no `_` arm, so a new
+/// variant is a compile error there rather than a name nobody chose. The text it produces is
+/// unchanged for every variant whose inner error this repository owns; `Build`,
+/// `InitialCondition` and `Evaluate` wrap a `general-mna` type and stop at the outer name, since
+/// matching that sibling repository's variants one by one is a coupling the L4 contract exists
+/// to avoid -- and the sentence after the colon is that inner error's own `Display`, which says
+/// more than its variant name does.
+///
+/// Everything after the colon is a sentence with no braces in it, and nothing parses it: `code`
+/// on the L4 record is the API now. See `book/dev-guide/src/output-contract.md`.
 fn dae_message(error: &DaeError) -> String {
-    format!("{}: {error}", variant_name(error))
+    format!("{}: {error}", diagnostic::variant_path(error))
+}
+
+/// A failed run, as both halves of the output contract.
+///
+/// `message` is L1's stderr sentence, for a person. `diagnostic` is the L4 record, for a tool --
+/// `None` for a failure this binary raises itself (a bad flag, an unreadable file), which has no
+/// declared code yet (#195). `events` is where the record goes, resolved where the event-file
+/// convention is known rather than guessed again here.
+///
+/// `From<String>`/`From<&str>` exist so that every existing `?` on a `Result<_, String>` in
+/// `run()` keeps working untouched: a failure with no record is the ordinary case, not a special
+/// one.
+struct Failure {
+    message: String,
+    /// Boxed because this type is a `Result`'s error variant on two hot-ish signatures and the
+    /// record is far the largest thing in it -- `clippy::result_large_err` is right that a
+    /// 320-byte `Err` on every `?` is a poor trade for a value built once, at the end.
+    diagnostic: Option<Box<diagnostic::Diagnostic>>,
+    events: Option<PathBuf>,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Failure {
+        Failure {
+            message,
+            diagnostic: None,
+            events: None,
+        }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Failure {
+        Failure::from(message.to_string())
+    }
+}
+
+impl Failure {
+    /// A `DaeError`, as the sentence and the record together.
+    fn of(error: &DaeError, events: Option<PathBuf>) -> Failure {
+        Failure {
+            message: dae_message(error),
+            diagnostic: Some(Box::new(diagnostic::Diagnostic::from_dae_error(error))),
+            events,
+        }
+    }
+
+    /// Appends the L4 record to this run's JSONL event stream, if it has one.
+    ///
+    /// Rule 5 of the contract: a diagnostic never fails the run that produced it. So every error
+    /// here is swallowed -- the process is already exiting non-zero with its sentence on stderr,
+    /// and turning "the diagnostic could not be written" into a second, louder failure would
+    /// make the report more dangerous than the thing it reports.
+    ///
+    /// Appended rather than rewritten, and written here rather than at the point of failure,
+    /// because the rules reporter owns the same file while the run is alive: by the time `run()`
+    /// has returned, its buffer is flushed and closed, so the record lands at the end of the
+    /// stream it belongs to instead of interleaved with a half-written event.
+    fn write_diagnostic(&self) {
+        let (Some(path), Some(record)) = (&self.events, &self.diagnostic) else {
+            return;
+        };
+        let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) else {
+            return;
+        };
+        let _ = writeln!(file, "{}", record.to_json_line());
+    }
+}
+
+/// Where a diagnostic goes for this run, or `None` when this run has no machine-readable stream
+/// to put one in.
+///
+/// Two cases, and no third:
+///
+/// * `--events <path>` was given. The caller asked for the stream, so it gets the failure in it.
+///   This is the case every tool is in: the GUI and `omni-schematics` both compile a document
+///   into a temporary directory and name the path, precisely because the `<stem>` convention put
+///   the files somewhere they were deleted from.
+/// * This run opened the `<netlist stem>.events.jsonl` convention itself, because the deck
+///   declared a `kind=rule` card. The failure joins the events already written to it. That is
+///   what `stream_is_open` says, and it is passed in rather than tested for with `exists()`: a
+///   file left behind by an earlier run exists too, and appending a failure to somebody else's
+///   log would be worse than not writing one.
+///
+/// Deliberately not "always, to the default path": a failing run would then drop a file beside
+/// every netlist it was pointed at, including every error fixture in `doc-verify/`, which is a
+/// side effect nobody asked for on a path that is already going wrong.
+fn diagnostic_target(
+    event_paths: &rules::EventPaths,
+    netlist_path: &str,
+    stream_is_open: bool,
+) -> Option<PathBuf> {
+    if event_paths.jsonl.is_some() || stream_is_open {
+        return Some(event_paths.jsonl_for(Path::new(netlist_path)));
+    }
+    None
 }
 
 fn main() -> ExitCode {
@@ -414,8 +485,11 @@ fn main() -> ExitCode {
     let _probe = ProbeReport;
     match run() {
         Ok(code) => ExitCode::from(code),
-        Err(message) => {
-            eprintln!("error: {message}");
+        Err(failure) => {
+            // L1 first, and unchanged: stderr is for a person, and this issue did not touch
+            // what a person reads. L4 second, to the stream, for whatever reads it afterwards.
+            eprintln!("error: {}", failure.message);
+            failure.write_diagnostic();
             ExitCode::FAILURE
         }
     }
@@ -443,10 +517,10 @@ mod exit {
     pub const NOT_FINITE: u8 = 4;
 }
 
-fn run() -> Result<u8, String> {
+fn run() -> Result<u8, Failure> {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        return Err(usage());
+        return Err(usage().into());
     }
     // Answered before `args[1]` is read as a path, because that is exactly what used to
     // happen to them: every argument is a netlist path to this CLI, so `--version` came
@@ -492,7 +566,8 @@ fn run() -> Result<u8, String> {
                 "unrecognized argument '{other}', or a flag given before the netlist.\n\
                  The netlist path comes first: general-simulator <netlist> [OPTIONS]\n\
                  Run `general-simulator --help` for the full list."
-            ));
+            )
+            .into());
         }
         _ => {}
     }
@@ -560,7 +635,7 @@ fn run() -> Result<u8, String> {
                     .parse()
                     .map_err(|_| "bad --out-every".to_string())?;
                 if v == 0 {
-                    return Err("--out-every must be at least 1".to_string());
+                    return Err("--out-every must be at least 1".into());
                 }
                 out_every = v;
                 i += 2;
@@ -580,7 +655,7 @@ fn run() -> Result<u8, String> {
             "--checkpoint-every" => {
                 let v = parse_f64("--checkpoint-every", &mut i)?;
                 if v <= 0.0 {
-                    return Err("--checkpoint-every must be positive".to_string());
+                    return Err("--checkpoint-every must be positive".into());
                 }
                 checkpoint_every = Some(v);
             }
@@ -619,12 +694,13 @@ fn run() -> Result<u8, String> {
                     other => {
                         return Err(format!(
                             "--fail-on takes info, warning, error or fatal, not '{other}'"
-                        ))
+                        )
+                        .into())
                     }
                 };
                 i += 2;
             }
-            other => return Err(format!("unrecognized argument '{other}'\n{}", usage())),
+            other => return Err(format!("unrecognized argument '{other}'\n{}", usage()).into()),
         }
     }
 
@@ -633,9 +709,9 @@ fn run() -> Result<u8, String> {
         "raw" => OutputFormat::Raw,
         "samples" => OutputFormat::Samples,
         other => {
-            return Err(format!(
-                "unknown --format '{other}' (expected 'csv', 'raw' or 'samples')"
-            ))
+            return Err(
+                format!("unknown --format '{other}' (expected 'csv', 'raw' or 'samples')").into(),
+            )
         }
     };
     // A binary rawfile can't sensibly print to a terminal the way CSV does, so `--format raw`
@@ -677,7 +753,8 @@ fn run() -> Result<u8, String> {
              \n\
              Drop --out-every and keep --format samples, or drop --format samples if you \n\
              genuinely want every Nth point and nothing between them."
-        ));
+        )
+        .into());
     }
 
     // Same rule as the rawfile, for the same reason: a binary container has
@@ -702,7 +779,7 @@ fn run() -> Result<u8, String> {
         return Err(
             "--dt (fixed step) and --dt-max/--dt-min/--dt-init/--reltol/--abstol (adaptive \
              step) are mutually exclusive — pick one"
-                .to_string(),
+                .into(),
         );
     }
     // No --dt at all: adaptive, same as real SPICE tools auto-managing the internal step when
@@ -844,23 +921,27 @@ fn run() -> Result<u8, String> {
     // otherwise still report the silent `V(<name>) = 0` this check exists to prevent.
     let statements = general_mna::parse_and_flatten(&netlist, dialect)
         .map_err(|e| format!("parsing netlist: {e}"))?;
-    if let Err(e) = dae_runtime::reject_sig2phys_wired_into_circuit(&statements, &blocks) {
-        // `dae_message` like every other DaeError on this path: the sentence this check needs
-        // -- the silent failure was indistinguishable from a legitimately-zero node, so the
-        // error has to say what to write instead -- now lives in `DaeError`'s own `Display`,
-        // where the library's other callers get it too, rather than only in this one call site.
-        return Err(dae_message(&e));
-    }
     // The event-file overrides, resolved once. `None` keeps the `<netlist stem>.events.*`
     // convention a person running the binary by hand expects.
     let event_paths = rules::EventPaths {
         jsonl: events_jsonl.as_deref().map(PathBuf::from),
         text: events_text.as_deref().map(PathBuf::from),
     };
+    // Where an L4 record goes for a failure raised before the run loop starts. No reporter has
+    // opened anything yet at this point, so only an explicit `--events` names a stream.
+    let diagnostics = diagnostic_target(&event_paths, netlist_path, false);
+    if let Err(e) = dae_runtime::reject_sig2phys_wired_into_circuit(&statements, &blocks) {
+        // `dae_message` like every other DaeError on this path: the sentence this check needs
+        // -- the silent failure was indistinguishable from a legitimately-zero node, so the
+        // error has to say what to write instead -- now lives in `DaeError`'s own `Display`,
+        // where the library's other callers get it too, rather than only in this one call site.
+        return Err(Failure::of(&e, diagnostics.clone()));
+    }
 
     let (waveform, plot_name) = if mode == "dc" {
         let point = if ideal_switches.is_empty() {
-            solve_dc(&netlist, dialect, &diodes).map_err(|e| dae_message(&e))?
+            solve_dc(&netlist, dialect, &diodes)
+                .map_err(|e| Failure::of(&e, diagnostics.clone()))?
         } else {
             // Every gate is block-driven (gate=block) -- a DC operating point has no notion of
             // a block's time-stepped state, so any ideal switch at all makes --mode dc unsupported.
@@ -872,7 +953,8 @@ fn run() -> Result<u8, String> {
                 "device '{name}': every gate is block-driven (gate=block), which needs \
                  --mode transient, not 'dc' (a DC operating point has no notion of a block's \
                  time-stepped state)"
-            ));
+            )
+            .into());
         };
         let mut headers = vec!["t".to_string()];
         headers.extend(point.unknowns.iter().cloned());
@@ -911,10 +993,10 @@ fn run() -> Result<u8, String> {
         // streamed path with nothing for a block-graph step to resolve. Peak memory is one row.
         let checkpointing = checkpoint_out.is_some() || resume.is_some();
         if checkpoint_every.is_some() && checkpoint_out.is_none() {
-            return Err("--checkpoint-every needs --checkpoint-out <file>".to_string());
+            return Err("--checkpoint-every needs --checkpoint-out <file>".into());
         }
         if checkpointing && mode != "transient" {
-            return Err("--checkpoint-out/--resume only apply to --mode transient".to_string());
+            return Err("--checkpoint-out/--resume only apply to --mode transient".into());
         }
         // Streams CSV/raw/samples output directly and writes its own measurement log, rather
         // than building the shared (waveform, plot_name) tuple this match falls through to
@@ -951,9 +1033,7 @@ fn run() -> Result<u8, String> {
             },
         );
     } else {
-        return Err(format!(
-            "unknown --mode '{mode}' (expected 'dc' or 'transient')"
-        ));
+        return Err(format!("unknown --mode '{mode}' (expected 'dc' or 'transient')").into());
     };
 
     // `--out-every` thins the *output* only, so the decimated copy is what gets serialized while
@@ -1151,7 +1231,7 @@ fn run_transient_streamed(
     // The lowest severity that makes this process exit `RULE_ERROR` (`--fail-on`).
     fail_on: gsim_rules::Severity,
     checkpoints: CheckpointArgs<'_>,
-) -> Result<u8, String> {
+) -> Result<u8, Failure> {
     // Which solver drives the output below. The block-graph solver handles an empty
     // `ideal_switches`/`gates`/`blocks` perfectly well, but it is not free to do so: measured on
     // a two-million-step plain RC deck with the output thinned a million-fold, so that only the
@@ -1170,10 +1250,14 @@ fn run_transient_streamed(
         && checkpoints.out.is_none()
         && checkpoints.resume.is_none();
 
-    let resume_from = match checkpoints.resume {
-        Some(path) => Some(Checkpoint::read_from(path).map_err(|e| dae_message(&e))?),
-        None => None,
-    };
+    let resume_from =
+        match checkpoints.resume {
+            // No reporter yet, so only an explicit `--events` names a stream for this one.
+            Some(path) => Some(Checkpoint::read_from(path).map_err(|e| {
+                Failure::of(&e, diagnostic_target(event_paths, netlist_path, false))
+            })?),
+            None => None,
+        };
     // Written on every periodic hand-out and again at the end -- the same file, atomically
     // replaced (see `Checkpoint::write_to`), so what is on disk is always the latest complete one.
     let mut write_checkpoint = |c: &Checkpoint| -> Result<(), DaeError> {
@@ -1260,6 +1344,10 @@ fn run_transient_streamed(
             event_paths,
         )?)
     };
+    // Where this run's failures leave as L4 records: the stream `--events` named, or the one the
+    // reporter above opened by the `<stem>` convention. Resolved once, after the reporter, so
+    // "there is a stream" is a fact about this run rather than a guess from a file's existence.
+    let diagnostics = diagnostic_target(event_paths, netlist_path, reporter.is_some());
     // A `cscript` block's own reports (#65), handed over immediately before `on_step` for the
     // step they belong to. A `RefCell` because two closures need them -- the one that receives
     // them and the one that records them -- and the run loop calls them in that order on the
@@ -1494,7 +1582,7 @@ fn run_transient_streamed(
             &mut on_step,
         )
     }
-    .map_err(|e| dae_message(&e))?;
+    .map_err(|e| Failure::of(&e, diagnostics.clone()))?;
     let final_checkpoint = completed.final_checkpoint;
 
     // What the run loaded, before the rules table, because it says what *ran* and the table is
@@ -1532,7 +1620,7 @@ fn run_transient_streamed(
     if let (Some(path), Some(final_checkpoint)) = (checkpoints.out, final_checkpoint) {
         final_checkpoint
             .write_to(path)
-            .map_err(|e| dae_message(&e))?;
+            .map_err(|e| Failure::of(&e, diagnostics.clone()))?;
     }
 
     if let Some(w) = &mut csv_writer {

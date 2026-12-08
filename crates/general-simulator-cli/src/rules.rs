@@ -1400,6 +1400,19 @@ pub struct EventPaths {
     pub text: Option<PathBuf>,
 }
 
+impl EventPaths {
+    /// Where the JSONL stream goes for a run over `stem`, override or convention.
+    ///
+    /// The one place that resolves it, so the L4 diagnostic a failed run appends (see
+    /// `main.rs`'s `Failure`) cannot land in a different file from the events [`Reporter`]
+    /// wrote.
+    pub fn jsonl_for(&self, stem: &Path) -> PathBuf {
+        self.jsonl
+            .clone()
+            .unwrap_or_else(|| stem.with_extension("events.jsonl"))
+    }
+}
+
 /// A block's own report, as the one record shape every output here already reads (#65).
 ///
 /// Deliberately not a new kind of thing. `target` is the block, `rule` is the name the block

@@ -49,11 +49,14 @@ def test_lib_path_through_a_space_containing_directory_requires_quoting():
 def test_adaptive_stepping_without_cscript_clone_is_rejected():
     """## Errors: adaptive stepping (no --dt) with a lib exporting no cscript_clone fails with
     CScriptRequiresCloneForAdaptiveStep."""
-    code, _, stderr = _lib.run_transient(
-        HERE / "error_adaptive_needs_clone.cir", tfinal=1e-4, dt=None, expect_success=False
+    code, stderr, diagnostics = _lib.run_transient_failing_with_diagnostics(
+        HERE / "error_adaptive_needs_clone.cir", tfinal=1e-4
     )
     assert code != 0
     assert "CScriptRequiresCloneForAdaptiveStep" in stderr
+    _lib.assert_diagnostic(
+        diagnostics, "c-script-requires-clone-for-adaptive-step", element="G1"
+    )
 
 
 def test_a_declared_arity_that_matches_the_netlist_runs():
@@ -67,8 +70,8 @@ def test_a_declared_arity_that_matches_the_netlist_runs():
 def test_a_declared_arity_that_disagrees_is_rejected():
     """## Errors: three inputs wired into a block declaring two fails with
     CScriptArityMismatch, carrying both counts."""
-    code, _, stderr = _lib.run_transient(
-        HERE / "error_arity_mismatch.cir", tfinal=1e-4, dt=1e-5, expect_success=False
+    code, stderr, diagnostics = _lib.run_transient_failing_with_diagnostics(
+        HERE / "error_arity_mismatch.cir", tfinal=1e-4, dt=1e-5
     )
     assert code != 0
     assert "CScriptArityMismatch" in stderr
@@ -77,6 +80,13 @@ def test_a_declared_arity_that_disagrees_is_rejected():
     # `DaeError`'s own `Display` now.
     assert "declares 2 input(s)" in stderr
     assert "wires 3 input(s)" in stderr
+    # And the same two counts as named fields on the L4 record, which is where a tool reads
+    # them instead of re-parsing the sentence.
+    _lib.assert_diagnostic(
+        diagnostics,
+        "c-script-arity-mismatch",
+        fields={"declared_inputs": 2, "netlist_inputs": 3},
+    )
 
 
 def _split_run_matches_whole(cir):
@@ -110,12 +120,20 @@ def test_checkpoint_state_contract_round_trips_bit_for_bit():
 def test_partial_state_contract_is_rejected_at_load_naming_the_missing_symbol():
     """The CScript chapter, "Checkpoint and resume": exporting only some of the three symbols
     is a load-time error naming the missing one, even with no checkpoint requested."""
-    code, _, stderr = _lib.run_transient(
-        HERE / "error_partial_state_contract.cir", tfinal=1e-4, dt=1e-5, expect_success=False
+    code, stderr, diagnostics = _lib.run_transient_failing_with_diagnostics(
+        HERE / "error_partial_state_contract.cir", tfinal=1e-4, dt=1e-5
     )
     assert code != 0
     assert "MissingSymbol" in stderr
     assert "cscript_state_read" in stderr
+    # This is the one place in doc-verify that used to depend on the *inner* variant name,
+    # which the CLI recovered by scraping Rust's `Debug` output (#188). The symbol is a named
+    # field on the record now, and `reason` carries the variant as a declared keyword.
+    _lib.assert_diagnostic(
+        diagnostics,
+        "c-script",
+        fields={"reason": "missing-symbol", "symbol": "cscript_state_read"},
+    )
 
 
 def test_no_state_contract_runs_normally_but_is_refused_when_a_checkpoint_is_requested():
@@ -127,12 +145,18 @@ def test_no_state_contract_runs_normally_but_is_refused_when_a_checkpoint_is_req
     assert _lib.parse_csv(stdout)[0]["G1"] == 6.0
     with tempfile.TemporaryDirectory() as tmp:
         ckpt = pathlib.Path(tmp) / "refused.ckpt"
-        code, _, stderr = _lib.run(cir, "--mode", "transient", "--tfinal", "1e-4", "--dt", "1e-5",
-                                   "--checkpoint-out", str(ckpt), expect_success=False)
+        code, stderr, diagnostics = _lib.run_failing_with_diagnostics(
+            cir, "--mode", "transient", "--tfinal", "1e-4", "--dt", "1e-5",
+            "--checkpoint-out", str(ckpt),
+        )
         assert code != 0
         assert "CheckpointUnsupportedBlock" in stderr
         assert "G1" in stderr
         assert not ckpt.exists()
+        _lib.assert_diagnostic(
+            diagnostics, "checkpoint-unsupported-block", element="G1",
+            fields={"kind": "cscript"},
+        )
 
 
 if __name__ == "__main__":

@@ -46,36 +46,39 @@ def test_ts_variable_uses_next_sample_hit():
 def test_missing_required_file_is_rejected_at_construction():
     """## Errors: a required <function>_*.m file missing from path='s own directory is rejected
     at construction time with OctBlockMissingRequiredFile, before octave-cli is ever asked."""
-    code, _, stderr = _lib.run_transient(
-        HERE / "error_missing_required_file.cir", tfinal=1e-4, dt=1e-5, expect_success=False
+    code, stderr, diagnostics = _lib.run_transient_failing_with_diagnostics(
+        HERE / "error_missing_required_file.cir", tfinal=1e-4, dt=1e-5
     )
     assert code != 0
     assert "OctBlockMissingRequiredFile" in stderr
     assert "accumulate.m" in stderr
+    record = _lib.assert_diagnostic(diagnostics, "oct-block-missing-required-file")
+    assert record["fields"]["expected_path"].endswith("accumulate.m"), record
 
 
 def test_ts_variable_without_next_sample_hit_is_rejected():
     """## Errors: ts=variable without <function>_next_sample_hit.m present is rejected at
     construction time with OctBlockRequiresNextSampleHitForVariableSampleTime."""
-    code, _, stderr = _lib.run_transient(
-        HERE / "error_ts_variable_missing_next_sample_hit.cir",
-        tfinal=1e-4,
-        dt=1e-5,
-        expect_success=False,
+    code, stderr, diagnostics = _lib.run_transient_failing_with_diagnostics(
+        HERE / "error_ts_variable_missing_next_sample_hit.cir", tfinal=1e-4, dt=1e-5
     )
     assert code != 0
     assert "OctBlockRequiresNextSampleHitForVariableSampleTime" in stderr
+    _lib.assert_diagnostic(
+        diagnostics, "oct-block-requires-next-sample-hit-for-variable-sample-time"
+    )
 
 
 def test_adaptive_stepping_is_rejected():
     """## Errors: kind=octblock does not support TimeStep::Adaptive -- rejected at construction
     time with OctBlockDoesNotSupportAdaptiveStep (this instance's own opaque state lives inside
     the shared octave-cli session, which a rejected adaptive trial step cannot roll back)."""
-    code, _, stderr = _lib.run_transient(
-        HERE / "error_adaptive_not_supported.cir", tfinal=1e-4, dt=None, expect_success=False
+    code, stderr, diagnostics = _lib.run_transient_failing_with_diagnostics(
+        HERE / "error_adaptive_not_supported.cir", tfinal=1e-4
     )
     assert code != 0
     assert "OctBlockDoesNotSupportAdaptiveStep" in stderr
+    _lib.assert_diagnostic(diagnostics, "oct-block-does-not-support-adaptive-step")
 
 
 def test_checkpoint_round_trips_the_octave_state_slot_bit_for_bit():

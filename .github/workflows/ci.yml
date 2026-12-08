@@ -122,6 +122,12 @@ jobs:
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
 
+      # `code` is the API of an L4 diagnostic, and an API written down in one place and raised
+      # from another drifts silently. This re-derives docs/contract/solve-codes.json from the
+      # mapping in crates/dae-runtime/src/diagnostic.rs and fails in either direction.
+      - name: the L4 diagnostic vocabulary matches what is raised
+        run: ./scripts/check-diagnostic-codes.sh
+
       - name: cargo clippy (default features -- no Python build dependency)
         run: cargo clippy --workspace --all-targets -- -D warnings
 

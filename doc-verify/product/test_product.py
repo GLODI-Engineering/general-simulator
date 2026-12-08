@@ -25,21 +25,21 @@ def test_example_product_of_three_inputs():
 def test_mixed_scalar_vector_inputs_rejected():
     """## Errors: one Scalar and one Vector input -> "VectorSignalNotSupported: block `...` was handed a vector signal, and it only reads scalars",
     at evaluation time (the same all-or-nothing rule as Sum)."""
-    code, _, stderr = _lib.run_transient(
-        HERE / "error_mixed.cir", tfinal=1e-4, dt=1e-5, expect_success=False
+    code, stderr, diagnostics = _lib.run_transient_failing_with_diagnostics(
+        HERE / "error_mixed.cir", tfinal=1e-4, dt=1e-5
     )
     assert code != 0
-    _lib.assert_vector_not_supported(stderr, "BAD")
+    _lib.assert_vector_not_supported(stderr, "BAD", diagnostics)
 
 
 def test_vector_length_mismatch_rejected():
     """## Errors: Vector inputs of lengths 2 and 3 -> "VectorSignalSizeMismatch: block `...` was handed a vector signal of the wrong length -- expected: 2, got: 3",
     at evaluation time."""
-    code, _, stderr = _lib.run_transient(
-        HERE / "error_length.cir", tfinal=1e-4, dt=1e-5, expect_success=False
+    code, stderr, diagnostics = _lib.run_transient_failing_with_diagnostics(
+        HERE / "error_length.cir", tfinal=1e-4, dt=1e-5
     )
     assert code != 0
-    _lib.assert_vector_size_mismatch(stderr, "BAD", 2, 3)
+    _lib.assert_vector_size_mismatch(stderr, "BAD", 2, 3, diagnostics)
 
 
 if __name__ == "__main__":

@@ -11,8 +11,10 @@ Build the CLI first (from the general-simulator repo root):
 """
 import csv
 import io
+import json
 import pathlib
 import subprocess
+import tempfile
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 _CLI_RELEASE = REPO_ROOT / "target" / "release" / "general-simulator"
@@ -51,6 +53,60 @@ def run(cir_path, *args, expect_success=True):
             f"stderr:\n{result.stderr}"
         )
     return result.returncode, result.stdout, result.stderr
+
+
+def run_failing_with_diagnostics(cir_path, *args):
+    """Runs the CLI against a netlist that is expected to fail, and returns
+    (returncode, stderr, diagnostics) -- the L4 diagnostic records the run wrote.
+
+    The records go to the JSONL event stream, so this names one with `--events` in a temporary
+    directory. A test asserts on a record's `code`, which is the declared API (see gsim-core's
+    docs/contract/l4-diagnostics.md, rule 1), rather than only on the variant name in the stderr
+    sentence -- which is what the Component Reference's own `## Errors` claims used to pin, back
+    when that name was scraped off Rust's `Debug` output and was nobody's declared contract.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        events = pathlib.Path(tmp) / "events.jsonl"
+        code, _, stderr = run(cir_path, *args, "--events", str(events), expect_success=False)
+        records = []
+        if events.exists():
+            for line in events.read_text().splitlines():
+                line = line.strip()
+                if line:
+                    records.append(json.loads(line))
+    return code, stderr, [r for r in records if r.get("record") == "diagnostic"]
+
+
+def run_transient_failing_with_diagnostics(cir_path, tfinal, dt=None, *args):
+    """`run_failing_with_diagnostics` with the usual --mode transient flags."""
+    flags = ["--mode", "transient", "--tfinal", str(tfinal)]
+    if dt is not None:
+        flags += ["--dt", str(dt)]
+    return run_failing_with_diagnostics(cir_path, *flags, *args)
+
+
+def assert_diagnostic(diagnostics, code, element=None, fields=None):
+    """The one record this failure was supposed to produce, by its declared `code`.
+
+    `element` checks `where.element` -- the engine's half of the contract's rule 2 -- and
+    `fields` checks a subset of the record's own `fields`. Absence is never asserted as a null:
+    a field the producer does not know is omitted, so a missing key is the honest answer and
+    this never reads one as a value.
+    """
+    matching = [d for d in diagnostics if d.get("code") == code]
+    assert len(matching) == 1, (
+        f"expected exactly one diagnostic with code {code!r}, got "
+        f"{[d.get('code') for d in diagnostics]!r}"
+    )
+    record = matching[0]
+    assert record["stage"] in ("solve", "parse", "io", "build", "compile", "usage"), record
+    assert record["severity"] in ("error", "warning"), record
+    assert record["message"], "a record's message is what a person reads"
+    if element is not None:
+        assert record.get("where", {}).get("element") == element, record
+    for key, value in (fields or {}).items():
+        assert record.get("fields", {}).get(key) == value, record
+    return record
 
 
 def run_transient(cir_path, tfinal, dt=None, expect_success=True):
@@ -120,14 +176,27 @@ VECTOR_NOT_SUPPORTED = "was handed a vector signal, and it only reads scalars"
 VECTOR_SIZE_MISMATCH = "was handed a vector signal of the wrong length -- expected: {expected}, got: {got}"
 
 
-def assert_vector_not_supported(stderr, block):
-    """The whole line a user sees for a Vector handed to a scalar-only block."""
+def assert_vector_not_supported(stderr, block, diagnostics=None):
+    """The whole line a user sees for a Vector handed to a scalar-only block.
+
+    `diagnostics`, when given, also pins the declared L4 code -- so the documented behaviour is
+    held by the contract's own API and not only by the variant name in front of the sentence.
+    """
     expected = f"VectorSignalNotSupported: block `{block}` {VECTOR_NOT_SUPPORTED}"
     assert expected in stderr, f"expected {expected!r} in:\n{stderr}"
+    if diagnostics is not None:
+        assert_diagnostic(diagnostics, "vector-signal-not-supported", element=block)
 
 
-def assert_vector_size_mismatch(stderr, block, expected_len, got_len):
+def assert_vector_size_mismatch(stderr, block, expected_len, got_len, diagnostics=None):
     """The whole line a user sees for Vectors whose lengths disagree."""
     tail = VECTOR_SIZE_MISMATCH.format(expected=expected_len, got=got_len)
     expected = f"VectorSignalSizeMismatch: block `{block}` {tail}"
     assert expected in stderr, f"expected {expected!r} in:\n{stderr}"
+    if diagnostics is not None:
+        assert_diagnostic(
+            diagnostics,
+            "vector-signal-size-mismatch",
+            element=block,
+            fields={"expected": expected_len, "got": got_len},
+        )

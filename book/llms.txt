@@ -106,7 +106,7 @@ For contributors: the math, internal mechanism, and rationale behind every major
 
 ### The output contract
 
-- [What a run produces, and what a displayer may rely on](https://raw.githubusercontent.com/GLODI-Engineering/general-simulator/main/book/dev-guide/src/output-contract.md): A run produces four things: an identity map, a status, a waveform, and an event stream.
+- [What a run produces, and what a displayer may rely on](https://raw.githubusercontent.com/GLODI-Engineering/general-simulator/main/book/dev-guide/src/output-contract.md): A run produces five things: an identity map, a status, a waveform, an event stream, and a diagnostic when it fails.
 
 ### Contributing
 

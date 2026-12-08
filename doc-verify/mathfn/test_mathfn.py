@@ -108,11 +108,11 @@ def test_fn3_missing_in3_rejected():
 def test_fn2_vector_length_mismatch_rejected():
     """## Errors (MathFn2): Vector operands of lengths 2 and 3 -> "VectorSignalSizeMismatch
     { block: ..., expected: 2, got: 3 }", at evaluation time."""
-    code, _, stderr = _lib.run_transient(
-        HERE / "error_size_mismatch.cir", tfinal=1e-4, dt=1e-5, expect_success=False
+    code, stderr, diagnostics = _lib.run_transient_failing_with_diagnostics(
+        HERE / "error_size_mismatch.cir", tfinal=1e-4, dt=1e-5
     )
     assert code != 0
-    _lib.assert_vector_size_mismatch(stderr, "A", 2, 3)
+    _lib.assert_vector_size_mismatch(stderr, "A", 2, 3, diagnostics)
 
 
 if __name__ == "__main__":

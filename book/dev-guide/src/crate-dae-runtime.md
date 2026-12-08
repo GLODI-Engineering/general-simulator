@@ -109,6 +109,15 @@ numerically risky part of this project small enough to verify against hand-deriv
   once the circuit-facing crates need it — rather than a standing commitment. The number there is
   why it has not come due: the factorisation is 0.4% of a run at MNA order 48.
 
+- **`diagnostic.rs`** — the L4 half of the output contract: a `DaeError` as a record a tool can
+  branch on, built from the variant's own data rather than from its `Display`. One exhaustive
+  `match` with no `_` arm maps each of the thirty-seven variants to a `code`, a `stage`, a
+  `severity`, the netlist half of `where`, and its own named `fields`; a new variant with no code
+  is therefore a compile error. `variant_path` lives here too, and is what replaced the CLI's
+  scrape of Rust's `Debug` output. `docs/contract/solve-codes.json` declares the vocabulary and
+  `scripts/check-diagnostic-codes.sh` gates it against this file. See
+  [the output contract](output-contract.md#l4--diagnostics).
+
 ## Where the rest of the story lives
 
 This chapter is orientation. The depth is elsewhere: `lcp-formulation.md` (the fold into
@@ -128,8 +137,8 @@ of this crate).
 - `crates/dae-runtime/src/block_graph.rs` — module doc, `reject_sig2phys_wired_into_circuit`,
   `resolve_gates`, the three `simulate_transient_with_blocks*` entry points,
   `ADAPTIVE_STEP_HARD_CAP`.
-- `crates/dae-runtime/src/step_control.rs`, `closed_loop.rs`, `topology.rs`, `linsolve.rs` —
-  module docs.
+- `crates/dae-runtime/src/step_control.rs`, `closed_loop.rs`, `topology.rs`, `linsolve.rs`,
+  `diagnostic.rs` — module docs.
 - `AGENTS.md` — "Project boundaries".
 - `docs/journal/2026-09.md` — the 2026-09-11 `ic=` solve→assignment entry.
 
