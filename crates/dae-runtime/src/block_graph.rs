@@ -43,6 +43,7 @@ use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 
 use crate::linsolve::SystemCaches;
+use crate::step_context::StepContext;
 
 use crate::checkpoint::{BlockSnapshot, Checkpoint, PointSnapshot, SignalSnapshot};
 use crate::{
@@ -3049,20 +3050,22 @@ pub fn simulate_transient_with_blocks_checkpointed(
                      gate states feeds the build"
                 );
                 let (point, used_backward_euler) = step_with_fallback(
-                    system,
-                    &statements,
-                    all_diodes,
-                    x_prev3.as_deref(),
-                    x_prev_prev.as_deref(),
-                    &x_prev,
+                    &mut StepContext {
+                        system,
+                        statements: &statements,
+                        diodes: all_diodes,
+                        x_prev: &x_prev,
+                        x_prev_prev: x_prev_prev.as_deref(),
+                        x_prev3: x_prev3.as_deref(),
+                        prev_diode_raw_ioff: &prev_diode_raw_ioff,
+                        prev_segments: &prev_segments,
+                        extra_values: &scalar_only(&outputs),
+                        extra_values_prev: &scalar_only(&prev_outputs),
+                        caches,
+                    },
                     dt,
-                    &prev_diode_raw_ioff,
-                    &prev_segments,
                     forced,
                     t,
-                    &scalar_only(&outputs),
-                    &scalar_only(&prev_outputs),
-                    caches,
                 )?;
                 ringing_cooldown = crate::next_ringing_cooldown(
                     ringing_cooldown,
@@ -3204,21 +3207,23 @@ pub fn simulate_transient_with_blocks_checkpointed(
                          gate states feeds the build"
                     );
                     let attempt = step_control::lte_attempt(
-                        system,
-                        &statements,
-                        all_diodes,
-                        x_prev3.as_deref(),
-                        x_prev_prev.as_deref(),
-                        &x_prev,
+                        &mut StepContext {
+                            system,
+                            statements: &statements,
+                            diodes: all_diodes,
+                            x_prev: &x_prev,
+                            x_prev_prev: x_prev_prev.as_deref(),
+                            x_prev3: x_prev3.as_deref(),
+                            prev_diode_raw_ioff: &prev_diode_raw_ioff,
+                            prev_segments: &prev_segments,
+                            extra_values: &scalar_only(&outputs),
+                            extra_values_prev: &scalar_only(&prev_outputs),
+                            caches,
+                        },
                         dt,
-                        &prev_diode_raw_ioff,
-                        &prev_segments,
                         forced,
                         &config,
                         t,
-                        &scalar_only(&outputs),
-                        &scalar_only(&prev_outputs),
-                        caches,
                     )?;
 
                     if !attempt.accept {

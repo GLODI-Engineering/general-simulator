@@ -22,7 +22,9 @@ substitute into the DAE at $t_{n+1}$:
 
 $$A x_{n+1} + K\,\frac{x_{n+1}-x_n}{dt} = B u_{n+1} \implies \left(A + \frac{K}{dt}\right) x_{n+1} = B u_{n+1} + \frac{K}{dt} x_n$$
 
-This is `Scheme::BackwardEuler { x_prev, dt }` (`lib.rs:339`), and `fold_and_solve` builds exactly
+This is `Scheme::BackwardEuler { dt }` (`lib.rs:339`) — the `x_prev` it integrates from belongs to
+the step rather than to the formula, and reaches `fold_and_solve` in the step's own `StepContext`
+(`crates/dae-runtime/src/step_context.rs`). `fold_and_solve` builds exactly
 this effective matrix and RHS (`lib.rs:892-908`): `a_eff = numeric0.a + numeric0.k / dt`,
 `u_eff = numeric0.u + (numeric0.k @ x_prev) / dt`. It's only first-order accurate — local error
 $O(dt^2)$, verified directly by convergence order rather than by trusting the derivation
@@ -44,7 +46,7 @@ $$\frac{A}{2}(x_n + x_{n+1}) + \frac{K}{dt}(x_{n+1}-x_n) = \frac{B}{2}(u_n + u_{
 
 $$\implies \left(\frac{A}{2} + \frac{K}{dt}\right) x_{n+1} = \frac{B}{2}(u_n+u_{n+1}) + \left(\frac{K}{dt} - \frac{A}{2}\right) x_n$$
 
-This is `Scheme::Trapezoidal { x_prev, dt, prev_diode_raw_ioff }` (`lib.rs:373-377`) — second-order
+This is `Scheme::Trapezoidal { dt }` (`lib.rs:373-377`) — second-order
 accurate ($O(dt^3)$ local error, "trapezoidal roughly quarters [error]" per the same
 convergence-order check above), matching Xyce/SPICE's own default integration method.
 
@@ -74,8 +76,8 @@ same way — explicit averaging — rather than by silently reusing the old shor
   fold's per-diode coupling coefficients get scaled by `coupling_scale = 0.5` for `Trapezoidal`
   specifically (`lib.rs:909-916`, `956`) — while the *previous* step's already-known current
   contributes its own $(B/2) \cdot \mathrm{raw\_Ioff}_n$ term directly into the RHS via `prev_diode_raw_ioff`
-  (`lib.rs:978-991`). This is why `Scheme::Trapezoidal` carries `prev_diode_raw_ioff` as a field
-  at all — trapezoidal has a genuine one-step memory that backward Euler doesn't need.
+  (`lib.rs:978-991`). This is why `prev_diode_raw_ioff` is read for `Scheme::Trapezoidal` and for
+  no other scheme — trapezoidal has a genuine one-step memory that backward Euler doesn't need.
 - **A genuinely time-varying source** (`SIN`/`PULSE`/`EXP`/`PWL`/`SFFM`, via
   `general_mna::TransientFunction`) has $u_n \neq u_{n+1}$ for its own column too, not just for
   diode currents. `fold_and_solve` re-evaluates `numeric0.u` a second time at $t_n = t_{n+1} -

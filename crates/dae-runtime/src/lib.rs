@@ -28,6 +28,7 @@ mod block_graph;
 pub mod checkpoint;
 mod closed_loop;
 mod linsolve;
+mod step_context;
 mod step_control;
 mod topology;
 
@@ -52,6 +53,7 @@ use general_spice_core::Dialect;
 use lcp_solver::LcpError;
 use linsolve::{SingularMatrix, SystemCaches};
 use pwl_devices::{IdealDiode, IdealSwitch};
+use step_context::{StepContext, NO_BLOCK_OUTPUTS};
 
 pub use general_mna::SwitchState as GateState;
 pub use general_mna::TransientFunction;
@@ -758,16 +760,12 @@ pub fn solve_dc(
     let system = MnaBuilder::new(dialect)
         .build_statements(&statements)
         .map_err(DaeError::Build)?;
+    // A single operating point has nothing to reuse.
+    let mut caches = SystemCaches::for_system(&system);
     fold_and_solve(
-        &system,
-        &statements,
-        diodes,
-        &Scheme::Dc,
+        &mut StepContext::dc(&system, &statements, diodes, &mut caches),
+        Scheme::Dc,
         0.0,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        // A single operating point has nothing to reuse.
-        &mut SystemCaches::for_system(&system),
     )
 }
 
@@ -775,7 +773,13 @@ pub fn solve_dc(
 /// reduce a descriptor DAE `A x + K dx/dt = B u` to the same linear-solve shape [`solve_dc`]
 /// already uses (an effective matrix/RHS folded into the diode LCP unchanged) — see
 /// `docs/architecture.md` and each variant's own derivation below.
-enum Scheme<'a> {
+///
+/// Which formula, and the `dt` it is applied over — nothing else. The history each one
+/// integrates from (`x_prev`, and the previous step's own diode currents) is the step's, not the
+/// formula's, and lives in the [`StepContext`] the scheme is solved against: carrying it here
+/// too meant two answers to the same question travelling side by side into `fold_and_solve`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Scheme {
     /// `A x = B u` directly (no time derivative at all) — an ordinary DC operating point.
     Dc,
     /// `dx/dt ~= (x_{n+1} - x_n) / dt`, giving `(A + K/dt) x_{n+1} = B u_{n+1} + (K/dt) x_n`.
@@ -784,7 +788,7 @@ enum Scheme<'a> {
     /// it the right choice for the very first transient step, and immediately after a
     /// LCP-resolved mode change (see `Trapezoidal`'s doc comment for why trapezoidal is *not*
     /// safe in either of those cases).
-    BackwardEuler { x_prev: &'a [f64], dt: f64 },
+    BackwardEuler { dt: f64 },
     /// Second-order accurate. Derived by summing the DAE at both `t_n` and `t_{n+1}` and using
     /// the trapezoidal relation `x'_n + x'_{n+1} = (2/dt)(x_{n+1} - x_n)` to eliminate the
     /// derivatives entirely:
@@ -818,11 +822,7 @@ enum Scheme<'a> {
     /// (i.e. `B u_{n+1}`) a second time at `t_n = t_{n+1} - dt` and averages the two, exactly
     /// mirroring the diode-current averaging already described above, rather than silently
     /// reusing the same "constant source" shortcut for a source that no longer is one.
-    Trapezoidal {
-        x_prev: &'a [f64],
-        dt: f64,
-        prev_diode_raw_ioff: &'a BTreeMap<String, f64>,
-    },
+    Trapezoidal { dt: f64 },
 }
 
 /// Runs a transient simulation of a netlist containing linear devices (including storage —
@@ -970,20 +970,22 @@ pub fn simulate_transient_streamed(
                 let fresh_reason = step_index == 0;
                 let forced = fresh_reason || ringing_cooldown > 0;
                 let (point, used_backward_euler) = step_with_fallback(
-                    &system,
-                    &statements,
-                    diodes,
-                    x_prev3.as_deref(),
-                    x_prev_prev.as_deref(),
-                    &x_prev,
+                    &mut StepContext {
+                        system: &system,
+                        statements: &statements,
+                        diodes,
+                        x_prev: &x_prev,
+                        x_prev_prev: x_prev_prev.as_deref(),
+                        x_prev3: x_prev3.as_deref(),
+                        prev_diode_raw_ioff: &prev_diode_raw_ioff,
+                        prev_segments: &prev_segments,
+                        extra_values: &NO_BLOCK_OUTPUTS,
+                        extra_values_prev: &NO_BLOCK_OUTPUTS,
+                        caches: &mut caches,
+                    },
                     dt,
-                    &prev_diode_raw_ioff,
-                    &prev_segments,
                     forced,
                     t,
-                    &BTreeMap::new(),
-                    &BTreeMap::new(),
-                    &mut caches,
                 )?;
                 ringing_cooldown =
                     next_ringing_cooldown(ringing_cooldown, used_backward_euler, fresh_reason);
@@ -1007,19 +1009,23 @@ pub fn simulate_transient_streamed(
                 let fresh_reason = step_index == 0;
                 let forced = fresh_reason || ringing_cooldown > 0;
                 let (point, used_backward_euler, dt_used, next_dt) = step_control::adaptive_step(
-                    &system,
-                    &statements,
-                    diodes,
-                    x_prev3.as_deref(),
-                    x_prev_prev.as_deref(),
-                    &x_prev,
+                    &mut StepContext {
+                        system: &system,
+                        statements: &statements,
+                        diodes,
+                        x_prev: &x_prev,
+                        x_prev_prev: x_prev_prev.as_deref(),
+                        x_prev3: x_prev3.as_deref(),
+                        prev_diode_raw_ioff: &prev_diode_raw_ioff,
+                        prev_segments: &prev_segments,
+                        extra_values: &NO_BLOCK_OUTPUTS,
+                        extra_values_prev: &NO_BLOCK_OUTPUTS,
+                        caches: &mut caches,
+                    },
                     dt_trial,
-                    &prev_diode_raw_ioff,
-                    &prev_segments,
                     forced,
                     &config,
                     t,
-                    &mut caches,
                 )?;
                 ringing_cooldown =
                     next_ringing_cooldown(ringing_cooldown, used_backward_euler, fresh_reason);
@@ -1205,65 +1211,21 @@ pub(crate) fn next_ringing_cooldown(
 /// [`next_ringing_cooldown`], which drives a [`RINGING_COOLDOWN_STEPS`]-step cooldown after any
 /// backward-Euler fallback (not just a ringing-triggered one — a segment or gate change
 /// deserves the same settling courtesy, and not giving a gate change one was a bug).
-#[allow(clippy::too_many_arguments)]
 fn step_with_fallback(
-    system: &MnaSystem,
-    statements: &[Statement],
-    diodes: &BTreeMap<String, IdealDiode>,
-    x_prev3: Option<&[f64]>,
-    x_prev_prev: Option<&[f64]>,
-    x_prev: &[f64],
+    ctx: &mut StepContext,
     dt: f64,
-    prev_diode_raw_ioff: &BTreeMap<String, f64>,
-    prev_segments: &Option<Vec<Segment>>,
     force_backward_euler: bool,
     t: f64,
-    extra_values: &BTreeMap<String, f64>,
-    extra_values_prev: &BTreeMap<String, f64>,
-    caches: &mut SystemCaches,
 ) -> Result<(OperatingPoint, bool), DaeError> {
     if force_backward_euler {
-        return fold_and_solve(
-            system,
-            statements,
-            diodes,
-            &Scheme::BackwardEuler { x_prev, dt },
-            t,
-            extra_values,
-            extra_values_prev,
-            caches,
-        )
-        .map(|point| (point, true));
+        return fold_and_solve(ctx, Scheme::BackwardEuler { dt }, t).map(|point| (point, true));
     }
-    let trial = fold_and_solve(
-        system,
-        statements,
-        diodes,
-        &Scheme::Trapezoidal {
-            x_prev,
-            dt,
-            prev_diode_raw_ioff,
-        },
-        t,
-        extra_values,
-        extra_values_prev,
-        caches,
-    )?;
+    let trial = fold_and_solve(ctx, Scheme::Trapezoidal { dt }, t)?;
     let trial_segments = classify_segments(&trial);
-    let segments_changed = Some(&trial_segments) != prev_segments.as_ref();
-    let ringing = is_ringing(x_prev3, x_prev_prev, x_prev, &trial.x);
+    let segments_changed = Some(&trial_segments) != ctx.prev_segments.as_ref();
+    let ringing = is_ringing(ctx.x_prev3, ctx.x_prev_prev, ctx.x_prev, &trial.x);
     if segments_changed || ringing {
-        fold_and_solve(
-            system,
-            statements,
-            diodes,
-            &Scheme::BackwardEuler { x_prev, dt },
-            t,
-            extra_values,
-            extra_values_prev,
-            caches,
-        )
-        .map(|point| (point, true))
+        fold_and_solve(ctx, Scheme::BackwardEuler { dt }, t).map(|point| (point, true))
     } else {
         Ok((trial, false))
     }
@@ -1294,16 +1256,12 @@ pub fn solve_dc_with_ideal_switches(
     let statements = general_mna::parse_and_flatten(source, dialect).map_err(DaeError::Parse)?;
     let (system, all_diodes) =
         build_with_ideal_switches(&statements, dialect, diodes, ideal_switches, shared_r_on)?;
+    // A single operating point has nothing to reuse.
+    let mut caches = SystemCaches::for_system(&system);
     fold_and_solve(
-        &system,
-        &statements,
-        &all_diodes,
-        &Scheme::Dc,
+        &mut StepContext::dc(&system, &statements, &all_diodes, &mut caches),
+        Scheme::Dc,
         0.0,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        // A single operating point has nothing to reuse.
-        &mut SystemCaches::for_system(&system),
     )
 }
 
@@ -1394,6 +1352,8 @@ pub fn simulate_transient_with_ideal_switches(
         let (system, all_diodes, caches) = built
             .as_mut()
             .expect("built on the first step and on a gate change");
+        let system = &*system;
+        let all_diodes = &*all_diodes;
 
         // The cache is checked, not trusted. A stale system does not fail loudly -- it produces
         // a plausible waveform for a circuit the user did not draw, which is the worst failure
@@ -1412,20 +1372,22 @@ pub fn simulate_transient_with_ideal_switches(
         );
 
         let (point, used_backward_euler) = step_with_fallback(
-            system,
-            &statements,
-            all_diodes,
-            x_prev3.as_deref(),
-            x_prev_prev.as_deref(),
-            &x_prev,
+            &mut StepContext {
+                system,
+                statements: &statements,
+                diodes: all_diodes,
+                x_prev: &x_prev,
+                x_prev_prev: x_prev_prev.as_deref(),
+                x_prev3: x_prev3.as_deref(),
+                prev_diode_raw_ioff: &prev_diode_raw_ioff,
+                prev_segments: &prev_segments,
+                extra_values: &NO_BLOCK_OUTPUTS,
+                extra_values_prev: &NO_BLOCK_OUTPUTS,
+                caches,
+            },
             dt,
-            &prev_diode_raw_ioff,
-            &prev_segments,
             forced,
             t,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            caches,
         )?;
         ringing_cooldown =
             next_ringing_cooldown(ringing_cooldown, used_backward_euler, fresh_reason);
@@ -1472,7 +1434,6 @@ fn build_with_ideal_switches(
     Ok((system, all_diodes))
 }
 
-#[allow(clippy::too_many_arguments)]
 #[cfg(feature = "probe_phases")]
 pub mod probe {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1507,20 +1468,24 @@ pub mod probe {
     }
 }
 
-// Eight, as the rest of this stepping path already is. The real fix is one struct carrying the
-// step's context instead of a growing parameter list -- filed, not done here, because it touches
-// every call site in four modules and would bury a measured perf change in a refactor.
-#[allow(clippy::too_many_arguments)]
+/// Solves one `scheme` of one step of `ctx`, at time `t`.
+///
+/// The step's whole context arrives as [`StepContext`] rather than as the eight arguments this
+/// took before #180 — see that type's own module for why. The names below are the context's own
+/// fields, read out once here so that the fold itself reads the same as it always has.
 fn fold_and_solve(
-    system: &MnaSystem,
-    statements: &[Statement],
-    diodes: &BTreeMap<String, IdealDiode>,
-    scheme: &Scheme,
+    ctx: &mut StepContext,
+    scheme: Scheme,
     t: f64,
-    extra_values: &BTreeMap<String, f64>,
-    extra_values_prev: &BTreeMap<String, f64>,
-    caches: &mut SystemCaches,
 ) -> Result<OperatingPoint, DaeError> {
+    let system = ctx.system;
+    let statements = ctx.statements;
+    let diodes = ctx.diodes;
+    let x_prev = ctx.x_prev;
+    let prev_diode_raw_ioff = ctx.prev_diode_raw_ioff;
+    let extra_values = ctx.extra_values;
+    let extra_values_prev = ctx.extra_values_prev;
+    let caches = &mut *ctx.caches;
     #[cfg(feature = "probe_phases")]
     let _fold_start = std::time::Instant::now();
     let nodes = topology::diode_nodes(statements);
@@ -1573,7 +1538,7 @@ fn fold_and_solve(
     let (a_eff, u_eff_base, coupling_scale): (general_mna::Matrix<f64>, Vec<f64>, f64) =
         match scheme {
             Scheme::Dc => (numeric0.a.clone(), numeric0.u.clone(), 1.0),
-            Scheme::BackwardEuler { x_prev, dt } => {
+            Scheme::BackwardEuler { dt } => {
                 // Written over the flat row-major slices rather than with `[(row, col)]`.
                 // `Matrix`'s `Index` asserts both subscripts on every access, so the subscripted
                 // form paid two comparisons and a branch per element and could not vectorise --
@@ -1601,7 +1566,7 @@ fn fold_and_solve(
                     .collect();
                 (a_eff, u_eff, 1.0)
             }
-            Scheme::Trapezoidal { x_prev, dt, .. } => {
+            Scheme::Trapezoidal { dt } => {
                 // Flat slices, per-element division, for the reasons in the backward-Euler
                 // arm above.
                 let mut a_eff = numeric0.a.clone();
@@ -1711,11 +1676,7 @@ fn fold_and_solve(
         // Trapezoidal history: the previous step's already-known diode current contributes
         // its own (B/2)*raw_Ioff_n term to this step's effective RHS directly (only this
         // step's *new* current needs the LCP-fold coupling_scale treatment below).
-        if let Scheme::Trapezoidal {
-            prev_diode_raw_ioff,
-            ..
-        } = scheme
-        {
+        if let Scheme::Trapezoidal { .. } = scheme {
             if let Some(&prev_ioff) = prev_diode_raw_ioff.get(name) {
                 for (row, &b) in b_col.iter().enumerate() {
                     u_eff[row] += 0.5 * b * prev_ioff;
@@ -1882,32 +1843,15 @@ mod scheme_tests {
         for step in 0..steps {
             let t = (step + 1) as f64 * dt;
             let use_be = matches!(kind, Kind::BackwardEuler) || step == 0;
+            // One scheme throughout and no diode in the circuit, so every step is its own
+            // first: `x` is the state to integrate from and there is no diode history to
+            // inherit either way.
+            let mut ctx =
+                StepContext::without_history(&system, &statements, &diodes, &x, &mut caches);
             let point = if use_be {
-                fold_and_solve(
-                    &system,
-                    &statements,
-                    &diodes,
-                    &Scheme::BackwardEuler { x_prev: &x, dt },
-                    t,
-                    &BTreeMap::new(),
-                    &BTreeMap::new(),
-                    &mut caches,
-                )
+                fold_and_solve(&mut ctx, Scheme::BackwardEuler { dt }, t)
             } else {
-                fold_and_solve(
-                    &system,
-                    &statements,
-                    &diodes,
-                    &Scheme::Trapezoidal {
-                        x_prev: &x,
-                        dt,
-                        prev_diode_raw_ioff: &BTreeMap::new(),
-                    },
-                    t,
-                    &BTreeMap::new(),
-                    &BTreeMap::new(),
-                    &mut caches,
-                )
+                fold_and_solve(&mut ctx, Scheme::Trapezoidal { dt }, t)
             }
             .unwrap();
             x = point.x;
