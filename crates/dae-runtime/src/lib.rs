@@ -1488,7 +1488,25 @@ fn fold_and_solve(
     let caches = &mut *ctx.caches;
     #[cfg(feature = "probe_phases")]
     let _fold_start = std::time::Instant::now();
-    let nodes = topology::diode_nodes(statements);
+    // Each device's input column and terminal unknowns, derived on the first fold against this
+    // system and read from here on every fold after it. Before #179 all of it — including a
+    // whole `diode_nodes` `BTreeMap`, rebuilt from the statement list on every fold and twice
+    // per adaptive attempt — was re-derived from strings per step, to learn the same integers
+    // the step before had learnt. The table is a field of the caches and validates itself
+    // against the system and device set it is handed, so a rebuilt system gets a rebuilt table
+    // whether or not the caller remembered to reset its caches (see `SystemCaches` and
+    // `DeviceTable`).
+    #[cfg(feature = "probe_phases")]
+    let _lookup_start = std::time::Instant::now();
+    let devices = caches
+        .devices
+        .get_or_build(system, statements, diodes)
+        .map_err(|topology::UnknownDiodeInput(name)| DaeError::UnknownDiodeInput(name))?;
+    // `probe::LOOKUP` still times index derivation, but it now times all of it rather than the
+    // two `node_index` scans alone, and it is a hit on every fold but the first per system.
+    // A run's `lookup=` is therefore what the whole table cost for the whole run.
+    #[cfg(feature = "probe_phases")]
+    probe::add(&probe::LOOKUP, _lookup_start.elapsed());
     let order = system.order();
 
     // Fix every diode's conductance at its canonical reference slope and its Norton current at
@@ -1634,7 +1652,6 @@ fn fold_and_solve(
         };
 
     struct DiodeInfo {
-        name: String,
         canonical: pwl_devices::IdealDiodeCanonical,
         p: Option<usize>,
         n: Option<usize>,
@@ -1663,14 +1680,15 @@ fn fold_and_solve(
     // dropped. The answer's own vector cannot be hoisted the same way -- `infos` keeps it -- but
     // `solve_into` at least writes it without allocating a second one to copy from.
     let mut b_col = vec![0.0; order];
-    for (name, diode) in diodes {
-        let column = system
-            .inputs
-            .iter()
-            .position(|input| input == name)
-            .ok_or_else(|| DaeError::UnknownDiodeInput(name.clone()))?;
+    // Zipped rather than indexed: both sides are the same `diodes` map in the same
+    // `BTreeMap` order, the table having been built by walking its keys.
+    for ((name, diode), indices) in diodes.iter().zip(devices) {
+        debug_assert_eq!(
+            name, &indices.name,
+            "the device table is out of step with the diodes map it was built from"
+        );
         for (row, slot) in b_col.iter_mut().enumerate() {
-            *slot = numeric0.b[(row, column)];
+            *slot = numeric0.b[(row, indices.input_column)];
         }
 
         // Trapezoidal history: the previous step's already-known diode current contributes
@@ -1693,19 +1711,10 @@ fn fold_and_solve(
         #[cfg(feature = "probe_phases")]
         probe::add(&probe::SUBST, _subst_start.elapsed());
 
-        #[cfg(feature = "probe_phases")]
-        let _lookup_start = std::time::Instant::now();
-        let terminals = &nodes[name];
-        let p = topology::node_index(&system.unknowns, &terminals.positive);
-        let n = topology::node_index(&system.unknowns, &terminals.negative);
-        #[cfg(feature = "probe_phases")]
-        probe::add(&probe::LOOKUP, _lookup_start.elapsed());
-
         infos.push(DiodeInfo {
-            name: name.clone(),
             canonical: diode.canonical(),
-            p,
-            n,
+            p: indices.positive,
+            n: indices.negative,
             w,
         });
     }
@@ -1806,7 +1815,10 @@ fn fold_and_solve(
     Ok(OperatingPoint {
         unknowns: system.unknowns.clone(),
         x,
-        diode_names: infos.into_iter().map(|d| d.name).collect(),
+        // The table's own names, in its own order — which is `infos`' order, both being
+        // `diodes`' order. Read from here rather than carried through `infos` so the loop above
+        // clones no name per step.
+        diode_names: devices.iter().map(|d| d.name.clone()).collect(),
         diode_z,
         diode_raw_ioff,
     })

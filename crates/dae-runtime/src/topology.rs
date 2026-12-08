@@ -62,3 +62,150 @@ pub fn node_index(unknowns: &[String], node: &str) -> Option<usize> {
             == Some(target.clone())
     })
 }
+
+/// Everything one piecewise-linear device contributes to a fold that the *netlist* decides:
+/// which input column carries its Norton current, which two unknowns its terminal voltage is the
+/// difference of, and what it is called.
+///
+/// None of it can move between steps. The unknown order, the input order and each device's two
+/// terminals are fixed when the system is built, so a fold that re-derives them is asking the
+/// same question of the same strings on every step of the run (#179).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceIndices {
+    /// The device's element name, as both the `diodes` map and the netlist spell it.
+    pub name: String,
+    /// Its column in `system.inputs`, i.e. which column of `B` its Norton current stamps
+    /// through.
+    pub input_column: usize,
+    /// Its positive terminal's index among `system.unknowns`, `None` for ground.
+    pub positive: Option<usize>,
+    /// Its negative terminal's index among `system.unknowns`, `None` for ground.
+    pub negative: Option<usize>,
+}
+
+/// A device in the `diodes` map with no matching column in the built system's inputs. Carries
+/// the element name so the caller can report *which* device, which is the only thing a reader
+/// of the error can act on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownDiodeInput(pub String);
+
+/// The [`DeviceIndices`] of one built system, derived on first use and then kept while the
+/// system they describe is still the one being folded.
+///
+/// # Why this is validated rather than assumed
+///
+/// The table is positions *into* `system.unknowns` and `system.inputs`, in the `diodes` map's
+/// own key order. All three are fixed for a built system, so holding the table beside the
+/// system's other derived work ([`crate::linsolve::SystemCaches`]) is right — but "beside" is
+/// a convention, and a stale index is not an error anyone sees: it would read some other
+/// unknown's voltage as a device's terminal and report plausible numbers for a device nobody
+/// drew. [`crate::simulate_closed_loop`] already holds one `SystemCaches` across a system it
+/// rebuilds on every step, which is exactly that hazard, and it is how this validation came to
+/// be written rather than assumed.
+///
+/// So the key is what the table was derived from: the unknown order, the input order and the
+/// device names. The comparison is `order + inputs + d` string equalities per fold against the
+/// `d` × `order` case-folding scans and the whole rebuilt `diode_nodes` map it replaces — the
+/// same trade [`crate::linsolve::FactorCache`] makes, and for the same reason. A system that is
+/// not the one the table came from simply misses and rebuilds.
+///
+/// # Why it is built lazily
+///
+/// The one piece of the derivation that can *fail* — a device with no input column — is a
+/// condition the fold already reports as [`crate::DaeError::UnknownDiodeInput`]. Deriving the
+/// table on the fold that needs it keeps that error on the path that already returns it, so no
+/// caller gains a new failure mode and [`crate::linsolve::SystemCaches::for_system`] stays
+/// infallible and single-argument.
+#[derive(Default)]
+pub struct DeviceTable {
+    held: Option<Held>,
+}
+
+/// A table and the unknown order, input order and device names it was derived from.
+struct Held {
+    unknowns: Vec<String>,
+    inputs: Vec<String>,
+    entries: Vec<DeviceIndices>,
+}
+
+impl Held {
+    /// Whether this was derived from exactly this system and this device set. The device names
+    /// are compared against [`DeviceIndices::name`] rather than against a second copy of them,
+    /// so there is no list that can drift out of step with the entries.
+    fn describes(
+        &self,
+        system: &general_mna::MnaSystem,
+        diodes: &BTreeMap<String, pwl_devices::IdealDiode>,
+    ) -> bool {
+        self.unknowns == system.unknowns
+            && self.inputs == system.inputs
+            && self.entries.len() == diodes.len()
+            && self
+                .entries
+                .iter()
+                .map(|entry| &entry.name)
+                .eq(diodes.keys())
+    }
+}
+
+impl DeviceTable {
+    /// The table for `system` and `diodes`, built from `statements` on the first call and on
+    /// any call where the held one describes something else.
+    ///
+    /// The entries are in `diodes` iteration order — a `BTreeMap`, so alphabetical by name —
+    /// which is the order the fold walks its devices in and the order
+    /// [`crate::OperatingPoint::diode_names`] reports.
+    pub fn get_or_build(
+        &mut self,
+        system: &general_mna::MnaSystem,
+        statements: &[Statement],
+        diodes: &BTreeMap<String, pwl_devices::IdealDiode>,
+    ) -> Result<&[DeviceIndices], UnknownDiodeInput> {
+        if !self
+            .held
+            .as_ref()
+            .is_some_and(|held| held.describes(system, diodes))
+        {
+            self.held = Some(Held {
+                unknowns: system.unknowns.clone(),
+                inputs: system.inputs.clone(),
+                entries: build_device_indices(system, statements, diodes)?,
+            });
+        }
+        Ok(&self
+            .held
+            .as_ref()
+            .expect("the table was just built or already described this system")
+            .entries)
+    }
+}
+
+/// Resolves every device's indices once. The `diode_nodes` map is built here and dropped here:
+/// before #179 the fold rebuilt that whole `BTreeMap` on every fold — twice per adaptive
+/// attempt — to read `d` entries out of it.
+fn build_device_indices(
+    system: &general_mna::MnaSystem,
+    statements: &[Statement],
+    diodes: &BTreeMap<String, pwl_devices::IdealDiode>,
+) -> Result<Vec<DeviceIndices>, UnknownDiodeInput> {
+    let nodes = diode_nodes(statements);
+    let mut entries = Vec::with_capacity(diodes.len());
+    for name in diodes.keys() {
+        // The input column first, then the terminals: the same order the fold asked in, so a
+        // device that is both missing a column and missing from `nodes` still reports the
+        // error rather than panicking on the lookup.
+        let input_column = system
+            .inputs
+            .iter()
+            .position(|input| input == name)
+            .ok_or_else(|| UnknownDiodeInput(name.clone()))?;
+        let terminals = &nodes[name];
+        entries.push(DeviceIndices {
+            name: name.clone(),
+            input_column,
+            positive: node_index(&system.unknowns, &terminals.positive),
+            negative: node_index(&system.unknowns, &terminals.negative),
+        });
+    }
+    Ok(entries)
+}

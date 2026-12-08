@@ -3,7 +3,7 @@
 //!
 //! The elimination itself lives in `general-mna` (`factor`: an LU with partial pivoting whose
 //! factorisation a caller can keep). This module is the circuit-facing side of it: `factor_once`
-//! for the one-shot case, and `SystemCaches` for the two things a transient run would otherwise
+//! for the one-shot case, and `SystemCaches` for the things a transient run would otherwise
 //! re-derive on every step.
 //!
 //! It is still hand-rolled rather than `faer`, and `docs/architecture.md` holds the condition for
@@ -222,8 +222,9 @@ impl FactorCache {
 
 /// The caches that live exactly as long as one built `MnaSystem`.
 ///
-/// Both hold work derived from a system's symbolic matrices, and both must be dropped when that
-/// system is rebuilt — which is why they travel together rather than as two parameters.
+/// Every field holds work derived from one built system — its symbolic matrices, its unknown
+/// order or its input order — and every one of them must be dropped when that system is
+/// rebuilt, which is why they travel together rather than as one parameter each.
 ///
 /// # Why rebuilding the system must reset this
 ///
@@ -239,9 +240,21 @@ impl FactorCache {
 ///
 /// [`FactorCache`] is content-keyed and cannot go stale that way, but after a gate edge its
 /// entries are factorisations of a matrix that no longer arises, so there is nothing to keep.
+///
+/// [`crate::topology::DeviceTable`] is positions *into* `system.unknowns` and `system.inputs`,
+/// and an index that is merely stale still indexes: it would read some other unknown's voltage
+/// as a device's own terminal and report numbers for a device nobody drew. Rather than trust
+/// this struct's own rule, it validates against the orders it was derived from and rebuilds on
+/// a mismatch — which is what keeps [`crate::simulate_closed_loop`], the one caller that holds
+/// its caches across a rebuilt system, correct rather than lucky.
 pub struct SystemCaches {
     /// Factorisations of `a_eff`, keyed on the matrix itself.
     pub factors: FactorCache,
+    /// Each piecewise-linear device's input column and terminal unknowns — the integers the
+    /// fold used to re-derive from strings on every step. Built on the first fold against this
+    /// system; see [`crate::topology::DeviceTable`] for why it is lazy and why it belongs here
+    /// rather than beside the step's own state.
+    pub devices: crate::topology::DeviceTable,
     /// The evaluated `A` and `K`, validated against the symbols they read.
     pub evaluations: general_mna::EvaluationCache,
     /// The `z` of the previous step's complementarity solution, offered to the next step as an
@@ -261,6 +274,7 @@ impl SystemCaches {
     pub fn for_system(system: &general_mna::MnaSystem) -> Self {
         Self {
             factors: FactorCache::default(),
+            devices: crate::topology::DeviceTable::default(),
             evaluations: general_mna::EvaluationCache::new(system),
             previous_z: None,
         }
