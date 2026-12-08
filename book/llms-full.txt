@@ -10537,7 +10537,12 @@ numerically risky part of this project small enough to verify against hand-deriv
   per-device topology in its public API; operating on the caller's own `statements` rather
   than re-parsing raw text is what keeps a diode declared inside a `.subckt` body visible
   under its flattened, dotted-path name (`X1.D1`) — a fresh from-scratch text re-parse would
-  never see it.
+  never see it. It also owns the `DeviceTable` the fold reads those terminals through: one
+  entry per piecewise-linear device holding its input column and its two terminal unknowns as
+  *indices*, derived once per built system instead of re-derived from strings on every step.
+  It validates against the unknown order, the input order and the device names it came from,
+  because a stale index is not an error anyone sees — it would read another unknown's voltage
+  as a device's own terminal.
 - **`linsolve.rs`** — the circuit-facing side of the dense solve that folds a circuit's linear
   part into the LCP, plus the caches that keep its work across steps (`SystemCaches`). The
   elimination itself is `general-mna`'s `factor`, an LU with partial pivoting whose factorisation
