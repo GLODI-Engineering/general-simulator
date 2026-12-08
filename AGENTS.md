@@ -72,7 +72,15 @@ to hold at a time.
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test --workspace
+./scripts/check-diagnostic-codes.sh
 ```
+
+The last one is the L4 diagnostics vocabulary: `code` is the API of a diagnostic record, and this
+re-derives `docs/contract/solve-codes.json` from the exhaustive mapping in
+`crates/dae-runtime/src/diagnostic.rs`. It fails in either direction — a variant that gained a
+code the declaration was not told about, and a code the declaration lists that nothing raises.
+**Do not delete a code to make it pass**: removing or respelling one is a breaking change for
+every consumer and a `schema_version` bump in `gsim-core`'s own `docs/contract/codes.json`.
 
 ## Verification discipline
 

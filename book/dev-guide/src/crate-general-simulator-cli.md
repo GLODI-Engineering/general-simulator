@@ -40,6 +40,12 @@ Everything below is the actual order of `crates/general-simulator-cli/src/main.r
    `ideal_diodes`/`ideal_switches`/`gates`/`blocks`/`shared_r_on`. Build failures surface as
    `error: parsing device/block declarations: <message>` (the `{e:?}` of the inner error),
    printed to stderr with exit code 1 by `main()`'s catch-all `error: {message}` handler.
+   A failure carrying a `DaeError` also leaves as an L4 diagnostic record: `main()`'s error arm
+   takes a `Failure`, which is the sentence and the record together, prints the first and appends
+   the second to this run's JSONL event stream. See
+   [the output contract](output-contract.md#l4--diagnostics), and `dae_message`'s own doc comment
+   for why the variant path in front of the sentence is a mapping now rather than a scrape of
+   Rust's `Debug` output.
 4. **The converter-wired-as-a-node check** — `dae_runtime::reject_sig2phys_wired_into_circuit`
    runs *before* the mode dispatch, so `--mode dc` fails on it too (that path never enters
    the block-graph engine at all). The error is deliberately spelled out rather than left as

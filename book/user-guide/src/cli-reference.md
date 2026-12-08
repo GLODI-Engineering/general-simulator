@@ -27,7 +27,7 @@ is optional.
 | `--format csv\|raw\|samples` | Output serialization — see below. Default: `csv`. |
 | `--out <path>` | Destination file for `--format raw` and `--format samples`. Ignored for `--format csv` (CSV always goes to stdout). |
 | `--out-every N` | Write only every Nth resolved point. Thins the output, never the computation — see below. Default: `1`. |
-| `--events <path>` | Where the JSONL event stream goes. Default: `<netlist stem>.events.jsonl`, beside the netlist. |
+| `--events <path>` | Where the JSONL event stream goes, including the diagnostic record a failed run writes. Default: `<netlist stem>.events.jsonl`, beside the netlist. |
 | `--events-text <path>` | Where its human-readable twin goes, independently of `--events`. Default: `<netlist stem>.events.txt`. Both files are written only for a netlist that declares rules, and a path that cannot be created is an error — see below. |
 | `--checkpoint-out <file>` | Write the run's complete state at `--tfinal` so a later run can `--resume` it. See [Checkpoint and resume](checkpoint-resume.md). |
 | `--checkpoint-every T` | With `--checkpoint-out`: also rewrite that file every `T` seconds of simulated time, so a killed run loses at most `T`. |
@@ -184,6 +184,28 @@ caller that redirects one should not be handed the other somewhere it never look
 A path whose directory does not exist is an error naming the path, and the run does not start.
 Losing the diagnostics channel in silence is the failure these flags exist to fix, so it is not
 something they will do themselves.
+
+### A failure goes into the stream too
+
+When a run fails, the stream named by `--events` also receives one `"record": "diagnostic"`
+line — the failure as a record a tool can branch on, beside the sentence on stderr:
+
+```json
+{"record":"diagnostic","stage":"solve","code":"wave-capture-too-short","severity":"error",
+ "where":{"element":"CMD"},"fields":{"covered":1e-6,"source":"capture.csv","t_final":0.001},
+ "message":"block `CMD` reads `capture.csv`, which ends at 1 µs, but the run goes to 1 ms. ..."}
+```
+
+`code` is the stable part and the one to branch on; `message` is for a person and nothing parses
+it. The full specification, the vocabulary and recorded examples are the L4 diagnostics contract
+in `gsim-core`; this engine's own codes are declared in `docs/contract/solve-codes.json`, and the
+developer guide's [output contract](../../dev-guide/src/output-contract.md) chapter explains how
+the layer fits beside the exit code.
+
+Two ways to get one, and no third: pass `--events <path>`, or run a deck that declares a
+`kind=rule` card, which opens `<netlist stem>.events.jsonl` anyway and gets the record appended
+to it. A failing run that did neither writes no file — a binary that scattered logs beside every
+netlist it was pointed at would be a worse neighbour than one that only talks to stderr.
 
 ## `--format`: CSV, SPICE rawfile, or samples
 

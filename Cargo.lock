@@ -69,6 +69,7 @@ dependencies = [
  "pwl-devices",
  "pyblock-ffi",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

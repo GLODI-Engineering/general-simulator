@@ -47,21 +47,21 @@ def test_non_numeric_k_rejected():
 def test_matrix_gain_with_scalar_input_rejected():
     """## Errors: matrix k with a Scalar input -> "VectorSignalNotSupported: block `...` was handed a vector signal, and it only reads scalars",
     at evaluation time."""
-    code, _, stderr = _lib.run_transient(
-        HERE / "error_scalar_input.cir", tfinal=1e-4, dt=1e-5, expect_success=False
+    code, stderr, diagnostics = _lib.run_transient_failing_with_diagnostics(
+        HERE / "error_scalar_input.cir", tfinal=1e-4, dt=1e-5
     )
     assert code != 0
-    _lib.assert_vector_not_supported(stderr, "A")
+    _lib.assert_vector_not_supported(stderr, "A", diagnostics)
 
 
 def test_matrix_gain_with_wrong_length_vector_rejected():
     """## Errors: 2-column matrix k with a length-3 Vector input ->
     "VectorSignalSizeMismatch: block `...` was handed a vector signal of the wrong length -- expected: 2, got: 3", at evaluation time."""
-    code, _, stderr = _lib.run_transient(
-        HERE / "error_size_mismatch.cir", tfinal=1e-4, dt=1e-5, expect_success=False
+    code, stderr, diagnostics = _lib.run_transient_failing_with_diagnostics(
+        HERE / "error_size_mismatch.cir", tfinal=1e-4, dt=1e-5
     )
     assert code != 0
-    _lib.assert_vector_size_mismatch(stderr, "A", 2, 3)
+    _lib.assert_vector_size_mismatch(stderr, "A", 2, 3, diagnostics)
 
 
 def test_ic_on_a_stateless_block_is_rejected():

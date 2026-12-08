@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "comment": [
+    "The L4 diagnostic codes this engine raises. The contract itself is gsim-core's",
+    "docs/contract/l4-diagnostics.md, and gsim-core's docs/contract/codes.json is the whole",
+    "vocabulary across every producer; this file is the part general-simulator owns, which is",
+    "every code derived from dae_runtime::DaeError.",
+    "",
+    "Derived, never invented (rule 1): scripts/check-diagnostic-codes.sh re-extracts these from",
+    "crates/dae-runtime/src/diagnostic.rs and fails when the two disagree in either direction --",
+    "a variant that gained a code the contract was not told about, and a code the contract lists",
+    "that nothing raises.",
+    "",
+    "gsim-core listed all thirty-seven of these under 'solve', having derived them mechanically",
+    "from the variant names without reading what each one means. Three are not solve-stage",
+    "failures and are declared under their own stage here: a netlist that could not be read never",
+    "reached the solver, and a file that could not be read or written is not a statement about",
+    "the circuit."
+  ],
+  "stages": {
+    "solve": {
+      "source": "crates/dae-runtime/src/diagnostic.rs (DaeError)",
+      "gated_here": true,
+      "codes": [
+        "adaptive-step-stalled",
+        "algebraic-loop",
+        "block-initial-condition-length",
+        "build",
+        "c-script",
+        "c-script-arity-mismatch",
+        "c-script-requires-clone-for-adaptive-step",
+        "c-script-requires-next-sample-hit-for-variable-sample-time",
+        "checkpoint-deck-mismatch",
+        "checkpoint-format",
+        "checkpoint-unsupported-block",
+        "duplicate-block-name",
+        "evaluate",
+        "gate-target-not-sig2-voltage",
+        "initial-condition",
+        "lcp",
+        "linear",
+        "oct-block-does-not-support-adaptive-step",
+        "oct-block-missing-required-file",
+        "oct-block-requires-next-sample-hit-for-variable-sample-time",
+        "oct-function-file-missing",
+        "oct-function-resolves-to-another-file",
+        "octave",
+        "py-block",
+        "py-block-requires-next-sample-hit-for-variable-sample-time",
+        "python-support-not-compiled-in",
+        "sig2phys-used-as-circuit-node",
+        "source-not-sig2-physical-converter",
+        "stop-requested",
+        "unknown-block-input",
+        "unknown-diode-input",
+        "vector-signal-not-supported",
+        "vector-signal-size-mismatch",
+        "wave-capture-too-short"
+      ]
+    },
+    "parse": {
+      "source": "crates/dae-runtime/src/diagnostic.rs (DaeError::Parse)",
+      "gated_here": true,
+      "codes": ["parse"]
+    },
+    "io": {
+      "source": "crates/dae-runtime/src/diagnostic.rs (DaeError::Io, DaeError::CheckpointIo)",
+      "gated_here": true,
+      "codes": ["checkpoint-io", "io"]
+    }
+  }
+}

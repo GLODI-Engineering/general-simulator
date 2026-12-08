@@ -1,8 +1,8 @@
 # The output contract
 
-A run produces four things: an **identity map**, a **status**, a **waveform**, and an **event
-stream**. This chapter specifies all four, field by field, and says for each whether this engine
-produces it today.
+A run produces five things: an **identity map**, a **status**, a **waveform**, an **event
+stream**, and a **diagnostic** when it fails. This chapter specifies all five, field by field,
+and says for each whether this engine produces it today.
 
 It exists because the displayer is not this repository. A schematic editor has to show what a run
 found, and it must be able to show a run that `ngspice` produced, or Xyce, or whatever is written
@@ -13,7 +13,7 @@ front end implements *this*, not `general-simulator`.
 The contract is deliberately small. Everything in it is something a displayer cannot work without,
 and nothing in it describes how a display should look.
 
-## The four layers
+## The five layers
 
 | Layer | Answers | Produced by |
 |---|---|---|
@@ -21,10 +21,11 @@ and nothing in it describes how a display should look.
 | **L1 — Status** | did the run finish, and is its result usable? | the engine's exit code and stderr |
 | **L2 — Waveform** | what were the values over time? | the engine's result file |
 | **L3 — Events** | what did the engine *notice*? | the engine's event stream |
+| **L4 — Diagnostics** | *why* did it refuse, in terms a tool can branch on? | every producer: the compiler and the engine |
 
-L0 is listed first because the other three are useless without it, and because it is the layer
-most easily forgotten: each of L1–L3 names things — `Rload`, `V(n_Rload_p2)`, `target: "DSW"` —
-and a name is not a document object.
+L0 is listed first because the others are useless without it, and because it is the layer most
+easily forgotten: each of L1–L4 names things — `Rload`, `V(n_Rload_p2)`, `target: "DSW"`,
+`where.element` — and a name is not a document object.
 
 ---
 
@@ -117,6 +118,12 @@ The three distinctions that matter to a consumer:
 4. stderr is for a person. A displayer may show it verbatim; it must not parse it.
 
 **Status today:** all five codes are implemented in the CLI (`mod exit`).
+
+L1 says *whether*; [L4](#l4--diagnostics) says *why*, with a code a consumer can branch on. The
+two are halves of one contract and a consumer reads both: a non-zero exit with no diagnostic
+record is still a complete answer (it means the run failed and the producer declared no code for
+this failure), and a diagnostic of severity `warning` beside exit code `3` is a run whose results
+are there to be read.
 
 ---
 
@@ -272,6 +279,105 @@ every line carries `record`, `"event"`, `"summary"` or `"library"`, as its first
 library block is also written to the run log unconditionally, because a deck with no `kind=rule`
 card has no event files at all and the run log is the one surface every caller has.
 
+A failed run appends a fourth shape to the same stream, `"record": "diagnostic"` — see
+[L4](#l4--diagnostics). It is tagged like the other three precisely so that a reader of the stream
+never has to discriminate on a missing field.
+
+---
+
+## L4 — Diagnostics
+
+Why a run refused, as a record rather than a sentence.
+
+**The specification is not in this repository.** It is
+[`docs/contract/l4-diagnostics.md`](https://github.com/GLODI-Engineering/gsim-core/blob/main/docs/contract/l4-diagnostics.md)
+in `gsim-core`, with the vocabulary in `docs/contract/codes.json` and recorded examples in
+`docs/contract/fixtures/`, because the layer spans producers: the compiler refuses a drawing and
+the engine refuses a netlist, and a consumer has to read one shape for both. What follows is this
+engine's half and the things only this engine can say.
+
+### Why it exists
+
+L1 is an exit code and L3 is what the engine noticed about the *circuit*. Neither carries a
+failure a tool can act on, so every consumer invented one. `gsim-tools` carried seven regular
+expressions over stderr, and for the solver class it matched
+`^(?P<variant>[A-Z][A-Za-z0-9]*)\s*[{(]` — which is to say it scraped **Rust's `Debug`
+formatting** to recover a `DaeError` variant name. This binary did the same thing to its own
+error type, in `main.rs`, with a hand-written character scan.
+
+So the spelling of this repository's enum variants was a public API that nobody had declared.
+Rewording a message to be kinder broke a classifier in another repository and nothing went red.
+
+### The record
+
+```json
+{"record": "diagnostic", "stage": "solve", "code": "sig2phys-used-as-circuit-node",
+ "severity": "error", "where": {"net": "vdrv", "element": "V1"},
+ "fields": {"block": "VDRV"}, "message": "element 'V1' wires node 'vdrv', but ..."}
+```
+
+`record`, `stage`, `code`, `severity` and `message` are always present; `where`, `when`, `fields`
+and `hint` are present when the producer has something to put in them. The fields and the five
+rules are specified in `gsim-core`'s document, not restated here — a contract restated in two
+places is a contract with two versions.
+
+### This engine's half of rule 2
+
+Rule 2 splits `where` in two: a producer that knows document terms fills `blocks` and `port`, one
+that knows only netlist terms fills `element`, `net` and `netlist_line`.
+
+**This engine fills only the netlist half, and will never fill the other.** It is handed a netlist
+in which every device is a name; which drawn object that name came from is L0, and L0 belongs to
+whoever generated the netlist. A consumer lifts `element` and `net` into document terms through
+the identity map — which is the division that lets an engine knowing nothing about schematics
+still produce a valid diagnostic.
+
+### The vocabulary is derived, and gated here
+
+`code` is the API (rule 1), and this repository owns the spelling of every code derived from
+`DaeError`. They are declared in
+[`docs/contract/solve-codes.json`](https://github.com/GLODI-Engineering/general-simulator/blob/main/docs/contract/solve-codes.json)
+and re-extracted from `crates/dae-runtime/src/diagnostic.rs` by
+`scripts/check-diagnostic-codes.sh`, which fails in either direction: a variant that gained a
+code the declaration was not told about, and a code the declaration lists that nothing raises.
+The mapping itself is one exhaustive `match` with no `_` arm, so a new variant with no code is a
+**compile error** rather than a diagnostic reading `unknown`.
+
+Three of the thirty-seven are not `solve`: `parse` for a netlist this engine could not read, and
+`io` for `io` and `checkpoint-io`. A netlist that never reached the solver did not fail to solve.
+
+### Where a record goes
+
+To the JSONL event stream, as a fourth shape beside `event`, `summary` and `library` — so one
+reader covers both what a run found and how it failed. Two cases, and no third:
+
+- `--events <path>` was given. Every tool is in this case, and for a reason: the GUI and
+  `omni-schematics` each compile a document into a temporary directory, which is exactly how the
+  `<stem>` convention came to discard every event of every run.
+- the run opened `<netlist stem>.events.jsonl` itself, because the deck declared a `kind=rule`
+  card. The record joins the events already in it.
+
+A failing run that asked for neither writes no file. Dropping one beside every netlist the binary
+was ever pointed at is a side effect nobody asked for, on a path that is already going wrong.
+
+### Rules this engine holds to
+
+1. **stderr is unchanged by all of this.** The sentence a person reads is `DaeError`'s own
+   `Display`, verbatim, and it is also the record's `message`. Nothing parses it.
+2. **A diagnostic never fails the run that produced it** (rule 5). Every error from opening or
+   writing the stream is swallowed: the process is already exiting non-zero with its sentence on
+   stderr, and turning "the diagnostic could not be written" into a second, louder failure would
+   make the report more dangerous than the thing it reports.
+3. **Absence means this producer does not know** (rule 3). Of the thirty-seven variants, exactly
+   one — `AdaptiveStepStalled` — carries a time and a step of its own, and it is the only one
+   whose record has a populated `when`. The rest omit it.
+
+**Status today:** produced by the CLI for every `DaeError`. A failure this binary raises itself —
+a bad flag, an unreadable file, a `kind=rule` card that will not parse — still leaves as a
+sentence only; those have no declared vocabulary yet
+([#195](https://github.com/GLODI-Engineering/general-simulator/issues/195)), and inventing one
+rather than deriving it is what rule 1 forbids.
+
 ---
 
 ## Versioning
@@ -303,15 +409,31 @@ A new engine — `ngspice` as the example — needs, in this order:
 4. **L3**: optional. An engine with no event stream is a usable engine with an empty event list —
    not a broken one. A displayer must render that case without a placeholder that looks like a
    pass.
+5. **L4**: optional, and the first thing worth adding after L2. An engine that emits no diagnostic
+   is an engine whose failures a consumer can only show verbatim, which is the state this contract
+   was written out of — `ngspice` produces none of this engine's sentences, so every classification
+   of its output falls through to `unknown`. An engine joining L4 declares its own codes in its own
+   repository and gates them there, the way this one does; rule 4 is what makes a code a consumer
+   has never heard of render rather than crash.
 
 ## What does not exist yet
 
 Each of these is a gap in the contract's implementation, not in the contract. They are listed here
 because specifying them as though they were done is how a contract becomes fiction.
 
-- **A solver failure is not an event.** A Lemke `RayTermination` carries no time, no step and no
-  switch state, so there is nothing to put a marker on and nothing to tell the user which switch
-  configuration failed to solve. L1 reports the run died; L3 cannot say where.
+- **A solver failure still carries no time and no switch state.** It is now an
+  [L4](#l4--diagnostics) record rather than only a sentence, so a consumer can branch on
+  `code: "lcp"` and read `fields.reason: "ray-termination"`. But a Lemke `RayTermination` is a
+  fieldless variant: it knows no step, no instant and no switch configuration, so its record
+  omits `when` and `where` entirely rather than inventing them. Giving the solve-stage errors
+  their own `when` and the failing switch set is
+  [#187](https://github.com/GLODI-Engineering/general-simulator/issues/187) — a change to the
+  error types, not to the record.
+- **The `parse` stage has a line number inside its sentence and nowhere to put it.**
+  `general-mna`'s parser hands back a formatted `String`, so `where.netlist_line` — the single
+  most useful field a `parse` diagnostic could carry — is omitted. Recovering it with a regular
+  expression here would be the scraping L4 exists to delete
+  ([#194](https://github.com/GLODI-Engineering/general-simulator/issues/194)).
 - **`pause` is accepted and then downgraded.** `Action::Pause` is recorded and treated as
   `Console`, because a command-line run has nobody to resume it. Holding at an event with the
   state intact is Phase 5.
@@ -326,7 +448,7 @@ because specifying them as though they were done is how a contract becomes ficti
 
 ## Evidence: what the current adapter loses
 
-The three claims above are measured, not predicted. Omni Schematics' existing adapter
+The claims above are measured, not predicted. Omni Schematics' existing adapter
 (`omni-schematics`, its own simulator-solver layer):
 
 - writes the netlist into a `tempfile.TemporaryDirectory()`, so `<stem>.events.jsonl` and

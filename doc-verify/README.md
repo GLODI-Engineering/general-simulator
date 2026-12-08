@@ -22,6 +22,19 @@ One folder per component, named after its `kind=` token (`pid/`, `cscript/`, `py
 binary, asserts success/failure, and parses its CSV output. Don't hand-roll subprocess calls
 per component; extend `_lib.py` if a component needs something it doesn't already provide.
 
+## Asserting an `## Errors` claim
+
+A failure has two halves and a documented claim should hold both. The sentence a user reads is
+`stderr`; the record a tool reads is the L4 diagnostic the run writes to its JSONL event stream.
+Use `_lib.run_failing_with_diagnostics` / `run_transient_failing_with_diagnostics`, which name a
+stream in a temporary directory and hand back the parsed records, and assert the declared `code`
+with `_lib.assert_diagnostic`.
+
+Asserting the sentence alone is how this directory used to pin a variant name that was *scraped
+off Rust's `Debug` output* and was nobody's declared contract — `"MissingSymbol" in stderr`,
+for a variant whose own `Display` never contains that word. `code` is the API; the sentence is
+for a person, and rewording it is explicitly not a breaking change.
+
 ## Running everything
 
 ```bash

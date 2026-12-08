@@ -27,6 +27,9 @@
 mod block_graph;
 pub mod checkpoint;
 mod closed_loop;
+/// The L4 diagnostics half of the output contract: a failure as a record a tool can read, beside
+/// the sentence a person reads. See the module's own doc comment.
+pub mod diagnostic;
 mod linsolve;
 mod step_context;
 mod step_control;
