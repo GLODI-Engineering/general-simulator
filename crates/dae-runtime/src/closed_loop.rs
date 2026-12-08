@@ -23,6 +23,7 @@ use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 
 use crate::linsolve::SystemCaches;
+use crate::step_context::{StepContext, NO_BLOCK_OUTPUTS};
 
 use crate::{classify_segments, step_with_fallback, DaeError, GateState, OperatingPoint, Segment};
 
@@ -100,20 +101,16 @@ pub fn simulate_closed_loop(
     let mut caches = SystemCaches::for_system(&system0);
     let mut x_prev = crate::resolve_initial_state(&system0, &all_diodes0, x_initial)?;
     let (mut point_prev, _) = step_with_fallback(
-        &system0,
-        &statements,
-        &all_diodes0,
-        None,
-        None,
-        &x_prev,
+        &mut StepContext::without_history(
+            &system0,
+            &statements,
+            &all_diodes0,
+            &x_prev,
+            &mut caches,
+        ),
         dt,
-        &BTreeMap::new(),
-        &None,
         true,
         0.0,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &mut caches,
     )?;
     let mut x_prev_prev: Option<Vec<f64>> =
         Some(std::mem::replace(&mut x_prev, point_prev.x.clone()));
@@ -170,20 +167,22 @@ pub fn simulate_closed_loop(
         let (system, all_diodes) =
             crate::build_with_ideal_switches(&statements, dialect, diodes, &states, shared_r_on)?;
         let (point, used_backward_euler) = step_with_fallback(
-            &system,
-            &statements,
-            &all_diodes,
-            x_prev3.as_deref(),
-            x_prev_prev.as_deref(),
-            &x_prev,
+            &mut StepContext {
+                system: &system,
+                statements: &statements,
+                diodes: &all_diodes,
+                x_prev: &x_prev,
+                x_prev_prev: x_prev_prev.as_deref(),
+                x_prev3: x_prev3.as_deref(),
+                prev_diode_raw_ioff: &prev_diode_raw_ioff,
+                prev_segments: &prev_segments,
+                extra_values: &NO_BLOCK_OUTPUTS,
+                extra_values_prev: &NO_BLOCK_OUTPUTS,
+                caches: &mut caches,
+            },
             dt,
-            &prev_diode_raw_ioff,
-            &prev_segments,
             forced,
             t,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &mut caches,
         )?;
         ringing_cooldown =
             crate::next_ringing_cooldown(ringing_cooldown, used_backward_euler, fresh_reason);

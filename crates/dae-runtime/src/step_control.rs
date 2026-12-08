@@ -10,16 +10,8 @@
 //! touched at all) — this module doesn't change anything about the fixed-step path beyond
 //! giving it a name in this enum.
 
-use crate::linsolve::SystemCaches;
-use std::collections::BTreeMap;
-
-use general_mna::MnaSystem;
-use general_spice_core::ast::Statement;
-use pwl_devices::IdealDiode;
-
-use crate::{
-    classify_segments, fold_and_solve, is_ringing, DaeError, OperatingPoint, Scheme, Segment,
-};
+use crate::step_context::StepContext;
+use crate::{classify_segments, fold_and_solve, is_ringing, DaeError, OperatingPoint, Scheme};
 
 /// How a transient run picks its step size.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,36 +107,16 @@ pub(crate) struct LteAttempt {
 /// `suggested_dt_next` is conservatively halved rather than left to the error estimate — the
 /// same reason [`crate::step_with_fallback`]'s ringing-cooldown exists: trust the solution
 /// less immediately after a mode change, not more.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn lte_attempt(
-    system: &MnaSystem,
-    statements: &[Statement],
-    diodes: &BTreeMap<String, IdealDiode>,
-    x_prev3: Option<&[f64]>,
-    x_prev_prev: Option<&[f64]>,
-    x_prev: &[f64],
+    ctx: &mut StepContext,
     dt: f64,
-    prev_diode_raw_ioff: &BTreeMap<String, f64>,
-    prev_segments: &Option<Vec<Segment>>,
     force_backward_euler: bool,
     config: &AdaptiveConfig,
     t_start: f64,
-    extra_values: &BTreeMap<String, f64>,
-    extra_values_prev: &BTreeMap<String, f64>,
-    caches: &mut SystemCaches,
 ) -> Result<LteAttempt, DaeError> {
     let t = t_start + dt;
     if force_backward_euler {
-        let point = fold_and_solve(
-            system,
-            statements,
-            diodes,
-            &Scheme::BackwardEuler { x_prev, dt },
-            t,
-            extra_values,
-            extra_values_prev,
-            caches,
-        )?;
+        let point = fold_and_solve(ctx, Scheme::BackwardEuler { dt }, t)?;
         let suggested_dt_next = (dt * 0.5).clamp(config.dt_min, config.dt_max);
         return Ok(LteAttempt {
             point,
@@ -154,34 +126,12 @@ pub(crate) fn lte_attempt(
         });
     }
 
-    let be = fold_and_solve(
-        system,
-        statements,
-        diodes,
-        &Scheme::BackwardEuler { x_prev, dt },
-        t,
-        extra_values,
-        extra_values_prev,
-        caches,
-    )?;
-    let trap = fold_and_solve(
-        system,
-        statements,
-        diodes,
-        &Scheme::Trapezoidal {
-            x_prev,
-            dt,
-            prev_diode_raw_ioff,
-        },
-        t,
-        extra_values,
-        extra_values_prev,
-        caches,
-    )?;
+    let be = fold_and_solve(ctx, Scheme::BackwardEuler { dt }, t)?;
+    let trap = fold_and_solve(ctx, Scheme::Trapezoidal { dt }, t)?;
 
     let trial_segments = classify_segments(&trap);
-    let segments_changed = Some(&trial_segments) != prev_segments.as_ref();
-    let ringing = is_ringing(x_prev3, x_prev_prev, x_prev, &trap.x);
+    let segments_changed = Some(&trial_segments) != ctx.prev_segments.as_ref();
+    let ringing = is_ringing(ctx.x_prev3, ctx.x_prev_prev, ctx.x_prev, &trap.x);
     if segments_changed || ringing {
         // Same policy as step_with_fallback: don't trust trapezoidal across a resolved mode
         // change or detected ringing -- take backward Euler outright, and restart the growth
@@ -229,42 +179,20 @@ pub(crate) fn lte_attempt(
 /// directly. `block_graph`'s adaptive loop can't use this — its `system` is rebuilt from block
 /// outputs that are themselves a function of `dt`, so it drives [`lte_attempt`] with its own
 /// retry loop instead (see that module).
-#[allow(clippy::too_many_arguments)]
+///
+/// Every attempt is made against the one `ctx` handed in, including its block outputs: this used
+/// to substitute two empty maps of its own for those, which said the same thing only because its
+/// one caller is the run that has no block graph at all.
 pub(crate) fn adaptive_step(
-    system: &MnaSystem,
-    statements: &[Statement],
-    diodes: &BTreeMap<String, IdealDiode>,
-    x_prev3: Option<&[f64]>,
-    x_prev_prev: Option<&[f64]>,
-    x_prev: &[f64],
+    ctx: &mut StepContext,
     dt_trial: f64,
-    prev_diode_raw_ioff: &BTreeMap<String, f64>,
-    prev_segments: &Option<Vec<Segment>>,
     force_backward_euler: bool,
     config: &AdaptiveConfig,
     t_start: f64,
-    caches: &mut SystemCaches,
 ) -> Result<(OperatingPoint, bool, f64, f64), DaeError> {
     let mut dt = dt_trial.clamp(config.dt_min, config.dt_max);
-    let empty = BTreeMap::new();
     loop {
-        let attempt = lte_attempt(
-            system,
-            statements,
-            diodes,
-            x_prev3,
-            x_prev_prev,
-            x_prev,
-            dt,
-            prev_diode_raw_ioff,
-            prev_segments,
-            force_backward_euler,
-            config,
-            t_start,
-            &empty,
-            &empty,
-            caches,
-        )?;
+        let attempt = lte_attempt(ctx, dt, force_backward_euler, config, t_start)?;
         if attempt.accept {
             return Ok((
                 attempt.point,
