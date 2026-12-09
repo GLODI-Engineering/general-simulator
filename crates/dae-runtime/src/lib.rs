@@ -39,12 +39,13 @@ mod step_control;
 mod topology;
 
 pub use block_graph::{
-    reject_sig2phys_wired_into_circuit, simulate_transient_with_blocks,
+    block_sample_period, reject_sig2phys_wired_into_circuit, simulate_transient_with_blocks,
     simulate_transient_with_blocks_capped, simulate_transient_with_blocks_checkpointed,
     simulate_transient_with_blocks_streamed, BlockInstance, BlockKind, BlockReport,
     CheckpointControl, CheckpointSink, CompletedRun, ConstValue, GainValue, GateBinding,
     Phys2SigTarget, PhysicalDomain, PidClamp, SampleTimeSpec, Signal, SignalValue,
     TransientWithBlocksStep, WaveAfter, WaveInterp, ADAPTIVE_STEP_HARD_CAP,
+    SAMPLE_PERIOD_BELOW_STEP,
 };
 pub use closed_loop::{sawtooth_carrier, simulate_closed_loop};
 pub use solve_location::{DeviceState, SolveLocation, SwitchConfiguration};
@@ -1703,6 +1704,9 @@ pub mod probe {
     pub static AEFF: AtomicU64 = AtomicU64::new(0);
     /// The non-finite-state check at the end of the fold (#199), outside `SOLVE`.
     pub static FINITE: AtomicU64 = AtomicU64::new(0);
+    /// The per-accepted-step check for a block sampled faster than the step (#183). Outside
+    /// the fold, so outside `TOTAL`.
+    pub static PERIOD: AtomicU64 = AtomicU64::new(0);
     pub static TOTAL: AtomicU64 = AtomicU64::new(0);
     pub fn add(c: &AtomicU64, d: std::time::Duration) {
         c.fetch_add(d.as_nanos() as u64, Ordering::Relaxed);
@@ -1710,7 +1714,7 @@ pub mod probe {
     pub fn report() {
         let g = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
         eprintln!(
-            "PROBE eval={:.2} aeff={:.2} factor={:.2} subst={:.2} lookup={:.2} x0={:.2} mbuild={:.2} lcp={:.2} finite={:.4} | solve_region={:.2} fold={:.2}",
+            "PROBE eval={:.2} aeff={:.2} factor={:.2} subst={:.2} lookup={:.2} x0={:.2} mbuild={:.2} lcp={:.2} finite={:.4} period={:.4} | solve_region={:.2} fold={:.2}",
             g(&EVAL),
             g(&AEFF),
             g(&FACTOR),
@@ -1720,6 +1724,7 @@ pub mod probe {
             g(&MBUILD),
             g(&LCP),
             g(&FINITE),
+            g(&PERIOD),
             g(&SOLVE),
             g(&TOTAL)
         );

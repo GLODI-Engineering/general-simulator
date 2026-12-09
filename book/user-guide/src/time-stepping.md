@@ -79,6 +79,34 @@ it instead — a real, previously-open correctness gap, not a performance tweak.
 (a continuous ramp, no discrete edge to land on) is deliberately excluded from this clamp, since
 there's nothing discrete about its own output to miss.
 
+## A block sampled faster than the step is reported, once
+
+A block with its own `ts=` runs on its own clock, and since 0.17.0 a fixed `--dt` honours that
+clock in the long run whatever the ratio of the two: the hits land on the nearest step to each
+true multiple of `ts`, and the error never accumulates. The one period a step cannot honour is a
+period **shorter** than the step, $t_s < \Delta t$. The block asks to run faster than the
+simulation advances, and the most that can happen is one run per step — a $1\,\mu\text{s}$
+control loop under a $10\,\mu\text{s}$ step runs ten times slow, with every discrete integrator in
+it running at the wrong gain.
+
+That is still the best available answer, so the run carries on. What it does not do any more is
+carry on silently: the first step on which a block's period is overrun produces one line on
+stderr,
+
+```text
+warning: block 'CTRL' has a sample period of 1e-6 s, shorter than the solver step of 1e-5 s taken at step 0 (t = 1e-5 s): it runs at most once per step, 10x slower than its period asks for. Use a step no longer than 1e-6 s for it to run on its own clock
+```
+
+and, when the run has an event stream (`--events`, or a deck with a `kind=rule` card), one
+diagnostic record of severity `warning` and code `sample-period-below-step`, naming the block in
+`where.element`, the step and instant in `when`, and both numbers in `fields.ts` and `fields.dt`.
+Once per block, not once per step. It is not a rule finding: it does not count towards
+`--fail-on`, and the exit code is unchanged.
+
+Under adaptive stepping the comparison is against the step that was **actually taken**, never
+against `--dt-max` or `--dt-init`. The controller clamps every step onto the next sample hit (the
+section above), so a `--dt-max` far longer than a block's period is honoured and says nothing.
+
 ## `ic=` and how a transient run starts
 
 An `ic=`-declared capacitor voltage or inductor current changes what the very first step of a

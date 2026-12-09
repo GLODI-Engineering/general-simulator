@@ -4,7 +4,9 @@
     "The L4 diagnostic codes this engine raises. The contract itself is gsim-core's",
     "docs/contract/l4-diagnostics.md, and gsim-core's docs/contract/codes.json is the whole",
     "vocabulary across every producer; this file is the part general-simulator owns, which is",
-    "every code derived from dae_runtime::DaeError.",
+    "every code derived from dae_runtime::DaeError, plus one warning that is not a failure:",
+    "sample-period-below-step, raised by Diagnostic::sample_period_below_step for a block whose",
+    "sample period is below the step the solver took (#183).",
     "",
     "Derived, never invented (rule 1): scripts/check-diagnostic-codes.sh re-extracts these from",
     "crates/dae-runtime/src/diagnostic.rs and fails when the two disagree in either direction --",
@@ -19,7 +21,7 @@
   ],
   "stages": {
     "solve": {
-      "source": "crates/dae-runtime/src/diagnostic.rs (DaeError)",
+      "source": "crates/dae-runtime/src/diagnostic.rs (DaeError, Diagnostic::sample_period_below_step)",
       "gated_here": true,
       "codes": [
         "adaptive-step-stalled",
@@ -49,6 +51,7 @@
         "py-block",
         "py-block-requires-next-sample-hit-for-variable-sample-time",
         "python-support-not-compiled-in",
+        "sample-period-below-step",
         "sig2phys-used-as-circuit-node",
         "source-not-sig2-physical-converter",
         "stop-requested",
