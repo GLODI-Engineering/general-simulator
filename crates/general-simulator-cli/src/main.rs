@@ -298,6 +298,7 @@
 
 mod finite;
 mod measure;
+mod range_watch;
 mod raw_format;
 mod rules;
 mod signal_meta;
@@ -1433,6 +1434,27 @@ fn run_transient_streamed(
     let mut note_clock: (f64, usize) = resume_from
         .as_ref()
         .map_or((0.0, 0), |c| (c.t, c.step_index));
+    // A modulator asked for a duty outside [0, 1] and a table read outside its points (#63):
+    // each reported once, on the same channel and in the same numbering as the note above.
+    let mut range_watch = range_watch::RangeWatch::new(
+        blocks,
+        resume_from.as_ref().map(|c| {
+            c.prev_outputs
+                .iter()
+                .map(|(name, v)| {
+                    let value = match v {
+                        dae_runtime::checkpoint::SignalSnapshot::Scalar(x) => {
+                            dae_runtime::SignalValue::Scalar(*x)
+                        }
+                        dae_runtime::checkpoint::SignalSnapshot::Vector(xs) => {
+                            dae_runtime::SignalValue::Vector(xs.clone())
+                        }
+                    };
+                    (name.clone(), value)
+                })
+                .collect()
+        }),
+    );
 
     let mut on_step = |t: f64,
                        point: dae_runtime::OperatingPoint,
@@ -1601,6 +1623,18 @@ fn run_transient_streamed(
                 None => eprintln!("{}", event.console_line()),
             }
         }
+
+        // Not a rule finding and not a failure: a warning, like the note above, held until the
+        // run is over and written then. The block computes what it always has.
+        #[cfg(feature = "probe_phases")]
+        let _range_start = std::time::Instant::now();
+        for note in range_watch.check(&outputs, note_clock.1, t) {
+            eprintln!("warning: {}", note.message);
+            notes.push(note);
+        }
+        range_watch.remember(&outputs);
+        #[cfg(feature = "probe_phases")]
+        dae_runtime::probe::add(&dae_runtime::probe::RANGE, _range_start.elapsed());
 
         note_clock = (t, note_clock.1 + 1);
 

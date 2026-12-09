@@ -330,6 +330,87 @@ impl Diagnostic {
         }
     }
 
+    /// The record for a modulator asked for a duty outside $[0, 1]$ (general-simulator#63):
+    /// code `duty-out-of-range`, severity `warning`.
+    ///
+    /// `kind=pwm` and `kind=pspwm` clamp their duty to $[0, 1]$ and say nothing, so a controller
+    /// whose clamp is wrong drives a gate held on (or off) for the whole period while the
+    /// waveform looks like a converter running. The block keeps computing exactly that; this
+    /// only says it happened. `bound` is the end of $[0, 1]$ the duty went past, which is the
+    /// duty the block actually used. Reported once per block, at the first accepted step, so
+    /// `when` is where to look and later excursions are not counted.
+    pub fn duty_out_of_range(
+        block: &str,
+        duty: f64,
+        bound: f64,
+        step: usize,
+        time: f64,
+    ) -> Diagnostic {
+        let known = duty_out_of_range_known(block, duty, bound, step, time);
+        // At 1 the main output is still off for a rising-edge dead time, if the block has one.
+        let held = if bound > 0.0 {
+            "on for the whole period, less any dead time"
+        } else {
+            "off for the whole period"
+        };
+        Diagnostic {
+            record: record_tag(),
+            stage: known.stage,
+            code: known.code.to_string(),
+            severity: known.severity,
+            at: Some(known.at),
+            when: Some(known.when),
+            fields: known.fields,
+            message: format!(
+                "block '{block}' was asked for a duty of {duty} at step {step} (t = {time:e} s), \
+                 outside [0, 1]: it uses a duty of {bound} instead, so its main output is held \
+                 {held}. Reported once for this block"
+            ),
+            hint: None,
+        }
+    }
+
+    /// The record for a `kind=table` read outside its first and last `x` (general-simulator#63):
+    /// code `table-input-out-of-range`, severity `warning`.
+    ///
+    /// A table answers such a read with its nearest endpoint's `y`, held rather than
+    /// extrapolated, so a table its author believed covered the operating range quietly stops
+    /// following the input. The block keeps answering that; this says it happened. `bound` is
+    /// the endpoint `x` the read went past. `index` is the element, for a vector input, and is
+    /// omitted for a scalar. Reported once per block, at the first accepted step.
+    pub fn table_input_out_of_range(
+        block: &str,
+        x: f64,
+        bound: f64,
+        index: Option<usize>,
+        step: usize,
+        time: f64,
+    ) -> Diagnostic {
+        let known = table_input_out_of_range_known(block, x, bound, index, step, time);
+        let (side, which) = if x > bound {
+            ("above", "last")
+        } else {
+            ("below", "first")
+        };
+        let element = index.map_or(String::new(), |i| format!(" (element {i})"));
+        Diagnostic {
+            record: record_tag(),
+            stage: known.stage,
+            code: known.code.to_string(),
+            severity: known.severity,
+            at: Some(known.at),
+            when: Some(known.when),
+            fields: known.fields,
+            message: format!(
+                "block '{block}' was read at x = {x}{element} at step {step} (t = {time:e} s), \
+                 {side} its {which} point x = {bound}: it answers that point's y, held rather \
+                 than extrapolated, so the table does not cover the range it is used over. \
+                 Reported once for this block"
+            ),
+            hint: None,
+        }
+    }
+
     /// The record as one line of the JSONL event stream.
     ///
     /// Rule 5: a diagnostic never fails the run that produced it, so a value this cannot
@@ -463,6 +544,39 @@ fn non_finite_block_output_known(output: &str, step: usize, time: f64) -> Known 
         fields([("output", json!(output))]),
     )
     .at_time(time, step)
+}
+
+/// [`Diagnostic::duty_out_of_range`]'s answer; in `MAPPERS` like the two above.
+fn duty_out_of_range_known(block: &str, duty: f64, bound: f64, step: usize, time: f64) -> Known {
+    known(
+        "duty-out-of-range",
+        at_element(block),
+        fields([("duty", json!(duty)), ("bound", json!(bound))]),
+    )
+    .warning()
+    .at_time(time, step)
+}
+
+/// [`Diagnostic::table_input_out_of_range`]'s answer; in `MAPPERS` like the two above.
+fn table_input_out_of_range_known(
+    block: &str,
+    x: f64,
+    bound: f64,
+    index: Option<usize>,
+    step: usize,
+    time: f64,
+) -> Known {
+    let mut found = known(
+        "table-input-out-of-range",
+        at_element(block),
+        fields([("x", json!(x)), ("bound", json!(bound))]),
+    )
+    .warning()
+    .at_time(time, step);
+    if let Some(i) = index {
+        found.fields.insert("index".to_string(), json!(i));
+    }
+    found
 }
 
 /// What one error variant knows about itself. Built in one exhaustive match, so the compiler is
@@ -1171,6 +1285,48 @@ mod tests {
         assert_eq!(d.fields["ts"], json!(1e-6));
         assert_eq!(d.fields["dt"], json!(1e-5));
         assert!(d.message.contains("10x slower"), "{}", d.message);
+    }
+
+    #[test]
+    fn a_duty_out_of_range_is_a_located_warning_naming_the_duty_and_the_bound() {
+        let d = Diagnostic::duty_out_of_range("PWM1", 1.4, 1.0, 7, 8e-5);
+        assert_eq!(d.code, "duty-out-of-range");
+        assert_eq!(d.stage, Stage::Solve);
+        assert_eq!(d.severity, Severity::Warning);
+        assert_eq!(
+            d.at.as_ref().and_then(|w| w.element.as_deref()),
+            Some("PWM1")
+        );
+        let when = d.when.as_ref().expect("it happened at a step");
+        assert_eq!((when.step, when.time), (Some(7), Some(8e-5)));
+        assert_eq!(d.fields["duty"], json!(1.4));
+        assert_eq!(d.fields["bound"], json!(1.0));
+        assert!(d.message.contains("held on"), "{}", d.message);
+        let low = Diagnostic::duty_out_of_range("PWM1", -0.2, 0.0, 0, 1e-5);
+        assert!(low.message.contains("held off"), "{}", low.message);
+    }
+
+    #[test]
+    fn a_table_read_out_of_range_names_the_side_and_only_a_vector_names_an_index() {
+        let above = Diagnostic::table_input_out_of_range("TBL", 4.0, 3.5, None, 3, 4e-5);
+        assert_eq!(above.code, "table-input-out-of-range");
+        assert_eq!(above.severity, Severity::Warning);
+        assert_eq!(above.fields["x"], json!(4.0));
+        assert_eq!(above.fields["bound"], json!(3.5));
+        assert!(!above.fields.contains_key("index"));
+        assert!(
+            above.message.contains("above its last point"),
+            "{}",
+            above.message
+        );
+        let below = Diagnostic::table_input_out_of_range("TBL", -1.0, 0.0, Some(2), 0, 1e-5);
+        assert_eq!(below.fields["index"], json!(2));
+        assert!(
+            below.message.contains("below its first point"),
+            "{}",
+            below.message
+        );
+        assert!(below.message.contains("(element 2)"), "{}", below.message);
     }
 
     #[test]

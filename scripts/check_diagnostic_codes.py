@@ -34,7 +34,13 @@ CONTRACT = ROOT / "docs/contract/solve-codes.json"
 
 # Which functions in SOURCE raise the vocabulary. A code is raised as the first argument of
 # `known(...)`, which is the one spelling the module doc tells an editor to use.
-MAPPERS = ("dae_known", "sample_period_below_step_known", "non_finite_block_output_known")
+MAPPERS = (
+    "dae_known",
+    "sample_period_below_step_known",
+    "non_finite_block_output_known",
+    "duty_out_of_range_known",
+    "table_input_out_of_range_known",
+)
 RAISED = re.compile(r'known\(\s*"([a-z0-9-]+)"')
 # The two overrides that move a code off the `solve` stage.
 IN_STAGE = re.compile(r"\.in_stage\(Stage::(\w+)\)")

@@ -344,7 +344,7 @@ code the declaration was not told about, and a code the declaration lists that n
 The mapping itself is one exhaustive `match` with no `_` arm, so a new variant with no code is a
 **compile error** rather than a diagnostic reading `unknown`.
 
-Three of the forty are not `solve`: `parse` for a netlist this engine could not read, and
+Three of the forty-two are not `solve`: `parse` for a netlist this engine could not read, and
 `io` for `io` and `checkpoint-io`. A netlist that never reached the solver did not fail to solve.
 
 ### Where a record goes
@@ -383,7 +383,8 @@ written under a buffer that has yet to be flushed.
 
 **Status today:** produced by the CLI for every `DaeError`, for the one warning that is not a
 failure, [below](#a-block-sampled-faster-than-the-step-is-a-warning-not-a-failure), and for a
-[non-finite block output](#a-non-finite-block-output-is-its-own-code). A failure this binary raises itself —
+[non-finite block output](#a-non-finite-block-output-is-its-own-code), and for the two
+[requests a block cannot honour](#a-request-a-block-cannot-honour-is-a-warning-once). A failure this binary raises itself —
 a bad flag, an unreadable file, a `kind=rule` card that will not parse — still leaves as a
 sentence only; those have no declared vocabulary yet
 ([#195](https://github.com/GLODI-Engineering/general-simulator/issues/195)), and inventing one
@@ -497,6 +498,40 @@ value and its fix is in that block's input. `where.element` is the block as the 
 `fields.output` is the column, which differs for a secondary output or for one element of a
 vector, `NAME[i]`. The value is absent for the reason given above: a `NaN` is not a JSON number.
 `message` is the sentence stderr ends the run with, verbatim.
+
+### A request a block cannot honour is a warning, once
+
+[#63](https://github.com/GLODI-Engineering/general-simulator/issues/63). `kind=pwm` and
+`kind=pspwm` clamp a duty outside $[0, 1]$; `kind=table` holds its nearest endpoint's `y` for a
+read outside its first and last `x`. Both clamps are documented and unchanged. What changed is
+that the first time each block is asked for such a value, the CLI writes one `warning:` line and
+one L4 record, codes `duty-out-of-range` and `table-input-out-of-range`:
+
+```json
+{"record":"diagnostic","stage":"solve","code":"duty-out-of-range","severity":"warning",
+ "where":{"element":"PWM1"},"when":{"time":1e-5,"step":0},
+ "fields":{"bound":1.0,"duty":1.4},"message":"block 'PWM1' was asked for a duty of 1.4 ..."}
+```
+
+`fields.bound` is the end of the range the value went past, which for a duty is also the duty
+the block used. A vector table input adds `fields.index`, the first element that went out. The
+step is numbered like `sample-period-below-step`'s, continuing a resumed checkpoint's numbering.
+
+**Detected in the CLI, not the runtime.** `sample-period-below-step` reaches the CLI as a
+`BlockReport`, which carries a sentence and no numbers; the CLI rebuilds $t_s$ and $\Delta t$
+from the deck and the step. A duty cannot be rebuilt from the deck, and carrying it would mean a
+new field on a public struct. It does not need carrying: a block input is always another block's
+output, so the CLI reads it from the accepted step's own output map (a `prev:` input from the
+previous accepted step's, which it keeps for the few signals it watches). The value checked is
+the value the block used.
+
+**Cost.** Per accepted step, one output-map lookup and two comparisons per watched block not yet
+reported; a block leaves the watch when it is reported, and a deck with no modulator and no table
+pays nothing. Measured with `--features probe_phases` on `benches/three_leg_bridge.cir` (three
+`kind=pwm`, all in range, so watched for the whole run) plus an in-range `kind=table`, fixed
+$\Delta t = 10\,\text{ns}$, $2 \times 10^{5}$ steps: `range` $\approx 23\,\text{ms}$ in a fold
+of $2.0\,\text{s}$, of which the probe's own two timer reads are about $5\,\text{ms}$ (the same
+reads around `period`'s single comparison cost $4.6\,\text{ms}$).
 
 ### A block sampled faster than the step is a warning, not a failure
 
