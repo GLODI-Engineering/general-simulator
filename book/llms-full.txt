@@ -5844,6 +5844,34 @@ it instead — a real, previously-open correctness gap, not a performance tweak.
 (a continuous ramp, no discrete edge to land on) is deliberately excluded from this clamp, since
 there's nothing discrete about its own output to miss.
 
+## A block sampled faster than the step is reported, once
+
+A block with its own `ts=` runs on its own clock, and since 0.17.0 a fixed `--dt` honours that
+clock in the long run whatever the ratio of the two: the hits land on the nearest step to each
+true multiple of `ts`, and the error never accumulates. The one period a step cannot honour is a
+period **shorter** than the step, $t_s < \Delta t$. The block asks to run faster than the
+simulation advances, and the most that can happen is one run per step — a $1\,\mu\text{s}$
+control loop under a $10\,\mu\text{s}$ step runs ten times slow, with every discrete integrator in
+it running at the wrong gain.
+
+That is still the best available answer, so the run carries on. What it does not do any more is
+carry on silently: the first step on which a block's period is overrun produces one line on
+stderr,
+
+```text
+warning: block 'CTRL' has a sample period of 1e-6 s, shorter than the solver step of 1e-5 s taken at step 0 (t = 1e-5 s): it runs at most once per step, 10x slower than its period asks for. Use a step no longer than 1e-6 s for it to run on its own clock
+```
+
+and, when the run has an event stream (`--events`, or a deck with a `kind=rule` card), one
+diagnostic record of severity `warning` and code `sample-period-below-step`, naming the block in
+`where.element`, the step and instant in `when`, and both numbers in `fields.ts` and `fields.dt`.
+Once per block, not once per step. It is not a rule finding: it does not count towards
+`--fail-on`, and the exit code is unchanged.
+
+Under adaptive stepping the comparison is against the step that was **actually taken**, never
+against `--dt-max` or `--dt-init`. The controller clamps every step onto the next sample hit (the
+section above), so a `--dt-max` far longer than a block's period is honoured and says nothing.
+
 ## `ic=` and how a transient run starts
 
 An `ic=`-declared capacitor voltage or inductor current changes what the very first step of a
@@ -12231,7 +12259,8 @@ every line carries `record`, `"event"`, `"summary"` or `"library"`, as its first
 library block is also written to the run log unconditionally, because a deck with no `kind=rule`
 card has no event files at all and the run log is the one surface every caller has.
 
-A failed run appends a fourth shape to the same stream, `"record": "diagnostic"` — see
+A failed run appends a fourth shape to the same stream, `"record": "diagnostic"` — and so does a
+completed run the engine has a warning about, such as a block sampled faster than the step — see
 [L4](#l4--diagnostics). It is tagged like the other three precisely so that a reader of the stream
 never has to discriminate on a missing field.
 
@@ -12295,7 +12324,7 @@ code the declaration was not told about, and a code the declaration lists that n
 The mapping itself is one exhaustive `match` with no `_` arm, so a new variant with no code is a
 **compile error** rather than a diagnostic reading `unknown`.
 
-Three of the thirty-seven are not `solve`: `parse` for a netlist this engine could not read, and
+Three of the thirty-nine are not `solve`: `parse` for a netlist this engine could not read, and
 `io` for `io` and `checkpoint-io`. A netlist that never reached the solver did not fail to solve.
 
 ### Where a record goes
@@ -12309,8 +12338,12 @@ reader covers both what a run found and how it failed. Two cases, and no third:
 - the run opened `<netlist stem>.events.jsonl` itself, because the deck declared a `kind=rule`
   card. The record joins the events already in it.
 
-A failing run that asked for neither writes no file. Dropping one beside every netlist the binary
-was ever pointed at is a side effect nobody asked for, on a path that is already going wrong.
+A run that asked for neither writes no file. Dropping one beside every netlist the binary was
+ever pointed at is a side effect nobody asked for.
+
+A record is appended once the run is over — after the rules reporter's last line, or just before
+a failure's own record — never while the reporter still holds the file, so a record can never be
+written under a buffer that has yet to be flushed.
 
 ### Rules this engine holds to
 
@@ -12327,7 +12360,8 @@ was ever pointed at is a side effect nobody asked for, on a path that is already
    before this step's gates were resolved reports the step and the instant and no switch
    configuration at all, because the configuration is what it failed to compute.
 
-**Status today:** produced by the CLI for every `DaeError`. A failure this binary raises itself —
+**Status today:** produced by the CLI for every `DaeError`, and for the one warning that is not a
+failure, [below](#a-block-sampled-faster-than-the-step-is-a-warning-not-a-failure). A failure this binary raises itself —
 a bad flag, an unreadable file, a `kind=rule` card that will not parse — still leaves as a
 sentence only; those have no declared vocabulary yet
 ([#195](https://github.com/GLODI-Engineering/general-simulator/issues/195)), and inventing one
@@ -12413,6 +12447,54 @@ Two limits, stated rather than implied. A device in no known state is **omitted*
 step of a run has no previous segments to read, and a gate edge rebuilds the device set, so
 there are failures whose `conducting` list is shorter than the deck. And a failure raised
 outside any step carries no `when` at all — an operating point is not step zero of anything.
+
+### A block sampled faster than the step is a warning, not a failure
+
+[#183](https://github.com/GLODI-Engineering/general-simulator/issues/183). A block with its own
+`ts=` whose period is shorter than the solver's step, $t_s < \Delta t$, cannot run on its own
+clock: the most the scheduler can do is run it on every step, so a $1\,\mu\text{s}$ loop under a
+$10\,\mu\text{s}$ step runs ten times slow. That is the best available answer and the run carries
+on, but it is a decision the simulator made for the user, and until this it was made silently.
+
+```json
+{"record":"diagnostic","stage":"solve","code":"sample-period-below-step","severity":"warning",
+ "where":{"element":"CTRL"},"when":{"time":1.0e-5,"step":0},
+ "fields":{"dt":1.0e-5,"ts":1.0e-6},
+ "message":"block 'CTRL' has a sample period of 1e-6 s, shorter than the solver step of 1e-5 s ..."}
+```
+
+Once per block, at the first accepted step that overran its period. Under adaptive stepping
+that is the step actually taken, never a prediction from `dt_init` or `dt_max`: the controller
+clamps every step onto the next sample hit, so a `dt_max` far above a block's period is honoured
+and reports nothing. The record does not count towards `--fail-on` and does not change the exit
+code, because it is not a rule finding.
+
+**Why this needed no new API.** The issue that asked for it expected a diagnostics channel on all
+of the runtime's transient entry points. Two things that landed in the meantime made that
+unnecessary, and the record above changes neither a public signature nor the contract's shape:
+
+1. The L4 record already carries a `warning` severity, which `stop-requested` used alone, and a
+   new code is a `schema_version`-neutral change (rule 4: an unknown code renders).
+2. The entry point the CLI calls, `simulate_transient_with_blocks_checkpointed`, already has a
+   non-failure side channel: `on_report`, which a `cscript` block's own reports have travelled
+   since #65, delivered only for an accepted step and just before `on_step`. The runtime's note is
+   a `BlockReport` on that channel whose `name` is `dae_runtime::SAMPLE_PERIOD_BELOW_STEP` and
+   whose `block` is the block it is about. The CLI recognises it by that name *and* by the block
+   actually declaring a fixed period, reads `ts` from the deck through `block_sample_period`
+   rather than out of the sentence, and writes the record with
+   `Diagnostic::sample_period_below_step`.
+
+The three wrappers that predate `on_report` (`simulate_transient_with_blocks`, `_capped`,
+`_streamed`) still discard every report, this one included; a library caller that wants it calls
+the checkpointed entry point, as it already must for a block's own reports. No downstream
+repository calls any of these: `omni-schematics`, `gsim_py` and `gsim-tools` run the binary and
+read its stream.
+
+The per-step cost is one comparison against the shortest period not yet reported. Measured with
+`--features probe_phases` inside the changed region on `benches/three_leg_bridge.cir` with a
+`kind=discretepid` at $t_s = 5\,\mu\text{s}$ added (order 12, $2 \times 10^{5}$ steps at a fixed
+$10\,\text{ns}$): `period` $\approx 4.6\,\text{ms}$ beside an unchanged `x0` of $40\,\text{ms}$, in
+a fold of $1.9\,\text{s}$ — and the probe's own two timer reads are most of that.
 
 ---
 

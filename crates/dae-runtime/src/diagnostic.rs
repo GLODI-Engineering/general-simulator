@@ -261,6 +261,41 @@ impl Diagnostic {
         }
     }
 
+    /// The record for a block whose sample period is below the step the solver took (#183):
+    /// [`crate::SAMPLE_PERIOD_BELOW_STEP`], severity `warning`.
+    ///
+    /// The one record here that is not built from a [`DaeError`], because it is not a failure:
+    /// the block runs on every step, which is the best a step can do for it, and the run carries
+    /// on. A warning beside a usable run is what the contract's `warning` severity is for, and
+    /// `stop-requested` was its only user until this.
+    ///
+    /// `ts` and `dt` are in `fields` under the names the deck and the command line give them;
+    /// `when` is the accepted step it happened on, which for an adaptive run is the instant it
+    /// actually happened rather than a prediction from the configured bounds. The sentence is the
+    /// one the runtime's own report carries.
+    pub fn sample_period_below_step(
+        block: &str,
+        ts: f64,
+        dt: f64,
+        step: usize,
+        time: f64,
+    ) -> Diagnostic {
+        let known = sample_period_below_step_known(block, ts, dt, step, time);
+        Diagnostic {
+            record: record_tag(),
+            stage: known.stage,
+            code: known.code.to_string(),
+            severity: known.severity,
+            at: Some(known.at),
+            when: Some(known.when),
+            fields: known.fields,
+            message: crate::block_graph::sample_period_below_step_message(
+                block, ts, dt, step, time,
+            ),
+            hint: None,
+        }
+    }
+
     /// The record as one line of the JSONL event stream.
     ///
     /// Rule 5: a diagnostic never fails the run that produced it, so a value this cannot
@@ -368,6 +403,19 @@ pub fn variant_path(error: &DaeError) -> &'static str {
         // knows when it happened.
         DaeError::AtStep { inner, .. } => variant_path(inner),
     }
+}
+
+/// [`Diagnostic::sample_period_below_step`]'s answer: its own mapper rather than an arm of
+/// `dae_known`, because it is not a [`DaeError`] -- and listed in
+/// `scripts/check_diagnostic_codes.py`'s `MAPPERS`, so the gate still sees the code it raises.
+fn sample_period_below_step_known(block: &str, ts: f64, dt: f64, step: usize, time: f64) -> Known {
+    known(
+        "sample-period-below-step",
+        at_element(block),
+        fields([("ts", json!(ts)), ("dt", json!(dt))]),
+    )
+    .warning()
+    .at_time(time, step)
 }
 
 /// What one error variant knows about itself. Built in one exhaustive match, so the compiler is
@@ -1059,6 +1107,23 @@ mod tests {
         let d = Diagnostic::from_dae_error(&DaeError::StopRequested);
         assert_eq!(d.severity, Severity::Warning);
         assert_eq!(d.code, "stop-requested");
+    }
+
+    #[test]
+    fn a_block_faster_than_the_step_is_a_located_warning_naming_both_numbers() {
+        let d = Diagnostic::sample_period_below_step("CTRL", 1e-6, 1e-5, 0, 1e-5);
+        assert_eq!(d.code, crate::SAMPLE_PERIOD_BELOW_STEP);
+        assert_eq!(d.stage, Stage::Solve);
+        assert_eq!(d.severity, Severity::Warning);
+        assert_eq!(
+            d.at.as_ref().and_then(|w| w.element.as_deref()),
+            Some("CTRL")
+        );
+        let when = d.when.as_ref().expect("it happened at a step");
+        assert_eq!((when.step, when.time), (Some(0), Some(1e-5)));
+        assert_eq!(d.fields["ts"], json!(1e-6));
+        assert_eq!(d.fields["dt"], json!(1e-5));
+        assert!(d.message.contains("10x slower"), "{}", d.message);
     }
 
     #[test]

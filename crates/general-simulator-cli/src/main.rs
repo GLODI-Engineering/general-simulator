@@ -392,6 +392,9 @@ struct Failure {
     /// record is far the largest thing in it -- `clippy::result_large_err` is right that a
     /// 320-byte `Err` on every `?` is a poor trade for a value built once, at the end.
     diagnostic: Option<Box<diagnostic::Diagnostic>>,
+    /// Warnings the run made before it failed (#183), written ahead of the failure's own
+    /// record so the stream reads in the order things happened.
+    notes: Vec<diagnostic::Diagnostic>,
     events: Option<PathBuf>,
     /// The process status. `1` for every failure but one: a solved state that went non-finite
     /// keeps `exit::NOT_FINITE`, the code a run abandoned for a non-finite value has always
@@ -405,6 +408,7 @@ impl From<String> for Failure {
         Failure {
             message,
             diagnostic: None,
+            notes: Vec::new(),
             events: None,
             code: 1,
         }
@@ -423,6 +427,7 @@ impl Failure {
         Failure {
             message: dae_message(error),
             diagnostic: Some(Box::new(diagnostic::Diagnostic::from_dae_error(error))),
+            notes: Vec::new(),
             events,
             code: match error.unlocated() {
                 DaeError::NonFiniteState { .. } => exit::NOT_FINITE,
@@ -443,13 +448,37 @@ impl Failure {
     /// has returned, its buffer is flushed and closed, so the record lands at the end of the
     /// stream it belongs to instead of interleaved with a half-written event.
     fn write_diagnostic(&self) {
-        let (Some(path), Some(record)) = (&self.events, &self.diagnostic) else {
+        let Some(record) = &self.diagnostic else {
             return;
         };
-        let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) else {
-            return;
-        };
-        let _ = writeln!(file, "{}", record.to_json_line());
+        append_diagnostics(self.events.as_deref(), &self.notes);
+        append_diagnostics(self.events.as_deref(), std::slice::from_ref(record));
+    }
+
+    /// Carries the warnings a run made before it failed, so they reach the stream too.
+    fn with_notes(mut self, notes: Vec<diagnostic::Diagnostic>) -> Failure {
+        self.notes = notes;
+        self
+    }
+}
+
+/// Appends L4 records to this run's JSONL event stream, if it has one; see
+/// [`Failure::write_diagnostic`] for why every error here is swallowed (rule 5).
+fn append_diagnostics<D: std::borrow::Borrow<diagnostic::Diagnostic>>(
+    path: Option<&Path>,
+    records: &[D],
+) {
+    let Some(path) = path else {
+        return;
+    };
+    if records.is_empty() {
+        return;
+    }
+    let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) else {
+        return;
+    };
+    for record in records {
+        let _ = writeln!(file, "{}", record.borrow().to_json_line());
     }
 }
 
@@ -1372,6 +1401,16 @@ fn run_transient_streamed(
     // The unknown that went non-finite first, once one has. Held outside the step closure so
     // the run can report it after the loop, beside a rule stop.
     let mut non_finite: Option<(String, usize, f64)> = None;
+    // The runtime's report that a block's period is below the step it took (#183), as L4
+    // records of severity `warning`. Held until the run is over and written then, for the same
+    // reason a failure's record is: the rules reporter owns the stream while the run is alive.
+    let mut notes: Vec<diagnostic::Diagnostic> = Vec::new();
+    // Where the previous accepted step ended and which step comes next, so a note can say the
+    // step it was taken at and how long that step was. Seeded from a resumed checkpoint, whose
+    // step numbering the runtime continues.
+    let mut note_clock: (f64, usize) = resume_from
+        .as_ref()
+        .map_or((0.0, 0), |c| (c.t, c.step_index));
 
     let mut on_step = |t: f64,
                        point: dae_runtime::OperatingPoint,
@@ -1469,6 +1508,35 @@ fn run_transient_streamed(
         // an observation about this step, and reading it after a rule fired on the same step
         // would put the two in the wrong order in the log.
         for report in block_reports.borrow_mut().drain(..) {
+            // The one report no block made: the runtime saying a block's period is below the
+            // step (#183). A diagnostic about the run, not a rule finding, so it is not an event,
+            // does not reach `--fail-on` and does not change the exit code -- the block ran on
+            // every step, which is the best a step can do, and the run is usable. Recognised
+            // by its name *and* by the block actually having a fixed period, so a `cscript`
+            // block that happened to publish a report under the same name stays its own report.
+            if report.name == dae_runtime::SAMPLE_PERIOD_BELOW_STEP {
+                let ts = blocks
+                    .iter()
+                    .find(|b| b.name == report.block)
+                    .and_then(|b| dae_runtime::block_sample_period(&b.kind));
+                if let Some(ts) = ts {
+                    let (t_before, step_now) = note_clock;
+                    let dt_taken = match step {
+                        TimeStep::Fixed(dt) => dt,
+                        TimeStep::Adaptive(_) => t - t_before,
+                    };
+                    let note = diagnostic::Diagnostic::sample_period_below_step(
+                        &report.block,
+                        ts,
+                        dt_taken,
+                        step_now,
+                        t,
+                    );
+                    eprintln!("warning: {}", note.message);
+                    notes.push(note);
+                    continue;
+                }
+            }
             let severity = match report.severity {
                 0 => gsim_rules::Severity::Info,
                 1 => gsim_rules::Severity::Warning,
@@ -1490,6 +1558,8 @@ fn run_transient_streamed(
                 None => eprintln!("{}", event.console_line()),
             }
         }
+
+        note_clock = (t, note_clock.1 + 1);
 
         // Rules see every step, not every *written* point. `--out-every` thins the
         // waveform file, and an edge or a peak falling between two written points is
@@ -1592,7 +1662,7 @@ fn run_transient_streamed(
             &mut on_step,
         )
     }
-    .map_err(|e| Failure::of(&e, diagnostics.clone()))?;
+    .map_err(|e| Failure::of(&e, diagnostics.clone()).with_notes(std::mem::take(&mut notes)))?;
     let final_checkpoint = completed.final_checkpoint;
 
     // What the run loaded, before the rules table, because it says what *ran* and the table is
@@ -1626,6 +1696,9 @@ fn run_transient_streamed(
         }
         reporter.finish(&summaries)?;
     }
+    // After the reporter's last line and its flush, so a note is appended to a finished stream
+    // rather than written under a buffer that is still to be flushed.
+    append_diagnostics(diagnostics.as_deref(), &notes);
 
     if let (Some(path), Some(final_checkpoint)) = (checkpoints.out, final_checkpoint) {
         final_checkpoint

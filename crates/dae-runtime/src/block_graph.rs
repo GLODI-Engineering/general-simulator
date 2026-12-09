@@ -774,6 +774,144 @@ fn time_until_due(threshold: Option<f64>, time_since_sample: f64) -> Option<f64>
     threshold.map(|th| (th - time_since_sample).max(0.0))
 }
 
+/// The [`BlockReport::name`] of the runtime's own report that a block's sample period is below
+/// the step the solver actually took (#183), and the L4 `code` the CLI writes it under.
+///
+/// The one report on that channel that no block made. It travels there because the channel is
+/// the one way a completed run's entry point can say something that is not a failure, and it
+/// is delivered exactly where a block's own reports are -- only for an accepted step, just
+/// before `on_step` -- which is the property this report needs too. Its
+/// [`BlockReport::severity`] is `GSIM_WARNING`, and its `block` is the block it is about.
+pub const SAMPLE_PERIOD_BELOW_STEP: &str = "sample-period-below-step";
+
+/// The fixed sample period a block declared, or `None` for a block with no `ts=` and for one
+/// whose `ts=variable` asks for its own next hit.
+///
+/// Every kind that is scheduled through [`advance_sample_clock`] with a fixed threshold, and no
+/// other. Public so that a caller turning a [`SAMPLE_PERIOD_BELOW_STEP`] report into a record
+/// reads the period from the deck rather than out of the report's sentence.
+pub fn block_sample_period(kind: &BlockKind) -> Option<f64> {
+    let spec = match kind {
+        BlockKind::DiscreteStateSpace { sample_time, .. }
+        | BlockKind::DiscreteTransferFunction { sample_time, .. }
+        | BlockKind::DiscretePid { sample_time, .. } => Some(sample_time),
+        BlockKind::CScript { sample_time, .. }
+        | BlockKind::PyBlock { sample_time, .. }
+        | BlockKind::PyFunction { sample_time, .. }
+        | BlockKind::OctFunc { sample_time, .. }
+        | BlockKind::OctBlock { sample_time, .. } => sample_time.as_ref(),
+        _ => None,
+    };
+    match spec {
+        Some(SampleTimeSpec::Periodic { period, .. }) => Some(*period),
+        _ => None,
+    }
+}
+
+/// How far past a block's period a step may be before the block is reported as running slow.
+///
+/// Relative, unlike [`SAMPLE_HIT_EPS`]: the question here is whether two durations are the same
+/// duration, and an adaptive step clamped onto a hit lands within rounding of the period rather
+/// than on it. A step a part in a billion longer than the period loses nothing anyone could see;
+/// a step ten times longer loses nine hits in ten.
+const SAMPLE_PERIOD_REL_TOL: f64 = 1e-9;
+
+/// Watches for a block whose sample period is below the step actually taken (#183), and reports
+/// each such block once.
+///
+/// `ts < dt` is the one sample period a step cannot honour: the block asks to run faster than
+/// the simulation advances, and the most [`advance_sample_clock`] can do is run it on every step
+/// -- a 1 us loop under a 10 us step runs ten times slow. That is the best available answer, so
+/// the run carries on; what this adds is that it is no longer silent.
+///
+/// Checked against the step that was **accepted**, never a trial or a configured bound: under
+/// adaptive stepping the loop clamps every step onto the next hit, so a `dt_max` far above a
+/// block's period is honoured and must not be reported, while a step that genuinely overran a
+/// period is reported at the instant it happened.
+///
+/// The per-step cost is one comparison: `floor` is the shortest period among the blocks not yet
+/// reported, and a step no longer than it cannot overrun any of them.
+struct SamplePeriodWatch {
+    /// `(block index, period)` for every block with a fixed period not yet reported.
+    pending: Vec<(usize, f64)>,
+    /// The shortest period in `pending`, widened by the tolerance; infinite when it is empty.
+    floor: f64,
+}
+
+impl SamplePeriodWatch {
+    fn new(blocks: &[BlockInstance]) -> SamplePeriodWatch {
+        let pending: Vec<(usize, f64)> = blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, block)| block_sample_period(&block.kind).map(|p| (i, p)))
+            .collect();
+        let mut watch = SamplePeriodWatch {
+            pending,
+            floor: f64::INFINITY,
+        };
+        watch.refloor();
+        watch
+    }
+
+    fn refloor(&mut self) {
+        self.floor = self
+            .pending
+            .iter()
+            .map(|(_, period)| period * (1.0 + SAMPLE_PERIOD_REL_TOL))
+            .fold(f64::INFINITY, f64::min);
+    }
+
+    /// Reports every pending block whose period `dt` overran, for the accepted step `step`
+    /// ending at `t`, and stops watching it.
+    fn check(
+        &mut self,
+        blocks: &[BlockInstance],
+        dt: f64,
+        step: usize,
+        t: f64,
+        on_report: &mut impl FnMut(BlockReport),
+    ) {
+        if dt <= self.floor {
+            return;
+        }
+        self.pending.retain(|&(i, period)| {
+            if dt <= period * (1.0 + SAMPLE_PERIOD_REL_TOL) {
+                return true;
+            }
+            on_report(BlockReport {
+                block: blocks[i].name.clone(),
+                // GSIM_WARNING: the run is usable, and a decision was made for the user.
+                severity: 1,
+                name: SAMPLE_PERIOD_BELOW_STEP.to_string(),
+                message: sample_period_below_step_message(&blocks[i].name, period, dt, step, t),
+            });
+            false
+        });
+        self.refloor();
+    }
+}
+
+/// The sentence for a [`SAMPLE_PERIOD_BELOW_STEP`] report. Shared with
+/// [`crate::diagnostic::Diagnostic::sample_period_below_step`], so the runtime's report and the
+/// CLI's record say one thing in one wording.
+pub(crate) fn sample_period_below_step_message(
+    block: &str,
+    period: f64,
+    dt: f64,
+    step: usize,
+    t: f64,
+) -> String {
+    // Three decimals, without the trailing zeros: `10x`, `2.5x`, `1.333x`.
+    let ratio = format!("{:.3}", dt / period);
+    let ratio = ratio.trim_end_matches('0').trim_end_matches('.');
+    format!(
+        "block '{block}' has a sample period of {period:e} s, shorter than the solver step of \
+         {dt:e} s taken at step {step} (t = {t:e} s): it runs at most once per step, {ratio}x \
+         slower than its period asks for. Use a step no longer than {period:e} s for it to run \
+         on its own clock"
+    )
+}
+
 /// The smallest relative `dt` (from theta_now, in the same `[0,1)`-wrapped phase space
 /// `sawtooth_carrier`/`Vco::step` use) at which one of `duty`/`Pwm`'s complementary-pair
 /// dead-time thresholds is next crossed, converted to seconds via `freq` (Hz). Shared by
@@ -1005,6 +1143,10 @@ fn earliest_next_event_dt(
 /// Severity is the block's; the **action** is not. A block saying "stop the run" would decide
 /// policy for a deck it cannot see, and the same library is used by different decks. The caller
 /// maps this onto whatever vocabulary its log is written in.
+///
+/// One report on this channel is the runtime's own rather than a block's: `name ==`
+/// [`SAMPLE_PERIOD_BELOW_STEP`], about the block in `block`, when that block's period is below
+/// the step the solver took (#183). See that constant for why it travels here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockReport {
     pub block: String,
@@ -2862,6 +3004,8 @@ pub fn simulate_transient_with_blocks_checkpointed(
     let mut accepted_steps: usize = 0;
     let mut t = 0.0;
     let mut step_index = 0usize;
+    // A block whose period is below the step actually taken (#183), reported once per block.
+    let mut too_fast = SamplePeriodWatch::new(blocks);
     let mut dt_next: Option<f64> = None;
     // What the final snapshot records as the controller's next step -- only the adaptive arm
     // sets it, so a fixed-step run's checkpoint carries `None`, as documented on `Checkpoint`.
@@ -3093,6 +3237,11 @@ pub fn simulate_transient_with_blocks_checkpointed(
                 x_prev3 = x_prev_prev.replace(std::mem::replace(&mut x_prev, point.x.clone()));
                 point_prev = point.clone();
                 prev_outputs = outputs.clone();
+                #[cfg(feature = "probe_phases")]
+                let _period_start = std::time::Instant::now();
+                too_fast.check(blocks, dt, step_index, t, &mut on_report);
+                #[cfg(feature = "probe_phases")]
+                crate::probe::add(&crate::probe::PERIOD, _period_start.elapsed());
                 for report in reports {
                     on_report(report);
                 }
@@ -3268,6 +3417,14 @@ pub fn simulate_transient_with_blocks_checkpointed(
                     x_prev3 = x_prev_prev
                         .replace(std::mem::replace(&mut x_prev, attempt.point.x.clone()));
                     point_prev = attempt.point.clone();
+                    // `dt` is the step this attempt took -- the accepted one, after every clamp
+                    // and every rejection -- which is what makes this "when it happened" rather
+                    // than a prediction from `dt_init` or `dt_max`.
+                    #[cfg(feature = "probe_phases")]
+                    let _period_start = std::time::Instant::now();
+                    too_fast.check(blocks, dt, step_index, t, &mut on_report);
+                    #[cfg(feature = "probe_phases")]
+                    crate::probe::add(&crate::probe::PERIOD, _period_start.elapsed());
                     for report in reports {
                         on_report(report);
                     }
