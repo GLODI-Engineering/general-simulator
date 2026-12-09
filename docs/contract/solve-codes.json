@@ -4,9 +4,12 @@
     "The L4 diagnostic codes this engine raises. The contract itself is gsim-core's",
     "docs/contract/l4-diagnostics.md, and gsim-core's docs/contract/codes.json is the whole",
     "vocabulary across every producer; this file is the part general-simulator owns, which is",
-    "every code derived from dae_runtime::DaeError, plus one warning that is not a failure:",
-    "sample-period-below-step, raised by Diagnostic::sample_period_below_step for a block whose",
-    "sample period is below the step the solver took (#183).",
+    "every code derived from dae_runtime::DaeError, plus two that the solver does not raise:",
+    "sample-period-below-step, a warning raised by Diagnostic::sample_period_below_step for a",
+    "block whose sample period is below the step the solver took (#183), and",
+    "non-finite-block-output, an error raised by Diagnostic::non_finite_block_output for a block",
+    "output that is not a finite number, which the solver never sees because a block output is",
+    "not part of the solved state (#210).",
     "",
     "Derived, never invented (rule 1): scripts/check-diagnostic-codes.sh re-extracts these from",
     "crates/dae-runtime/src/diagnostic.rs and fails when the two disagree in either direction --",
@@ -21,7 +24,7 @@
   ],
   "stages": {
     "solve": {
-      "source": "crates/dae-runtime/src/diagnostic.rs (DaeError, Diagnostic::sample_period_below_step)",
+      "source": "crates/dae-runtime/src/diagnostic.rs (DaeError, Diagnostic::sample_period_below_step, Diagnostic::non_finite_block_output)",
       "gated_here": true,
       "codes": [
         "adaptive-step-stalled",
@@ -41,6 +44,7 @@
         "initial-condition",
         "lcp",
         "linear",
+        "non-finite-block-output",
         "non-finite-state",
         "oct-block-does-not-support-adaptive-step",
         "oct-block-missing-required-file",

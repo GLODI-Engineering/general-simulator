@@ -363,3 +363,71 @@ fn a_run_whose_state_went_non_finite_fails_and_says_which_unknowns() {
         "{stderr}\n{record}"
     );
 }
+
+/// `sqrt(4.995e-4 - t)`: a block output, not a solved unknown, that first goes `NaN` at
+/// $t = 5 \times 10^{-4}$ s -- step 499 under $\Delta t = 1\,\mu\text{s}$, the first accepted
+/// step being step 0. The solver's own check (#199) never sees it, because it is not part of the
+/// solved state; the CLI's per-row finite check does (#210).
+const LATE_NAN_OUTPUT: &str = "V1 a 0 5\nR1 a 0 1k\nT kind=time\nLIM kind=const value=4.995e-4\n\
+                               GAP kind=sum inputs=LIM,T signs=1,-1\nBAD kind=sqrt in=GAP\n";
+
+/// Runs `deck` into its own `--events` stream and returns the stream's diagnostics and stderr.
+fn non_finite_output_run(deck: &str, name: &str) -> (Vec<serde_json::Value>, String) {
+    let netlist = write(&format!("{name}.cir"), deck);
+    let events = scratch(&format!("{name}.events.jsonl"));
+    let _ = fs::remove_file(&events);
+    let out = run(&[
+        netlist.to_str().unwrap(),
+        "--mode",
+        "transient",
+        "--tfinal",
+        "1e-3",
+        "--dt",
+        "1e-6",
+        "--events",
+        events.to_str().unwrap(),
+        "--events-text",
+        events.with_extension("txt").to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "a non-finite run exits 4\n{stderr}"
+    );
+    (diagnostics(&events), stderr)
+}
+
+fn assert_is_the_non_finite_output_record(records: &[serde_json::Value], stderr: &str) {
+    assert_eq!(records.len(), 1, "{records:#?}");
+    let record = &records[0];
+    assert_eq!(record["stage"], "solve");
+    assert_eq!(record["code"], "non-finite-block-output");
+    assert_eq!(record["severity"], "error");
+    assert_eq!(record["where"]["element"], "BAD");
+    assert_eq!(record["fields"]["output"], "BAD");
+    assert_eq!(record["when"]["step"], 499);
+    assert_eq!(record["when"]["time"], 5.000000000000056e-4);
+    // One sentence for both halves: the record's message is the line stderr ends the run with.
+    let message = record["message"].as_str().expect("a message is a string");
+    assert!(
+        stderr.contains(message),
+        "the record's message and stderr's must be one sentence\n{stderr}\n{record}"
+    );
+}
+
+#[test]
+fn a_non_finite_block_output_leaves_a_record_without_a_rule_card() {
+    // #210: this exited 4 with the stream empty, so a consumer saw a failed run and no reason.
+    let (records, stderr) = non_finite_output_run(LATE_NAN_OUTPUT, "late_nan_output");
+    assert_is_the_non_finite_output_record(&records, &stderr);
+}
+
+#[test]
+fn a_non_finite_block_output_leaves_the_same_record_with_a_rule_card() {
+    // With a rule card the reporter already wrote a FATAL `event`; the L4 record joins it, and
+    // is the same record a deck without one gets.
+    let deck = format!("{LATE_NAN_OUTPUT}R_v kind=rule type=above target=V(a) max=1e9\n");
+    let (records, stderr) = non_finite_output_run(&deck, "late_nan_output_rule");
+    assert_is_the_non_finite_output_record(&records, &stderr);
+}

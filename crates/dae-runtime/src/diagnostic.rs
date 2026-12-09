@@ -296,6 +296,40 @@ impl Diagnostic {
         }
     }
 
+    /// The record for a block output that is not a finite number (general-simulator#210):
+    /// code `non-finite-block-output`, severity `error`.
+    ///
+    /// Not a [`DaeError`], because the solver does not raise it: a block output is not part of
+    /// the solved state, so the fold's own check (`non-finite-state`, #199) never sees it. The
+    /// CLI's per-row finite check does, and abandons the run with exit code 4. Its own code
+    /// rather than `non-finite-state` because that code's `fields.unknowns` names solved unknowns
+    /// and its fix is in the circuit; this one names a block whose arithmetic produced the value
+    /// (`sqrt` of a negative, `inv` of zero, `ln` of zero), and its fix is in that block's input.
+    ///
+    /// `output` is the column name: the block's own name, a secondary output's name, or
+    /// `NAME[i]` for one element of a vector output. `where.element` is the block, with the index
+    /// taken off, because that is the name the deck declares; `fields.output` keeps the column.
+    /// The value is deliberately absent, as for `non-finite-state`: a `NaN` is not a JSON number.
+    /// `step` and `time` are the accepted step it was found on, in the runtime's own 0-based
+    /// numbering. `message` is the sentence the CLI prints when it abandons the run.
+    pub fn non_finite_block_output(output: &str, step: usize, time: f64) -> Diagnostic {
+        let known = non_finite_block_output_known(output, step, time);
+        Diagnostic {
+            record: record_tag(),
+            stage: known.stage,
+            code: known.code.to_string(),
+            severity: known.severity,
+            at: Some(known.at),
+            when: Some(known.when),
+            fields: known.fields,
+            message: format!(
+                "abandoned at step {step} (t = {time:e} s): '{output}' is not a finite number. \
+                 Nothing in the waveform after this point means anything."
+            ),
+            hint: None,
+        }
+    }
+
     /// The record as one line of the JSONL event stream.
     ///
     /// Rule 5: a diagnostic never fails the run that produced it, so a value this cannot
@@ -415,6 +449,19 @@ fn sample_period_below_step_known(block: &str, ts: f64, dt: f64, step: usize, ti
         fields([("ts", json!(ts)), ("dt", json!(dt))]),
     )
     .warning()
+    .at_time(time, step)
+}
+
+/// [`Diagnostic::non_finite_block_output`]'s answer, for the same reason as
+/// [`sample_period_below_step_known`]: not a [`DaeError`], and listed in
+/// `scripts/check_diagnostic_codes.py`'s `MAPPERS` so the gate sees the code.
+fn non_finite_block_output_known(output: &str, step: usize, time: f64) -> Known {
+    let block = output.split_once('[').map_or(output, |(block, _)| block);
+    known(
+        "non-finite-block-output",
+        at_element(block),
+        fields([("output", json!(output))]),
+    )
     .at_time(time, step)
 }
 
@@ -1124,6 +1171,31 @@ mod tests {
         assert_eq!(d.fields["ts"], json!(1e-6));
         assert_eq!(d.fields["dt"], json!(1e-5));
         assert!(d.message.contains("10x slower"), "{}", d.message);
+    }
+
+    #[test]
+    fn a_non_finite_block_output_is_a_located_error_naming_the_block_and_the_column() {
+        let d = Diagnostic::non_finite_block_output("ABC[2]", 499, 5e-4);
+        assert_eq!(d.code, "non-finite-block-output");
+        assert_eq!(d.stage, Stage::Solve);
+        assert_eq!(d.severity, Severity::Error);
+        // The block the deck declares, not the column: `where` is about the netlist.
+        assert_eq!(
+            d.at.as_ref().and_then(|w| w.element.as_deref()),
+            Some("ABC")
+        );
+        assert_eq!(d.fields["output"], json!("ABC[2]"));
+        assert!(
+            !d.fields.contains_key("value"),
+            "a NaN is not a JSON number"
+        );
+        let when = d.when.as_ref().expect("it happened at a step");
+        assert_eq!((when.step, when.time), (Some(499), Some(5e-4)));
+        assert_eq!(
+            d.message,
+            "abandoned at step 499 (t = 5e-4 s): 'ABC[2]' is not a finite number. Nothing in \
+             the waveform after this point means anything."
+        );
     }
 
     #[test]

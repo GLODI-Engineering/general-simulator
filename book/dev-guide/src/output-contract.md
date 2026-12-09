@@ -344,7 +344,7 @@ code the declaration was not told about, and a code the declaration lists that n
 The mapping itself is one exhaustive `match` with no `_` arm, so a new variant with no code is a
 **compile error** rather than a diagnostic reading `unknown`.
 
-Three of the thirty-nine are not `solve`: `parse` for a netlist this engine could not read, and
+Three of the forty are not `solve`: `parse` for a netlist this engine could not read, and
 `io` for `io` and `checkpoint-io`. A netlist that never reached the solver did not fail to solve.
 
 ### Where a record goes
@@ -381,8 +381,9 @@ written under a buffer that has yet to be flushed.
    before this step's gates were resolved reports the step and the instant and no switch
    configuration at all, because the configuration is what it failed to compute.
 
-**Status today:** produced by the CLI for every `DaeError`, and for the one warning that is not a
-failure, [below](#a-block-sampled-faster-than-the-step-is-a-warning-not-a-failure). A failure this binary raises itself —
+**Status today:** produced by the CLI for every `DaeError`, for the one warning that is not a
+failure, [below](#a-block-sampled-faster-than-the-step-is-a-warning-not-a-failure), and for a
+[non-finite block output](#a-non-finite-block-output-is-its-own-code). A failure this binary raises itself —
 a bad flag, an unreadable file, a `kind=rule` card that will not parse — still leaves as a
 sentence only; those have no declared vocabulary yet
 ([#195](https://github.com/GLODI-Engineering/general-simulator/issues/195)), and inventing one
@@ -468,6 +469,34 @@ Two limits, stated rather than implied. A device in no known state is **omitted*
 step of a run has no previous segments to read, and a gate edge rebuilds the device set, so
 there are failures whose `conducting` list is shorter than the deck. And a failure raised
 outside any step carries no `when` at all — an operating point is not step zero of anything.
+
+### A non-finite block output is its own code
+
+[#210](https://github.com/GLODI-Engineering/general-simulator/issues/210). A block output is not
+part of the solved state, so the fold's check above never sees it: `sqrt` of a negative, `inv` of
+zero and `ln` of zero all produce one, and none of them refuses. The CLI's per-row finite check
+does see it and abandons the run with exit `4`, but until #210 it said so only on stderr and, with
+a `kind=rule` card, as a FATAL `"record": "event"` from the rules reporter. A deck without a rule
+card left the stream empty, so a reader saw a failed run with no reason, and the two kinds of deck
+wrote different shapes for one failure.
+
+Both now write the same L4 record, the shape this contract defines for a failure. A deck with a
+rule card keeps its FATAL event as well, because that is a rule-stream finding and removing it
+would change what an existing reader of the event shape sees:
+
+```json
+{"record":"diagnostic","stage":"solve","code":"non-finite-block-output","severity":"error",
+ "where":{"element":"BAD"},"when":{"time":5.000000000000056e-4,"step":499},
+ "fields":{"output":"BAD"},
+ "message":"abandoned at step 499 (t = 5.000000000000056e-4 s): 'BAD' is not a finite number. Nothing in the waveform after this point means anything."}
+```
+
+Its own code rather than `non-finite-state`, because that code's `fields.unknowns` names solved
+unknowns and its fix is in the circuit, while this one names a block whose arithmetic made the
+value and its fix is in that block's input. `where.element` is the block as the deck declares it;
+`fields.output` is the column, which differs for a secondary output or for one element of a
+vector, `NAME[i]`. The value is absent for the reason given above: a `NaN` is not a JSON number.
+`message` is the sentence stderr ends the run with, verbatim.
 
 ### A block sampled faster than the step is a warning, not a failure
 

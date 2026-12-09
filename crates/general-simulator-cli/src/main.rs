@@ -1420,7 +1420,9 @@ fn run_transient_streamed(
     let mut steps_seen: usize = 0;
     // The unknown that went non-finite first, once one has. Held outside the step closure so
     // the run can report it after the loop, beside a rule stop.
-    let mut non_finite: Option<(String, usize, f64)> = None;
+    // With it, the L4 record the run leaves for it (#210), built where the step is known and
+    // written once the run is over, like every other record.
+    let mut non_finite: Option<(String, usize, f64, diagnostic::Diagnostic)> = None;
     // The runtime's report that a block's period is below the step it took (#183), as L4
     // records of severity `warning`. Held until the run is over and written then, for the same
     // reason a failure's record is: the rules reporter owns the stream while the run is alive.
@@ -1511,16 +1513,37 @@ fn run_transient_streamed(
         // every step whether or not any rule was declared -- see `finite`'s module doc for
         // why this one is not opt-in.
         if non_finite.is_none() {
+            // Which of the two it came from decides the L4 code. A solved unknown is
+            // `non-finite-state`, the engine's own code -- unreachable here since #199, because
+            // the fold refuses such a state before it reaches this closure, and kept so that a
+            // path that ever bypasses the fold still says the right thing. A block output is
+            // `non-finite-block-output` (#210): the solver never sees it.
             let broken = finite::first_non_finite(&point)
-                .map(|(name, value)| (name.to_string(), value))
-                .or_else(|| finite::first_non_finite_output(&outputs));
-            if let Some((name, value)) = broken {
+                .map(|(name, value)| {
+                    let failure = DaeError::NonFiniteState {
+                        unknowns: vec![name.to_string()],
+                    }
+                    .at_step(dae_runtime::SolveLocation::at(steps_seen, t));
+                    (
+                        name.to_string(),
+                        value,
+                        diagnostic::Diagnostic::from_dae_error(&failure),
+                    )
+                })
+                .or_else(|| {
+                    finite::first_non_finite_output(&outputs).map(|(name, value)| {
+                        let record =
+                            diagnostic::Diagnostic::non_finite_block_output(&name, steps_seen, t);
+                        (name, value, record)
+                    })
+                });
+            if let Some((name, value, diagnostic)) = broken {
                 let record = finite::event(&name, value, steps_seen, t);
                 eprintln!("{}", record.console_line());
                 if let Some(reporter) = &mut reporter {
                     reporter.record(&record).map_err(DaeError::Io)?;
                 }
-                non_finite = Some((name, steps_seen, t));
+                non_finite = Some((name, steps_seen, t, diagnostic));
             }
         }
 
@@ -1722,6 +1745,12 @@ fn run_transient_streamed(
     // After the reporter's last line and its flush, so a note is appended to a finished stream
     // rather than written under a buffer that is still to be flushed.
     append_diagnostics(diagnostics.as_deref(), &notes);
+    // Then the failure, after the warnings, the order `Failure::write_diagnostic` uses: with a
+    // rule card the reporter has already logged it as a FATAL `event`, and without one this is
+    // the only trace of it a stream reader gets (#210).
+    if let Some((_, _, _, record)) = &non_finite {
+        append_diagnostics(diagnostics.as_deref(), std::slice::from_ref(record));
+    }
 
     if let (Some(path), Some(final_checkpoint)) = (checkpoints.out, final_checkpoint) {
         final_checkpoint
@@ -1809,7 +1838,7 @@ fn run_transient_streamed(
     // Checked before a rule stop: when both happened on the same step, the non-finite state
     // is the one that explains the run, and a rule that fired on a `NaN`-adjacent value is a
     // consequence rather than a finding.
-    if let Some((name, step, when)) = non_finite {
+    if let Some((name, step, when, _)) = non_finite {
         eprintln!(
             "abandoned at step {step} (t = {when:e} s): '{name}' is not a finite number. \
              Nothing in the waveform after this point means anything."
