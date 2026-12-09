@@ -400,6 +400,35 @@ Why it is not opt-in, when everything else is: every other rule is written by so
 suspected something. Nobody suspects a `NaN`, and a run that produced one has no result to
 report, so there is nothing an opt-in would protect.
 
+## Two requests a block cannot honour, said once
+
+Two blocks answer a value they cannot represent with a clamp, and until now they did it
+silently:
+
+- **A modulator duty outside $[0, 1]$.** `kind=pwm` and `kind=pspwm` clamp the duty, so a
+  controller whose own clamp is wrong, or whose output is scaled before it reaches the modulator,
+  drives a gate held on (or off) for the whole period while the waveform looks like a converter
+  running.
+- **A `kind=table` read outside its first and last `x`.** The table holds its nearest endpoint's
+  `y` rather than extrapolating, so a table that did not cover the operating range stops
+  following its input.
+
+Neither clamp has changed: the block computes exactly what it did before. What is new is that
+the first time each block is asked for such a value, the run says so, once:
+
+```text
+warning: block 'PWM1' was asked for a duty of 1.4 at step 0 (t = 1e-5 s), outside [0, 1]: it uses a duty of 1 instead, so its main output is held on for the whole period, less any dead time. Reported once for this block
+warning: block 'TBL' was read at x = 4 at step 3 (t = 4e-5 s), above its last point x = 3.5: it answers that point's y, held rather than extrapolated, so the table does not cover the range it is used over. Reported once for this block
+```
+
+With an event stream (`--events`, or a deck with a `kind=rule` card), each is also a diagnostic
+record of severity `warning`, code `duty-out-of-range` or `table-input-out-of-range`, naming the
+block in `where.element`, the step and instant in `when`, and the value and the bound it went
+past in `fields` (`duty` or `x`, and `bound`; `index` too for one element of a vector table
+input). They are not rule findings: they do not count towards `--fail-on`, and the exit code is
+the one the run would have had. Later excursions of the same block are not reported, so a
+duty that leaves $[0, 1]$ every cycle is one line, not one per cycle.
+
 ## What a run produces
 
 Events are written as they happen, to `<deck>.events.jsonl` and `<deck>.events.txt`, and at
