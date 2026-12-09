@@ -27,7 +27,7 @@ is optional.
 | `--format csv\|raw\|samples` | Output serialization — see below. Default: `csv`. |
 | `--out <path>` | Destination file for `--format raw` and `--format samples`. Ignored for `--format csv` (CSV always goes to stdout). |
 | `--out-every N` | Write only every Nth resolved point. Thins the output, never the computation — see below. Default: `1`. |
-| `--events <path>` | Where the JSONL event stream goes, including the diagnostic record a failed run writes. Default: `<netlist stem>.events.jsonl`, beside the netlist. |
+| `--events <path>` | Where the JSONL event stream goes, including the diagnostic record a failed run writes. Emptied at the start of every run, so it only ever holds this run's records. Default: `<netlist stem>.events.jsonl`, beside the netlist. |
 | `--events-text <path>` | Where its human-readable twin goes, independently of `--events`. Default: `<netlist stem>.events.txt`. Both files are written only for a netlist that declares rules, and a path that cannot be created is an error — see below. |
 | `--checkpoint-out <file>` | Write the run's complete state at `--tfinal` so a later run can `--resume` it. See [Checkpoint and resume](checkpoint-resume.md). |
 | `--checkpoint-every T` | With `--checkpoint-out`: also rewrite that file every `T` seconds of simulated time, so a killed run loses at most `T`. |
@@ -184,6 +184,11 @@ caller that redirects one should not be handed the other somewhere it never look
 A path whose directory does not exist is an error naming the path, and the run does not start.
 Losing the diagnostics channel in silence is the failure these flags exist to fix, so it is not
 something they will do themselves.
+
+The path given to `--events` is emptied as soon as the run starts, whatever the deck declares, so
+running the same deck twice into one path leaves only the second run's records. A run that ends
+with nothing to report leaves the file there, empty: an empty stream means "this run said
+nothing", never "an earlier run's records".
 
 ### A failure goes into the stream too
 
