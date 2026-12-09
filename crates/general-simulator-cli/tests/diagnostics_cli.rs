@@ -284,3 +284,82 @@ fn a_run_that_died_in_the_solver_records_which_step_and_which_switches() {
         "{stderr}\n{record}"
     );
 }
+
+/// The *series* form of the same mistake, through the real binary: two ideal switches in series
+/// across an ideal source give $\infty - \infty = \text{NaN}$ rather than a zero pivot, and
+/// before #199 the run wrote a `NaN` column and exited zero (GOTCHA-007).
+///
+/// Same gate edge and grid as the parallel case above, so the first failing step is again index
+/// 499 at $t = 5 \times 10^{-4}\,\text{s}$. The body diodes leak, `body_g_off=1e-9`, because
+/// with $g_{off} = 0$ the node between two *open* switches floats and the run would fail as a
+/// singular matrix on its first step instead.
+#[test]
+fn a_run_whose_state_went_non_finite_fails_and_says_which_unknowns() {
+    let capture = scratch("series_gate_edge.csv");
+    fs::write(&capture, "t,g\n0,0\n4.995e-4,1\n").expect("writing the gate capture");
+    let switch = "r_on=0 body_g_breakdown=0 body_v_breakdown=-100 body_g_off=1e-9 body_v_f=0.7 \
+                  body_g_on=1 gate=block ctrl=ONGATE";
+    let netlist = write(
+        "series_short.cir",
+        &format!(
+            "V1 a 0 5\nR1 a 0 10\nC1 a 0 1u\n\
+             DSW1 a m idealswitchmodel\nDSW2 m 0 idealswitchmodel\n\
+             DSW1 kind=ideal_switch {switch}\nDSW2 kind=ideal_switch {switch}\n\
+             GWAVE kind=filewave path={} outputs=GWAVE interp=hold after=hold tshift=none\n\
+             ONGATE kind=sig2phys domain=voltage in=GWAVE\n",
+            capture.display()
+        ),
+    );
+    let events = scratch("series_short.events.jsonl");
+    let _ = fs::remove_file(&events);
+    let out = run(&[
+        netlist.to_str().unwrap(),
+        "--mode",
+        "transient",
+        "--tfinal",
+        "1e-3",
+        "--dt",
+        "1e-6",
+        "--events",
+        events.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "a NaN waveform is not a successful run; 4 is the documented code for a run abandoned \
+         because its state went non-finite\n{stderr}"
+    );
+    // The NaN row is not written: the step that went non-finite is the failure, not a sample.
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("NaN"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(stderr.contains("error: NonFiniteState: "), "{stderr}");
+
+    let records = diagnostics(&events);
+    assert_eq!(records.len(), 1, "{records:?}");
+    let record = &records[0];
+    assert_eq!(record["stage"], "solve");
+    assert_eq!(record["code"], "non-finite-state");
+    assert_eq!(record["when"]["step"], 499);
+    assert!(
+        (record["when"]["time"].as_f64().unwrap() - 5e-4).abs() < 1e-12,
+        "{record}"
+    );
+    assert_eq!(
+        record["fields"]["conducting"],
+        serde_json::json!(["DSW1", "DSW2"])
+    );
+    assert!(
+        record["fields"]["unknowns"]
+            .as_array()
+            .is_some_and(|names| names.contains(&serde_json::json!("V(m)"))),
+        "{record}"
+    );
+    assert!(
+        stderr.contains(record["message"].as_str().expect("a message is a string")),
+        "{stderr}\n{record}"
+    );
+}

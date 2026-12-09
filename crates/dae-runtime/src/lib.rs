@@ -412,6 +412,25 @@ pub enum DaeError {
         expected: usize,
         got: usize,
     },
+    /// A step solved, and the state it solved for is not finite: `unknowns` are the ones that
+    /// came out `NaN` or infinite, by the deck's own names, in unknown order.
+    ///
+    /// # Why this is a failure the engine raises, rather than a value it returns
+    ///
+    /// The linear solve does not always refuse a matrix it cannot honestly solve. A zero-ohm
+    /// branch is stamped as the conductance $1/R = +\infty$, and two of them in series make the
+    /// elimination compute $\infty - \infty = \text{NaN}$; a `NaN` pivot is not caught by a
+    /// magnitude test, because every comparison against `NaN` is false (GOTCHA-007). The fold
+    /// then completed and returned `NaN` for every unknown, and a transient run wrote that as its
+    /// waveform. Which of a singular matrix or a `NaN` state a user got was decided by their
+    /// topology, not by their mistake.
+    ///
+    /// Raised at the end of the fold, so it is located by [`DaeError::AtStep`] like every other
+    /// solve failure: the step, the instant and the switch configuration come with it
+    /// (general-simulator#199).
+    NonFiniteState {
+        unknowns: Vec<String>,
+    },
     /// Another failure, with the step of the transient run it happened on attached: the step
     /// index, the solver time, and which piecewise-linear devices were conducting or blocking
     /// in the configuration that failed.
@@ -850,6 +869,17 @@ impl std::fmt::Display for DaeError {
                 "block `{block}` was handed a vector signal of the wrong length -- \
                  expected: {expected}, got: {got}"
             ),
+            DaeError::NonFiniteState { unknowns } => {
+                let names: Vec<&str> = unknowns.iter().map(String::as_str).collect();
+                write!(
+                    f,
+                    "the solved state is not finite: {} -- usually a zero-valued resistance (an \
+                     ideal switch with `r_on = 0`, or a zero-ohm resistor) in series with \
+                     another one, which stamps an infinite conductance; give it a small \
+                     finite value instead",
+                    were(&names, "NaN or infinite")
+                )
+            }
             // The inner sentence first, unchanged, then the instant: the failure is still the
             // headline and the location qualifies it. The time is printed to a fixed six
             // significant figures rather than with `{}`, because a loop's `t` has accumulated
@@ -1671,6 +1701,8 @@ pub mod probe {
     pub static MBUILD: AtomicU64 = AtomicU64::new(0);
     pub static LCP: AtomicU64 = AtomicU64::new(0);
     pub static AEFF: AtomicU64 = AtomicU64::new(0);
+    /// The non-finite-state check at the end of the fold (#199), outside `SOLVE`.
+    pub static FINITE: AtomicU64 = AtomicU64::new(0);
     pub static TOTAL: AtomicU64 = AtomicU64::new(0);
     pub fn add(c: &AtomicU64, d: std::time::Duration) {
         c.fetch_add(d.as_nanos() as u64, Ordering::Relaxed);
@@ -1678,7 +1710,7 @@ pub mod probe {
     pub fn report() {
         let g = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
         eprintln!(
-            "PROBE eval={:.2} aeff={:.2} factor={:.2} subst={:.2} lookup={:.2} x0={:.2} mbuild={:.2} lcp={:.2} | solve_region={:.2} fold={:.2}",
+            "PROBE eval={:.2} aeff={:.2} factor={:.2} subst={:.2} lookup={:.2} x0={:.2} mbuild={:.2} lcp={:.2} finite={:.4} | solve_region={:.2} fold={:.2}",
             g(&EVAL),
             g(&AEFF),
             g(&FACTOR),
@@ -1687,6 +1719,7 @@ pub mod probe {
             g(&X0),
             g(&MBUILD),
             g(&LCP),
+            g(&FINITE),
             g(&SOLVE),
             g(&TOTAL)
         );
@@ -2067,10 +2100,32 @@ fn fold_and_solve_unlocated(
     }
 
     #[cfg(feature = "probe_phases")]
-    {
-        probe::add(&probe::SOLVE, _solve_start.elapsed());
-        probe::add(&probe::TOTAL, _fold_start.elapsed());
+    probe::add(&probe::SOLVE, _solve_start.elapsed());
+
+    // A state that is not finite is a failure, not a result (#199). Here, at the end of the
+    // fold, so that `fold_and_solve` locates it like every other failure; and on `x` alone,
+    // because every other output of the step -- the diode currents included -- has already
+    // been added into it, so a non-finite one of those shows up here too. One pass of `order`
+    // comparisons per fold; the names are only collected on the failing path.
+    #[cfg(feature = "probe_phases")]
+    let _finite_start = std::time::Instant::now();
+    let all_finite = x.iter().all(|value| value.is_finite());
+    #[cfg(feature = "probe_phases")]
+    probe::add(&probe::FINITE, _finite_start.elapsed());
+    if !all_finite {
+        return Err(DaeError::NonFiniteState {
+            unknowns: system
+                .unknowns
+                .iter()
+                .zip(&x)
+                .filter(|(_, value)| !value.is_finite())
+                .map(|(name, _)| name.clone())
+                .collect(),
+        });
     }
+
+    #[cfg(feature = "probe_phases")]
+    probe::add(&probe::TOTAL, _fold_start.elapsed());
     Ok(OperatingPoint {
         unknowns: system.unknowns.clone(),
         x,

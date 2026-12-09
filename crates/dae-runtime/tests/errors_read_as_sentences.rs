@@ -131,6 +131,9 @@ fn representative_errors() -> Vec<DaeError> {
             expected: 3,
             got: 2,
         },
+        DaeError::NonFiniteState {
+            unknowns: vec!["V(a)".to_string(), "V(m)".to_string()],
+        },
         // The located form, which appends the instant and the switch configuration to the
         // inner failure's own sentence: three more chances for a brace to reach a reader.
         DaeError::Lcp(lcp_solver::LcpError::RayTermination {

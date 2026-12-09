@@ -126,7 +126,9 @@ numerically risky part of this project small enough to verify against hand-deriv
   command is exact for the failing step, while a diode's segment is the one the *previous*
   accepted step resolved, this step's own segments being exactly what failed to be computed. A
   device in no known state is omitted rather than guessed, and a solve that is not a step of a
-  run at all — a single operating point — is given no location rather than step zero.
+  run at all — a single operating point — is given no location rather than step zero. The
+  fold's last act is to check the state it solved for: a non-finite unknown is
+  `DaeError::NonFiniteState`, located the same way (#199, GOTCHA-007).
 
 ## Where the rest of the story lives
 

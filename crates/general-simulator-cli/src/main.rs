@@ -393,6 +393,11 @@ struct Failure {
     /// 320-byte `Err` on every `?` is a poor trade for a value built once, at the end.
     diagnostic: Option<Box<diagnostic::Diagnostic>>,
     events: Option<PathBuf>,
+    /// The process status. `1` for every failure but one: a solved state that went non-finite
+    /// keeps `exit::NOT_FINITE`, the code a run abandoned for a non-finite value has always
+    /// returned, now that the engine raises it as a failure rather than this binary noticing
+    /// it in a row (#199).
+    code: u8,
 }
 
 impl From<String> for Failure {
@@ -401,6 +406,7 @@ impl From<String> for Failure {
             message,
             diagnostic: None,
             events: None,
+            code: 1,
         }
     }
 }
@@ -418,6 +424,10 @@ impl Failure {
             message: dae_message(error),
             diagnostic: Some(Box::new(diagnostic::Diagnostic::from_dae_error(error))),
             events,
+            code: match error.unlocated() {
+                DaeError::NonFiniteState { .. } => exit::NOT_FINITE,
+                _ => 1,
+            },
         }
     }
 
@@ -490,7 +500,7 @@ fn main() -> ExitCode {
             // what a person reads. L4 second, to the stream, for whatever reads it afterwards.
             eprintln!("error: {}", failure.message);
             failure.write_diagnostic();
-            ExitCode::FAILURE
+            ExitCode::from(failure.code)
         }
     }
 }

@@ -378,7 +378,11 @@ So the finite check is on by default, on every step of every deck, and it needs 
 abandoned at step 0 (t = 1e-7 s): 'BAD' is not a finite number.
 ```
 
-It covers both the solved state and the block outputs. A block output is the worse case: it is
+It covers both the solved state and the block outputs. A non-finite **solved state** is caught
+one step earlier, by the engine itself: the run fails with `error: NonFiniteState: ...`, names
+the unknowns that went non-finite and the step, instant and switch configuration it happened
+in, leaves a `non-finite-state` record on the event stream, and still exits **4**. The
+`FATAL ... .finite` line above is then what you see for a non-finite **block output**. A block output is the worse case: it is
 not part of the solution, so nothing else examines it, and next step it reaches the circuit
 through a gate or a source value. `sqrt` of a negative, `inv` of zero and `ln` of zero all
 produce one, and none of them refuses.
