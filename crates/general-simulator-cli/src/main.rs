@@ -1414,6 +1414,9 @@ fn run_transient_streamed(
     // have a reporting block and no `kind=rule` card at all -- and `--fail-on error` must still
     // mean what it says when the error came from a block.
     let mut worst_reported: Option<gsim_rules::Severity> = None;
+    // Steps this process has streamed, counted from 0 at its first accepted step whether or not
+    // the deck declares a rule: the index the finite check, a block's report and the rules all
+    // stamp on what they found.
     let mut steps_seen: usize = 0;
     // The unknown that went non-finite first, once one has. Held outside the step closure so
     // the run can report it after the loop, beside a rule stop.
@@ -1595,8 +1598,11 @@ fn run_transient_streamed(
             for event in engine.observe(steps_seen, t, &sample) {
                 reporter.record(&event).map_err(DaeError::Io)?;
             }
-            steps_seen += 1;
         }
+        // Outside the rules block (#204): the finite check and a block's reports above read
+        // this counter too, and a deck with no `kind=rule` card used to leave it at 0 for the
+        // whole run, so a `NaN` at step 499 was reported at step 0.
+        steps_seen += 1;
         // Asked for here, acted on at the end of this closure: the step that tripped the
         // rule has already been solved, its state is what the checkpoint will carry, and a
         // resume continues from *after* it -- so its row belongs in the waveform. Returning

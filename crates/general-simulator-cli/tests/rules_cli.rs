@@ -959,6 +959,49 @@ fn a_run_that_goes_non_finite_is_abandoned_and_says_which_quantity_went_first() 
     assert!(stderr.contains("abandoned at step 0"), "{stderr}");
 }
 
+/// `sqrt(4.995e-4 - t)` is finite until the first step past $t = 4.995 \times 10^{-4}$ s. Under
+/// $\Delta t = 1\,\mu\text{s}$ the first step lands at $t = \Delta t$ and is step 0, so that
+/// step, at $t = 5 \times 10^{-4}$ s, is step 499 -- the runtime's own 0-based numbering.
+const LATE_NAN: &str = "V1 a 0 5\nR1 a 0 1k\nT kind=time\nLIM kind=const value=4.995e-4\n\
+                        GAP kind=sum inputs=LIM,T signs=1,-1\nBAD kind=sqrt in=GAP\n";
+
+fn late_nan_stderr(deck: &str, name: &str) -> String {
+    let netlist = write(name, deck);
+    let output = run(&[
+        netlist.to_str().unwrap(),
+        "--mode",
+        "transient",
+        "--tfinal",
+        "1e-3",
+        "--dt",
+        "1e-6",
+    ]);
+    assert_eq!(output.status.code(), Some(4));
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn a_late_non_finite_output_names_its_own_step_without_a_rule_card() {
+    // #204: the step counter only counted inside the rules block, so a deck with no rule card
+    // reported every non-finite value at step 0, whatever the instant.
+    let stderr = late_nan_stderr(LATE_NAN, "late_nan.cir");
+    assert!(
+        stderr.contains("abandoned at step 499 (t = 5.000000000000056e-4 s): 'BAD'"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_late_non_finite_output_names_the_same_step_with_a_rule_card() {
+    // The rule card must not change which step is reported: one numbering for both decks.
+    let deck = format!("{LATE_NAN}R_v kind=rule type=above target=V(a) max=1e9\n");
+    let stderr = late_nan_stderr(&deck, "late_nan_rule.cir");
+    assert!(
+        stderr.contains("abandoned at step 499 (t = 5.000000000000056e-4 s): 'BAD'"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn a_healthy_run_is_not_touched_by_the_finite_check() {
     // It runs on every step of every deck, so a false positive would break everything.
