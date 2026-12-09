@@ -354,7 +354,8 @@ reader covers both what a run found and how it failed. Two cases, and no third:
 
 - `--events <path>` was given. Every tool is in this case, and for a reason: the GUI and
   `omni-schematics` each compile a document into a temporary directory, which is exactly how the
-  `<stem>` convention came to discard every event of every run.
+  `<stem>` convention came to discard every event of every run. The path is emptied when the run
+  starts, rule card or not, so a reader never sees an earlier run's records as this run's.
 - the run opened `<netlist stem>.events.jsonl` itself, because the deck declared a `kind=rule`
   card. The record joins the events already in it.
 

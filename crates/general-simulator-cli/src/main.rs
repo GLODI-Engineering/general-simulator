@@ -743,6 +743,23 @@ fn run() -> Result<u8, Failure> {
         }
     }
 
+    // A stream the caller named starts empty, for every run (#206). Its records are otherwise
+    // *appended* -- a failure's diagnostic and a completed run's warnings are written at the end,
+    // after the rules reporter has closed the file -- and only that reporter used to create the
+    // file, so a deck with no `kind=rule` card added its records after whatever an earlier run
+    // had left at the same path. A reader could not tell which run a record belonged to.
+    //
+    // Here, as soon as the path is known, so that a run refused before it solves anything
+    // (an unreadable netlist, a bad declaration) does not leave the previous run's records
+    // looking like its own. The reporter's later `File::create` truncates the same, still-empty
+    // file, so a deck with a rule card behaves exactly as before. Failing to create it is fatal
+    // and named, as it is for the reporter: a stream the caller asked for that silently keeps an
+    // older run's contents is the defect this exists to remove. No `--events`, no file -- the
+    // `<stem>` convention is still created only by a deck that declares a rule.
+    if let Some(path) = &events_jsonl {
+        fs::File::create(path).map_err(|e| format!("creating the event log {path}: {e}"))?;
+    }
+
     let output_format = match format.as_str() {
         "csv" => OutputFormat::Csv,
         "raw" => OutputFormat::Raw,
@@ -2068,7 +2085,9 @@ EVENTS
                               [default: <netlist stem>.events.jsonl]
     --events-text <path>      Where its human-readable twin goes. Moves independently of
                               --events. [default: <netlist stem>.events.txt]
-                              Both are written only for a netlist that declares rules.
+                              A path given to --events is emptied at the start of every
+                              run. Otherwise both are written only for a netlist that
+                              declares rules.
     --fail-on <severity>      The lowest severity that makes this process exit 2:
                               info, warning, error or fatal. [default: error]
                               A rule that ends the run still exits 3, and a
