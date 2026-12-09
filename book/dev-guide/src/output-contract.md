@@ -368,15 +368,63 @@ was ever pointed at is a side effect nobody asked for, on a path that is already
    writing the stream is swallowed: the process is already exiting non-zero with its sentence on
    stderr, and turning "the diagnostic could not be written" into a second, louder failure would
    make the report more dangerous than the thing it reports.
-3. **Absence means this producer does not know** (rule 3). Of the thirty-seven variants, exactly
-   one — `AdaptiveStepStalled` — carries a time and a step of its own, and it is the only one
-   whose record has a populated `when`. The rest omit it.
+3. **Absence means this producer does not know** (rule 3). `when` is populated for every failure
+   raised while a step was being solved, and omitted — not zeroed — for one raised outside any
+   step: a netlist that would not parse, a build that never ran a step, a single operating
+   point. Within a populated `when`, each field is still decided on its own: a block that threw
+   before this step's gates were resolved reports the step and the instant and no switch
+   configuration at all, because the configuration is what it failed to compute.
 
 **Status today:** produced by the CLI for every `DaeError`. A failure this binary raises itself —
 a bad flag, an unreadable file, a `kind=rule` card that will not parse — still leaves as a
 sentence only; those have no declared vocabulary yet
 ([#195](https://github.com/GLODI-Engineering/general-simulator/issues/195)), and inventing one
 rather than deriving it is what rule 1 forbids.
+
+### A solve-stage failure says which step, which instant and which switches
+
+This was the contract's own largest gap, and
+[#187](https://github.com/GLODI-Engineering/general-simulator/issues/187) closed it. A singular
+matrix knew a pivot column and a Lemke `RayTermination` knew nothing at all, so the failure that
+matters most — a converter that stops solving at one switching instant — had no instant to put a
+marker on and no way to say which switch configuration failed.
+
+Three things changed, and none of them is a new `code`:
+
+1. **`LcpError` carries its path.** `pivots`, counting the `z0` drive-in, and for a ray
+   termination `configuration_changed`: whether any device had already left the all-blocking
+   configuration Lemke starts from. The first distinguishes a long search from an immediate
+   refusal; the second distinguishes a complaint about the deck from a complaint about an
+   instant.
+2. **Every failure raised while a step was being solved carries the step.** `DaeError::at_step`
+   attaches the step index, the solver time of the attempt that failed — for an adaptive run
+   that is the trial, not the end of the last accepted step — and the switch configuration.
+   `fold_and_solve` applies it once, around the whole fold, so a failure from a code path added
+   later is located without anybody remembering to locate it.
+3. **The configuration is reported as two lists and a provenance.** `fields.conducting` and
+   `fields.blocking` name every device whose state is known, and `fields.gated_on` names the
+   subset whose conduction is this step's own gate command rather than a segment the previous
+   accepted step resolved. The distinction is the honest one: at the moment of failure this
+   step's segments do not exist, because resolving them is what failed.
+
+So the record for the issue's own example reads:
+
+```json
+{"record":"diagnostic","stage":"solve","code":"linear","severity":"error",
+ "when":{"time":5.0e-4,"step":499},
+ "fields":{"pivot_column":1,"conducting":["DSW1","DSW2"],"blocking":[],
+           "gated_on":["DSW1","DSW2"]},
+ "message":"the circuit matrix is singular at column 1: ... -- at t = 5.000000e-4 s, step 499, DSW1 and DSW2 were conducting and nothing was blocking"}
+```
+
+and a displayer has an instant to mark. `code` is unchanged, `where` is unchanged, and a
+consumer that never reads `when` is unaffected — which is why this was an optional-field
+addition rather than a `schema_version` bump.
+
+Two limits, stated rather than implied. A device in no known state is **omitted**: the first
+step of a run has no previous segments to read, and a gate edge rebuilds the device set, so
+there are failures whose `conducting` list is shorter than the deck. And a failure raised
+outside any step carries no `when` at all — an operating point is not step zero of anything.
 
 ---
 
@@ -421,14 +469,13 @@ A new engine — `ngspice` as the example — needs, in this order:
 Each of these is a gap in the contract's implementation, not in the contract. They are listed here
 because specifying them as though they were done is how a contract becomes fiction.
 
-- **A solver failure still carries no time and no switch state.** It is now an
-  [L4](#l4--diagnostics) record rather than only a sentence, so a consumer can branch on
-  `code: "lcp"` and read `fields.reason: "ray-termination"`. But a Lemke `RayTermination` is a
-  fieldless variant: it knows no step, no instant and no switch configuration, so its record
-  omits `when` and `where` entirely rather than inventing them. Giving the solve-stage errors
-  their own `when` and the failing switch set is
-  [#187](https://github.com/GLODI-Engineering/general-simulator/issues/187) — a change to the
-  error types, not to the record.
+- **A non-finite state is not reported at all, so it has nothing to locate.** Nothing in the
+  solve path checks the state it produced for `NaN` or infinity, so a run whose matrix carries
+  an infinite conductance — two *ideal*, zero-ohm switches in series across a source, for
+  instance — can return `Ok` with a state of `NaN` and write it to the output. That is worse
+  than the failure it should have been: `--mode transient` exits zero and the waveform is
+  silently nonsense. Detecting it, and raising it as a located failure like every other,
+  is [#199](https://github.com/GLODI-Engineering/general-simulator/issues/199).
 - **The `parse` stage has a line number inside its sentence and nowhere to put it.**
   `general-mna`'s parser hands back a formatted `String`, so `where.netlist_line` — the single
   most useful field a `parse` diagnostic could carry — is omitted. Recovering it with a regular

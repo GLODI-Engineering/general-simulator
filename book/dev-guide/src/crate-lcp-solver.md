@@ -47,6 +47,32 @@ The run of the algorithm, as the code comments spell it out:
    certify a solution. A cap of `200*n + 1000` pivots guards the other failure mode
    (`LcpError::MaxIterationsExceeded`), "treat it as a bug or a pathological input" if it fires.
 
+## What a failure reports, and why it is only two numbers
+
+`LcpError` was a fieldless enum until general-simulator#187, so a `RayTermination` leaving this
+crate said nothing whatsoever — which is how the engine's worst diagnostic came to be a solver
+failure with no location at all. It now carries the two things this crate knows that no caller
+can recompute:
+
+- **`pivots`** — how many Gauss-Jordan pivots the path had taken, counting the `z0` drive-in. One
+  means the ray was the very first ratio test.
+- **`configuration_changed`** (`RayTermination` only) — whether any `z_j` had entered the basis
+  when the path gave up. Lemke starts from the all-blocking basis, so a `z_j` entering *is* a
+  device moving into conduction. `false` says the ray was reached **before** any did, which makes
+  the starting configuration itself the one with no solution — for a circuit, usually a
+  structural complaint about the deck rather than about one instant. `true` says the
+  configuration it ran off from is not the one it began in.
+
+Everything else a reader of the failure wants — the step, the instant, which devices were
+conducting — is a property of the *run* and not of the tableau, and `dae-runtime` attaches it
+(`crates/dae-runtime/src/solve_location.rs`). This crate still knows nothing about circuits,
+which is the boundary `AGENTS.md` asks for.
+
+Both halves are pinned by hand-worked fixtures in `tests/fixtures.rs`: `M = [[-1]], q = [-1]`
+for the ray reached from the starting configuration, and
+`M = [[-2, -2], [-2, -1]], q = [1, -1]` — every complementary branch shown infeasible in the
+test's own doc comment — for the one reached a pivot later.
+
 ## The pivot-rule bug, as a case study
 
 The one real bug caught during development is preserved in

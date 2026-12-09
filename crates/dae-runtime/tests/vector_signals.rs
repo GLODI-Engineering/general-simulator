@@ -190,15 +190,17 @@ fn statespace_rejects_a_flattened_input_length_that_does_not_match_b() {
         TimeStep::Fixed(1e-5),
     )
     .unwrap_err();
-    match err {
+    // `unlocated()`, because a refusal raised while a step was being solved arrives wrapped in
+    // the step it happened on -- see `DaeError::at_step`.
+    match err.unlocated() {
         DaeError::VectorSignalSizeMismatch {
             block,
             expected,
             got,
         } => {
             assert_eq!(block, "SS");
-            assert_eq!(expected, 2);
-            assert_eq!(got, 1);
+            assert_eq!(*expected, 2);
+            assert_eq!(*got, 1);
         }
         other => panic!("expected VectorSignalSizeMismatch, got {other:?}"),
     }
@@ -297,7 +299,9 @@ fn matrix_gain_rejects_a_scalar_input() {
         TimeStep::Fixed(1e-5),
     )
     .unwrap_err();
-    assert!(matches!(err, DaeError::VectorSignalNotSupported { block } if block == "Y"));
+    assert!(
+        matches!(err.unlocated(), DaeError::VectorSignalNotSupported { block } if block == "Y")
+    );
 }
 
 #[test]
@@ -369,7 +373,9 @@ fn sum_accepts_all_vector_or_all_scalar_but_rejects_a_mix() {
         TimeStep::Fixed(1e-5),
     )
     .unwrap_err();
-    assert!(matches!(err, DaeError::VectorSignalNotSupported { block } if block == "S"));
+    assert!(
+        matches!(err.unlocated(), DaeError::VectorSignalNotSupported { block } if block == "S")
+    );
 }
 
 #[test]
@@ -410,5 +416,7 @@ fn pid_rejects_a_vector_error_input() {
         TimeStep::Fixed(1e-5),
     )
     .unwrap_err();
-    assert!(matches!(err, DaeError::VectorSignalNotSupported { block } if block == "PID1"));
+    assert!(
+        matches!(err.unlocated(), DaeError::VectorSignalNotSupported { block } if block == "PID1")
+    );
 }

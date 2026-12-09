@@ -31,6 +31,9 @@ mod closed_loop;
 /// the sentence a person reads. See the module's own doc comment.
 pub mod diagnostic;
 mod linsolve;
+/// Where in a run a solve-stage failure happened — the step, the instant and the switch
+/// configuration. See the module's own doc comment.
+pub mod solve_location;
 mod step_context;
 mod step_control;
 mod topology;
@@ -44,6 +47,7 @@ pub use block_graph::{
     TransientWithBlocksStep, WaveAfter, WaveInterp, ADAPTIVE_STEP_HARD_CAP,
 };
 pub use closed_loop::{sawtooth_carrier, simulate_closed_loop};
+pub use solve_location::{DeviceState, SolveLocation, SwitchConfiguration};
 pub use step_control::{AdaptiveConfig, TimeStep};
 
 use std::collections::BTreeMap;
@@ -56,7 +60,7 @@ use general_spice_core::Dialect;
 use lcp_solver::LcpError;
 use linsolve::{SingularMatrix, SystemCaches};
 use pwl_devices::{IdealDiode, IdealSwitch};
-use step_context::{StepContext, NO_BLOCK_OUTPUTS};
+use step_context::{StepContext, NO_BLOCK_OUTPUTS, NO_GATES};
 
 pub use general_mna::SwitchState as GateState;
 pub use general_mna::TransientFunction;
@@ -408,6 +412,33 @@ pub enum DaeError {
         expected: usize,
         got: usize,
     },
+    /// Another failure, with the step of the transient run it happened on attached: the step
+    /// index, the solver time, and which piecewise-linear devices were conducting or blocking
+    /// in the configuration that failed.
+    ///
+    /// # Why a wrapper and not a field on each variant
+    ///
+    /// Of the variants above, exactly one — [`DaeError::AdaptiveStepStalled`] — knew its own
+    /// instant, which is why it was the only one whose L4 record carried a populated `when`.
+    /// The rest are raised by code that is handed a matrix, a tableau or a block and has no
+    /// business knowing which step of which run it is serving; a `step` and a `time` field on
+    /// each of them would be thirty-six fields to thread through and thirty-six chances to
+    /// leave one unset.
+    ///
+    /// The step is attached instead at the one place that knows it — see
+    /// [`SolveLocation`] — so every failure raised while a step was being solved carries the
+    /// instant, including a failure from a code path that does not exist yet.
+    ///
+    /// Nothing about `inner` changes: its `code`, its `where` and its sentence are unchanged,
+    /// and `message` is this one's sentence with the instant appended. `code` is deliberately
+    /// **not** a code of its own — a consumer still branches on `lcp` or `linear`, and reads
+    /// the instant out of `when` (general-simulator#187).
+    AtStep {
+        /// Boxed: this is the error variant of a `Result` on the hottest signatures in the
+        /// crate, and a location that only exists on failure should not widen every `Ok`.
+        at: Box<SolveLocation>,
+        inner: Box<DaeError>,
+    },
 }
 
 /// Where a code block's failure happened, in one shape for all three languages.
@@ -479,7 +510,61 @@ impl DaeError {
                 column: None,
                 function: location.function.clone(),
             }),
+            // The step a block failed on says nothing about where in the block's own file it
+            // failed, and this is the call that answers the second question: a located Python
+            // traceback must survive being given a step.
+            DaeError::AtStep { inner, .. } => inner.code_location(),
             _ => None,
+        }
+    }
+
+    /// This failure with any step location peeled off: the variant that actually failed.
+    ///
+    /// A caller that branches on `DaeError`'s variants should branch on this, because the same
+    /// failure arrives wrapped in [`DaeError::AtStep`] when it was raised while a step was
+    /// being solved and bare when it was not — a block that refuses a vector signal refuses it
+    /// at a step, and the same refusal from [`solve_dc`] has no step to name.
+    ///
+    /// Nothing is lost by matching on it: the location is still readable through
+    /// [`DaeError::location`], and the sentence, the `code` and the record all come from the
+    /// whole error rather than from this.
+    pub fn unlocated(&self) -> &DaeError {
+        match self {
+            DaeError::AtStep { inner, .. } => inner.unlocated(),
+            other => other,
+        }
+    }
+
+    /// Which step of a transient run this failure happened on, when it happened on one.
+    ///
+    /// `None` for a failure raised outside any step: a netlist that would not parse, a build
+    /// that never ran a step, a single [`solve_dc`] operating point.
+    pub fn location(&self) -> Option<&SolveLocation> {
+        match self {
+            DaeError::AtStep { at, .. } => Some(at),
+            _ => None,
+        }
+    }
+
+    /// The same failure, with the step of a transient run it happened on attached.
+    ///
+    /// Two deliberate no-ops, both so that a caller may apply this without asking first:
+    ///
+    /// * [`DaeError::StopRequested`] is returned unchanged. It is not a failure — a rule asked
+    ///   the run to end and it ended cleanly — and every loop in this crate recognises it *by
+    ///   variant* in order to leave normally and still write its final checkpoint. Wrapping it
+    ///   would turn a clean stop into an abort.
+    /// * An already-located failure is returned unchanged, so the **innermost** location wins.
+    ///   That is the step that actually failed, rather than the loop that propagated it: an
+    ///   adaptive run's failing attempt is at a trial `dt` the accepted-step loop knows nothing
+    ///   about.
+    pub fn at_step(self, at: SolveLocation) -> DaeError {
+        match self {
+            DaeError::StopRequested | DaeError::AtStep { .. } => self,
+            inner => DaeError::AtStep {
+                at: Box::new(at),
+                inner: Box::new(inner),
+            },
         }
     }
 }
@@ -517,23 +602,44 @@ impl std::fmt::Display for DaeError {
                  is not determined by the netlist (a floating node, a shorted voltage source, \
                  or two inductors in series with no path to ground)"
             ),
-            DaeError::Lcp(inner) => {
-                let detail = match inner {
-                    LcpError::RayTermination => {
-                        "the switch/diode mode solver ran off to infinity instead of finding a \
-                         consistent set of conducting devices (a ray termination)"
-                    }
-                    LcpError::MaxIterationsExceeded => {
-                        "the switch/diode mode solver hit its pivot cap without settling on a \
-                         consistent set of conducting devices"
-                    }
-                    LcpError::NonFiniteInput => {
-                        "the switch/diode mode solver was handed a non-finite value, so the \
-                         state it was solving from had already diverged"
-                    }
-                };
-                write!(f, "{detail}")
-            }
+            // The three sentences differ in what a reader should do next, which is why the
+            // pivot count and the before/after of a ray termination are in the sentence and
+            // not only in the record: a ray reached from the starting configuration is a
+            // complaint about the deck, and one reached after the path had moved is a
+            // complaint about this instant.
+            DaeError::Lcp(inner) => match inner {
+                LcpError::RayTermination {
+                    pivots,
+                    configuration_changed: false,
+                } => write!(
+                    f,
+                    "the switch/diode mode solver ran off to infinity instead of finding a \
+                     consistent set of conducting devices (a ray termination) after \
+                     {pivots} pivot(s), without any device having left the all-blocking \
+                     configuration it starts from -- so it is that configuration, rather than \
+                     one this step moved into, that has no solution"
+                ),
+                LcpError::RayTermination {
+                    pivots,
+                    configuration_changed: true,
+                } => write!(
+                    f,
+                    "the switch/diode mode solver ran off to infinity instead of finding a \
+                     consistent set of conducting devices (a ray termination) after \
+                     {pivots} pivot(s), having already moved at least one device out of the \
+                     all-blocking configuration it starts from"
+                ),
+                LcpError::MaxIterationsExceeded { pivots } => write!(
+                    f,
+                    "the switch/diode mode solver hit its pivot cap, at {pivots} pivot(s), \
+                     without settling on a consistent set of conducting devices"
+                ),
+                LcpError::NonFiniteInput => write!(
+                    f,
+                    "the switch/diode mode solver was handed a non-finite value, so the \
+                     state it was solving from had already diverged"
+                ),
+            },
             DaeError::UnknownDiodeInput(name) => write!(
                 f,
                 "the netlist has a diode `{name}` with no piecewise-linear parameters supplied \
@@ -744,11 +850,120 @@ impl std::fmt::Display for DaeError {
                 "block `{block}` was handed a vector signal of the wrong length -- \
                  expected: {expected}, got: {got}"
             ),
+            // The inner sentence first, unchanged, then the instant: the failure is still the
+            // headline and the location qualifies it. The time is printed to a fixed six
+            // significant figures rather than with `{}`, because a loop's `t` has accumulated
+            // one rounding error per step and `0.0005000000000000421` is not an instant anyone
+            // can put a marker on. `when.time` on the L4 record carries the full `f64`.
+            DaeError::AtStep { at, inner } => {
+                write!(f, "{inner} -- at t = {:.6e} s, step {}", at.time, at.step)?;
+                if !at.switches.is_empty() {
+                    write!(
+                        f,
+                        ", {} and {}",
+                        were(&at.switches.conducting(), "conducting"),
+                        were(&at.switches.blocking(), "blocking")
+                    )?;
+                }
+                Ok(())
+            }
         }
     }
 }
 
+/// `DSW1 and DSW2 were conducting`, `D1, D2 and D3 were blocking`, `nothing was blocking`.
+///
+/// Only ever called for a configuration that is not empty, so "nothing" means the producer
+/// looked and that side of it was empty — which is itself worth reading, since "nothing was
+/// blocking" beside a shorted source is the whole diagnosis.
+fn were(names: &[&str], doing: &str) -> String {
+    match names {
+        [] => format!("nothing was {doing}"),
+        [one] => format!("{one} was {doing}"),
+        [rest @ .., last] => format!("{} and {last} were {doing}", rest.join(", ")),
+    }
+}
+
 impl std::error::Error for DaeError {}
+
+#[cfg(test)]
+mod located_sentence_tests {
+    //! The sentence a located failure reads as. `were` and `Display` are private, and the
+    //! configurations below cannot be built from outside this crate, so this is the only place
+    //! the three list shapes can be checked.
+
+    use super::*;
+
+    fn configuration(
+        gates: &[(&str, GateState)],
+        diodes: &[(&str, Segment)],
+    ) -> SwitchConfiguration {
+        let device = IdealDiode::new(0.0, -1e4, 0.0, 0.7, 1.0);
+        let folded: BTreeMap<String, IdealDiode> = diodes
+            .iter()
+            .map(|(name, _)| (name.to_string(), device))
+            .collect();
+        let previous: BTreeMap<String, f64> = diodes
+            .iter()
+            .map(|(name, _)| (name.to_string(), 0.0))
+            .collect();
+        let segments = Some(diodes.iter().map(|(_, segment)| *segment).collect());
+        SwitchConfiguration::of(
+            &gates
+                .iter()
+                .map(|(name, state)| (name.to_string(), *state))
+                .collect(),
+            &folded,
+            &segments,
+            &previous,
+        )
+    }
+
+    fn sentence(switches: SwitchConfiguration) -> String {
+        DaeError::Linear(SingularMatrix { pivot_column: 1 })
+            .at_step(SolveLocation::in_configuration(4999, 5e-4, switches))
+            .to_string()
+    }
+
+    #[test]
+    fn one_device_on_a_side_reads_as_one_device() {
+        let line = sentence(configuration(
+            &[("DSW1", GateState::On)],
+            &[("D1", Segment::Leakage)],
+        ));
+        assert!(
+            line.ends_with(
+                "at t = 5.000000e-4 s, step 4999, DSW1 was conducting and D1 was \
+                            blocking"
+            ),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn three_devices_on_a_side_read_as_a_list() {
+        let line = sentence(configuration(
+            &[("DSW1", GateState::On)],
+            &[
+                ("D1", Segment::Leakage),
+                ("D2", Segment::Leakage),
+                ("D3", Segment::Breakdown),
+            ],
+        ));
+        // Breakdown is conduction, in the direction a reader will not expect, so `D3` belongs
+        // on the conducting side -- which is exactly why it is worth seeing in a failure.
+        assert!(
+            line.ends_with("step 4999, D3 and DSW1 were conducting and D1 and D2 were blocking"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_configuration_ends_the_sentence_at_the_instant() {
+        let line = sentence(SwitchConfiguration::unknown());
+        assert!(line.ends_with("at t = 5.000000e-4 s, step 4999"), "{line}");
+    }
+}
 
 /// Solves the DC operating point of a netlist containing linear devices plus any number of
 /// `D` (diode) elements, whose piecewise-linear parameters are supplied in `diodes` (keyed by
@@ -974,6 +1189,7 @@ pub fn simulate_transient_streamed(
                 let forced = fresh_reason || ringing_cooldown > 0;
                 let (point, used_backward_euler) = step_with_fallback(
                     &mut StepContext {
+                        step: Some(step_index),
                         system: &system,
                         statements: &statements,
                         diodes,
@@ -984,6 +1200,7 @@ pub fn simulate_transient_streamed(
                         prev_segments: &prev_segments,
                         extra_values: &NO_BLOCK_OUTPUTS,
                         extra_values_prev: &NO_BLOCK_OUTPUTS,
+                        gates: &NO_GATES,
                         caches: &mut caches,
                     },
                     dt,
@@ -1013,6 +1230,7 @@ pub fn simulate_transient_streamed(
                 let forced = fresh_reason || ringing_cooldown > 0;
                 let (point, used_backward_euler, dt_used, next_dt) = step_control::adaptive_step(
                     &mut StepContext {
+                        step: Some(step_index),
                         system: &system,
                         statements: &statements,
                         diodes,
@@ -1023,6 +1241,7 @@ pub fn simulate_transient_streamed(
                         prev_segments: &prev_segments,
                         extra_values: &NO_BLOCK_OUTPUTS,
                         extra_values_prev: &NO_BLOCK_OUTPUTS,
+                        gates: &NO_GATES,
                         caches: &mut caches,
                     },
                     dt_trial,
@@ -1348,7 +1567,8 @@ pub fn simulate_transient_with_ideal_switches(
 
         if built.is_none() || gate_changed {
             let (fresh_system, fresh_all_diodes) =
-                build_with_ideal_switches(&statements, dialect, diodes, &states, shared_r_on)?;
+                build_with_ideal_switches(&statements, dialect, diodes, &states, shared_r_on)
+                    .map_err(|error| error.at_step(SolveLocation::at(step_index, t)))?;
             let fresh_caches = SystemCaches::for_system(&fresh_system);
             built = Some((fresh_system, fresh_all_diodes, fresh_caches));
         }
@@ -1376,6 +1596,7 @@ pub fn simulate_transient_with_ideal_switches(
 
         let (point, used_backward_euler) = step_with_fallback(
             &mut StepContext {
+                step: Some(step_index),
                 system,
                 statements: &statements,
                 diodes: all_diodes,
@@ -1386,6 +1607,7 @@ pub fn simulate_transient_with_ideal_switches(
                 prev_segments: &prev_segments,
                 extra_values: &NO_BLOCK_OUTPUTS,
                 extra_values_prev: &NO_BLOCK_OUTPUTS,
+                gates: &gate_states,
                 caches,
             },
             dt,
@@ -1471,12 +1693,46 @@ pub mod probe {
     }
 }
 
-/// Solves one `scheme` of one step of `ctx`, at time `t`.
+/// Solves one `scheme` of one step of `ctx`, at time `t`, and locates any failure at that step.
+///
+/// # Why the location is attached here
+///
+/// This is the one function in the crate that knows, at once, every part of the answer to
+/// *where did the solver give up*: the step index and the gate commands from [`StepContext`],
+/// the instant from its own `t`, and the devices and their last resolved segments from the
+/// build it is folding. The failures themselves are raised a layer down, by code that is
+/// handed a matrix or a tableau and should not know which run it is serving — so each of them
+/// is wrapped once, here, by [`DaeError::at_step`].
+///
+/// Wrapping the call rather than each `?` inside it is deliberate: a failure from a code path
+/// added later is located too, without anybody remembering to locate it. The configuration is
+/// built only on the error path.
+fn fold_and_solve(
+    ctx: &mut StepContext,
+    scheme: Scheme,
+    t: f64,
+) -> Result<OperatingPoint, DaeError> {
+    match fold_and_solve_unlocated(ctx, scheme, t) {
+        Ok(point) => Ok(point),
+        // No step, no location: a single operating point has no instant to report, and
+        // `t = 0, step = 0` would be a fabricated one a consumer could not tell from a run
+        // that failed on its first step.
+        Err(error) => match ctx.step {
+            None => Err(error),
+            Some(step) => {
+                let at = SolveLocation::in_configuration(step, t, ctx.switch_configuration());
+                Err(error.at_step(at))
+            }
+        },
+    }
+}
+
+/// The fold itself: see [`fold_and_solve`], which is this with the failing step attached.
 ///
 /// The step's whole context arrives as [`StepContext`] rather than as the eight arguments this
 /// took before #180 — see that type's own module for why. The names below are the context's own
 /// fields, read out once here so that the fold itself reads the same as it always has.
-fn fold_and_solve(
+fn fold_and_solve_unlocated(
     ctx: &mut StepContext,
     scheme: Scheme,
     t: f64,

@@ -6,6 +6,20 @@ pub struct Solution {
     pub z: Vec<f64>,
 }
 
+/// Why Lemke's algorithm returned no solution — and, for the two outcomes that happen *during*
+/// pivoting, how far along the path it got.
+///
+/// # Why these carry a pivot count
+///
+/// This enum was fieldless, and a `RayTermination` leaving this crate therefore said nothing
+/// whatsoever: not which configuration failed, not whether the path had moved at all. Downstream
+/// that became the engine's worst diagnostic — a solver failure with no location
+/// (general-simulator#187). The two fields below are the whole of what this crate knows that a
+/// caller cannot recompute: the length of the almost-complementary path, and whether it had
+/// already left the configuration it started from.
+///
+/// Both are reported, not inferred. `dae-runtime` adds the step, the instant and the device
+/// names, which are a property of the run rather than of the tableau.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LcpError {
     /// Lemke's algorithm reached a "secondary ray": the entering variable's column had no
@@ -13,11 +27,31 @@ pub enum LcpError {
     /// instead of finding a solution. This is a valid outcome for some `(M, q)` (e.g. `M` not
     /// copositive-plus) and does not necessarily mean the LCP is infeasible in general — only
     /// that Lemke's path failed to certify a solution.
-    RayTermination,
+    RayTermination {
+        /// How many Gauss-Jordan pivots the path had taken when the ray was reached, counting
+        /// the initial `z0` drive-in pivot. One means the ray was the very first ratio test.
+        pivots: usize,
+        /// Whether any device had already left the configuration the path starts from.
+        ///
+        /// Lemke begins from the all-blocking basis — every `w` basic, every `z` nonbasic at
+        /// zero — so a `z_j` entering the basis is a device moving into conduction. `false`
+        /// says the ray was reached **before** any did: the starting configuration itself is
+        /// the one with no solution, which for a circuit is usually a structural complaint
+        /// about the deck. `true` says it was reached **after** at least one device had moved,
+        /// so the configuration the path was exploring when it ran off is not the one it began
+        /// in.
+        configuration_changed: bool,
+    },
     /// The pivot count exceeded the safety cap without terminating. With Bland's-rule-style
     /// tie-breaking this should not happen on well-posed circuit-sized problems; treat it as a
     /// bug or a pathological input if it does.
-    MaxIterationsExceeded,
+    MaxIterationsExceeded {
+        /// How many pivots the path had taken when the cap stopped it, counting the initial
+        /// `z0` drive-in pivot — so one more than the cap itself, which is this crate's
+        /// `200 * n + 1000`. Reported rather than left for a caller to recompute, because the
+        /// cap is this crate's own choice and not part of its contract.
+        pivots: usize,
+    },
     /// `M` or `q` contained a NaN or infinity — e.g. from an overflowing upstream device
     /// parameter, or an ill-conditioned circuit. Checked explicitly up front so this returns a
     /// clean error instead of reaching a `partial_cmp().unwrap()` panic partway through pivoting
@@ -147,21 +181,38 @@ pub fn solve_with_covering_vector(
         .unwrap();
     let z0_col = t.z0_col();
     let mut leaving = t.pivot(r0, z0_col);
+    // The drive-in pivot counts: it is a pivot, and a path that ends on the next ratio test has
+    // taken one, not none. See `LcpError` for why either count leaves this crate at all.
+    let mut pivots = 1usize;
+    // No `z` is basic yet: the basis after the drive-in is every `w` plus `z0`, which is the
+    // all-blocking configuration this path starts from.
+    let mut configuration_changed = false;
 
     let max_iters = 200 * n + 1000;
     for _ in 0..max_iters {
         let entering = t.complement(leaving);
         let row = match t.ratio_test(entering) {
             Some(r) => r,
-            None => return Err(LcpError::RayTermination),
+            None => {
+                return Err(LcpError::RayTermination {
+                    pivots,
+                    configuration_changed,
+                })
+            }
         };
         let left = t.pivot(row, entering);
+        pivots += 1;
+        // `complement` never returns `z0`, so a column at or past `n` is a `z_j`: a device just
+        // moved out of its blocking segment.
+        if entering >= n {
+            configuration_changed = true;
+        }
         if left == z0_col {
             return Ok(extract(&t));
         }
         leaving = left;
     }
-    Err(LcpError::MaxIterationsExceeded)
+    Err(LcpError::MaxIterationsExceeded { pivots })
 }
 
 fn extract(t: &Tableau) -> Solution {

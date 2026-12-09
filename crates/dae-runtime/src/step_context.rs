@@ -29,7 +29,8 @@ use general_spice_core::ast::Statement;
 use pwl_devices::IdealDiode;
 
 use crate::linsolve::SystemCaches;
-use crate::Segment;
+use crate::solve_location::SwitchConfiguration;
+use crate::{GateState, Segment};
 
 /// The block outputs a run with no block graph has: none. Such a step substitutes nothing
 /// beyond the netlist's own sources.
@@ -43,8 +44,21 @@ static NO_DIODE_HISTORY: BTreeMap<String, f64> = BTreeMap::new();
 /// "no previous classification exists" is what the first step's segment check reads.
 static NO_SEGMENTS: Option<Vec<Segment>> = None;
 
+/// The gate commands a run with no ideal switch in it has: none. Every piecewise-linear device
+/// such a step holds is an ordinary diode, whose state no gate decides.
+pub(crate) static NO_GATES: BTreeMap<String, GateState> = BTreeMap::new();
+
 /// One step's context — see this module's own doc comment for why it is one value.
 pub(crate) struct StepContext<'a> {
+    /// This step's index in the run, counting from zero — the run's own counter, which is also
+    /// what the checkpoint stores and what the adaptive controller counts. Carried so that a
+    /// failure can say which step it was: see [`crate::SolveLocation`].
+    ///
+    /// `None` for a solve that is not a step of a run at all: a single operating point. A
+    /// failure there is given no instant rather than instant zero, which is the same rule 3
+    /// discipline the record itself follows — `t = 0, step = 0` would be indistinguishable from
+    /// a run that failed on its first step.
+    pub step: Option<usize>,
     /// The assembled MNA system this step is solved against.
     pub system: &'a MnaSystem,
     /// The flattened netlist `system` was assembled from. Read for the diode terminals, which
@@ -75,6 +89,13 @@ pub(crate) struct StepContext<'a> {
     /// to re-evaluate at `t - dt`, only the sample already used last step, so trapezoidal's
     /// `u_n` reads this where it reads a transient function elsewhere.
     pub extra_values_prev: &'a BTreeMap<String, f64>,
+    /// Each ideal switch's gate command at this step, as `system` was built with it: a closed
+    /// switch is stamped as its on-resistance and an open one as the body diode standing in for
+    /// it. Empty for every run with no ideal switch.
+    ///
+    /// Read only when a step fails, to say which switches were conducting in the configuration
+    /// that failed — the exogenous, exactly-known half of a [`SwitchConfiguration`].
+    pub gates: &'a BTreeMap<String, GateState>,
     /// The factorisations, evaluations and active set kept across steps of **this** build. Lives
     /// exactly as long as `system` does — see [`SystemCaches`] for what goes wrong when it
     /// outlives it.
@@ -94,6 +115,7 @@ impl<'a> StepContext<'a> {
         caches: &'a mut SystemCaches,
     ) -> Self {
         StepContext {
+            step: Some(0),
             system,
             statements,
             diodes,
@@ -104,6 +126,7 @@ impl<'a> StepContext<'a> {
             prev_segments: &NO_SEGMENTS,
             extra_values: &NO_BLOCK_OUTPUTS,
             extra_values_prev: &NO_BLOCK_OUTPUTS,
+            gates: &NO_GATES,
             caches,
         }
     }
@@ -117,6 +140,27 @@ impl<'a> StepContext<'a> {
         diodes: &'a BTreeMap<String, IdealDiode>,
         caches: &'a mut SystemCaches,
     ) -> Self {
-        Self::without_history(system, statements, diodes, &[], caches)
+        StepContext {
+            // An operating point is not step zero of anything. There is no next step, no
+            // previous one and no instant, so a failure here reports none.
+            step: None,
+            ..Self::without_history(system, statements, diodes, &[], caches)
+        }
+    }
+
+    /// Which piecewise-linear devices were conducting and which were blocking in the
+    /// configuration this step is being solved in.
+    ///
+    /// Built only when a step fails — it allocates a name per device — and from the three
+    /// things a step already holds: the gate commands its build used, the devices folded into
+    /// its complementarity problem, and the segments the previous accepted step resolved. See
+    /// [`SwitchConfiguration::of`] for how certain each half is.
+    pub(crate) fn switch_configuration(&self) -> SwitchConfiguration {
+        SwitchConfiguration::of(
+            self.gates,
+            self.diodes,
+            self.prev_segments,
+            self.prev_diode_raw_ioff,
+        )
     }
 }

@@ -48,7 +48,7 @@ use crate::step_context::StepContext;
 use crate::checkpoint::{BlockSnapshot, Checkpoint, PointSnapshot, SignalSnapshot};
 use crate::{
     classify_segments, sawtooth_carrier, step_control, step_with_fallback, DaeError, GateState,
-    OperatingPoint, Segment, TimeStep,
+    OperatingPoint, Segment, SolveLocation, TimeStep,
 };
 
 use general_mna::block_graph::block_kind_name;
@@ -2992,6 +2992,11 @@ pub fn simulate_transient_with_blocks_checkpointed(
             for _ in 0..steps {
                 t += dt;
 
+                // A block's own failure is a failure *at a step*, so it carries the step and
+                // the instant -- see `SolveLocation::at` for why it carries no switch
+                // configuration: the gates are resolved from these very outputs, two lines
+                // below, so at this point this step's configuration is the thing that could
+                // not be computed.
                 let (outputs, reports) = evaluate_blocks(
                     blocks,
                     &order,
@@ -3003,7 +3008,8 @@ pub fn simulate_transient_with_blocks_checkpointed(
                         dt,
                         cscript_registry: &cscript_registry,
                     },
-                )?;
+                )
+                .map_err(|error| error.at_step(SolveLocation::at(step_index, t)))?;
                 let gate_states = resolve_gates(gates, &outputs);
                 let states: BTreeMap<String, (IdealSwitch, GateState)> = ideal_switches
                     .iter()
@@ -3029,7 +3035,8 @@ pub fn simulate_transient_with_blocks_checkpointed(
                         diodes,
                         &states,
                         shared_r_on,
-                    )?;
+                    )
+                    .map_err(|error| error.at_step(SolveLocation::at(step_index, t)))?;
                     let caches = SystemCaches::for_system(&system);
                     built = Some((system, all_diodes, caches));
                 }
@@ -3051,6 +3058,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
                 );
                 let (point, used_backward_euler) = step_with_fallback(
                     &mut StepContext {
+                        step: Some(step_index),
                         system,
                         statements: &statements,
                         diodes: all_diodes,
@@ -3061,6 +3069,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
                         prev_segments: &prev_segments,
                         extra_values: &scalar_only(&outputs),
                         extra_values_prev: &scalar_only(&prev_outputs),
+                        gates: &gate_states,
                         caches,
                     },
                     dt,
@@ -3160,7 +3169,8 @@ pub fn simulate_transient_with_blocks_checkpointed(
                             // place to hold a published value until a step is accepted.
                             cscript_registry: &cscript_registry,
                         },
-                    )?;
+                    )
+                    .map_err(|error| error.at_step(SolveLocation::at(step_index, t_candidate)))?;
                     let gate_states = resolve_gates(gates, &outputs);
                     let states: BTreeMap<String, (IdealSwitch, GateState)> = ideal_switches
                         .iter()
@@ -3186,7 +3196,10 @@ pub fn simulate_transient_with_blocks_checkpointed(
                             diodes,
                             &states,
                             shared_r_on,
-                        )?;
+                        )
+                        .map_err(|error| {
+                            error.at_step(SolveLocation::at(step_index, t_candidate))
+                        })?;
                         let caches = SystemCaches::for_system(&system);
                         built = Some((system, all_diodes, caches));
                     }
@@ -3208,6 +3221,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
                     );
                     let attempt = step_control::lte_attempt(
                         &mut StepContext {
+                            step: Some(step_index),
                             system,
                             statements: &statements,
                             diodes: all_diodes,
@@ -3218,6 +3232,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
                             prev_segments: &prev_segments,
                             extra_values: &scalar_only(&outputs),
                             extra_values_prev: &scalar_only(&prev_outputs),
+                            gates: &gate_states,
                             caches,
                         },
                         dt,
