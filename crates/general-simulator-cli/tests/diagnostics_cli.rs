@@ -94,8 +94,9 @@ fn a_failure_leaves_as_a_record_as_well_as_a_sentence() {
         stderr.contains(record["message"].as_str().expect("a message is a string")),
         "the record's message and stderr's must be one sentence\n{stderr}\n{record}"
     );
-    // Rule 3: nothing this failure does not know is present as a zero or a null. A netlist
-    // refused before the first step has no time and no step (general-simulator#187).
+    // Rule 3: nothing this failure does not know is present as a zero or a null. This deck is
+    // refused before the first step is solved, so there is no instant to report -- the located
+    // records #187 added are the ones raised *during* a step, and this is not one.
     assert!(record.get("when").is_none(), "{record}");
     assert!(record.get("hint").is_none(), "{record}");
     assert!(record["where"].get("blocks").is_none(), "{record}");
@@ -196,4 +197,90 @@ fn an_unreadable_netlist_is_a_parse_record_not_a_solve_one() {
             "a netlist that never reached the solver: {record}"
         );
     }
+}
+
+/// A short that appears in the middle of a run, through the real binary: the record carries the
+/// step, the instant and the two switches that were conducting (#187).
+///
+/// Two ideal switches (`r_on = 0`) across one ideal source, both gated from the same
+/// `kind=filewave` card whose capture steps from $0$ to $1$ at
+/// $4.995 \times 10^{-4}\,\text{s}$ with `interp=hold`. Before that the switches are their
+/// body diodes, blocking, and the deck is an RC across a source; from the first step at or past
+/// it they are two zero-ohm branches across `V1`, and the node equation determines nothing.
+///
+/// With $\Delta t = 10^{-6}\,\text{s}$ the first such step is
+/// $\lceil 4.995 \times 10^{-4} / 10^{-6} \rceil = 500$ counting from one, index 499 counting
+/// from zero, at $t = 5 \times 10^{-4}\,\text{s}$. The capture's edge sits deliberately between
+/// two samples of that grid: a threshold exactly on one would make which step fails a question
+/// about a loop's accumulated rounding.
+#[test]
+fn a_run_that_died_in_the_solver_records_which_step_and_which_switches() {
+    let capture = scratch("gate_edge.csv");
+    fs::write(&capture, "t,g\n0,0\n4.995e-4,1\n").expect("writing the gate capture");
+    let switch = "r_on=0 body_g_breakdown=0 body_v_breakdown=-100 body_g_off=0 body_v_f=0.7 \
+                  body_g_on=1 gate=block ctrl=ONGATE";
+    let netlist = write(
+        "shorted_source.cir",
+        &format!(
+            "V1 a 0 5\nR1 a 0 10\nC1 a 0 1u\n\
+             DSW1 a 0 idealswitchmodel\nDSW2 a 0 idealswitchmodel\n\
+             DSW1 kind=ideal_switch {switch}\nDSW2 kind=ideal_switch {switch}\n\
+             GWAVE kind=filewave path={} outputs=GWAVE interp=hold after=hold tshift=none\n\
+             ONGATE kind=sig2phys domain=voltage in=GWAVE\n",
+            capture.display()
+        ),
+    );
+    let events = scratch("shorted_source.events.jsonl");
+    let _ = fs::remove_file(&events);
+    let out = run(&[
+        netlist.to_str().unwrap(),
+        "--mode",
+        "transient",
+        "--tfinal",
+        "1e-3",
+        "--dt",
+        "1e-6",
+        "--events",
+        events.to_str().unwrap(),
+    ]);
+    assert!(
+        !out.status.success(),
+        "two ideal switches across an ideal source is a short"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // L1 is still the variant path and the sentence, and the sentence now ends with the
+    // instant and the configuration -- the difference between "your circuit is broken" and an
+    // instant to put a marker on.
+    assert!(stderr.contains("error: Linear: "), "{stderr}");
+    assert!(
+        stderr.contains(
+            "at t = 5.000000e-4 s, step 499, DSW1 and DSW2 were conducting and nothing was \
+             blocking"
+        ),
+        "{stderr}"
+    );
+
+    let records = diagnostics(&events);
+    assert_eq!(records.len(), 1, "{records:?}");
+    let record = &records[0];
+    assert_eq!(record["stage"], "solve");
+    assert_eq!(record["code"], "linear");
+    assert_eq!(record["when"]["step"], 499);
+    assert!(
+        (record["when"]["time"].as_f64().unwrap() - 5e-4).abs() < 1e-12,
+        "{record}"
+    );
+    assert_eq!(
+        record["fields"]["conducting"],
+        serde_json::json!(["DSW1", "DSW2"])
+    );
+    assert_eq!(
+        record["fields"]["gated_on"],
+        serde_json::json!(["DSW1", "DSW2"])
+    );
+    // The same sentence in both halves, as rule 1 requires.
+    assert!(
+        stderr.contains(record["message"].as_str().expect("a message is a string")),
+        "{stderr}\n{record}"
+    );
 }

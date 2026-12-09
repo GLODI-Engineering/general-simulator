@@ -39,14 +39,27 @@
 //! would give one stage two meanings across two producers. The *code* says `build`; the stage
 //! says the run died before it produced a waveform, which is the thing a consumer branches on.
 //!
-//! # `when` is mostly absent, and that is rule 3
+//! # `when` is filled by the step, not by the variant
 //!
-//! Of the thirty-seven variants, exactly one — [`DaeError::AdaptiveStepStalled`] — carries a
-//! time and a step of its own, and it is the one variant whose record has a populated `when`.
-//! Every other solve-stage failure, the LCP's `RayTermination` among them, carries no time, no
-//! step and no switch configuration, so `when` is **omitted** rather than filled with a zero
-//! that a consumer could not tell from a real instant. Giving those variants their own `when`
-//! is general-simulator#187, and it is a change to the error types rather than to this mapping.
+//! Exactly one variant — [`DaeError::AdaptiveStepStalled`] — carries a time and a step of its
+//! own, because its complaint *is* about time. Every other failure is raised by code that was
+//! handed a matrix, a tableau or a block and has no business knowing which step of which run it
+//! is serving, so until general-simulator#187 every one of them omitted `when` entirely: a
+//! singular matrix said which pivot column, and nothing at all about the instant or the switch
+//! configuration that produced it.
+//!
+//! The instant is now attached where it is known, by [`DaeError::at_step`], and arrives here as
+//! [`DaeError::AtStep`] wrapping the failure it located. That variant's arm in `dae_known` maps
+//! the inner failure as before and then fills `when` from the location and the switch fields
+//! from the configuration — so `code`, `where` and the sentence are unchanged, and a consumer
+//! still branches on `lcp` or `linear`. **It raises no code of its own**, which is why #187
+//! changed no part of the vocabulary this file declares.
+//!
+//! Rule 3 still decides each field one at a time. A failure raised outside any step — a netlist
+//! that would not parse, a single `solve_dc` operating point, a build that never ran a step —
+//! carries no location and omits `when`. A located failure whose switch configuration is not
+//! known (the first step of a run has no previous segments; a block fails before this step's
+//! gates are resolved) fills `when` and omits the switch fields. Neither sends a zero.
 //!
 //! # The vocabulary is extracted from the functions below
 //!
@@ -71,7 +84,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::DaeError;
+use crate::{DaeError, SwitchConfiguration};
 use lcp_solver::LcpError;
 
 /// The `record` tag every diagnostic carries, so a reader of a mixed stream can tell what it is
@@ -146,8 +159,11 @@ impl Where {
 
 /// When the failure happened, for a producer that runs in time.
 ///
-/// Populated by one variant today ([`DaeError::AdaptiveStepStalled`]); omitted by every other,
-/// because they do not know. See the module doc, and general-simulator#187.
+/// Filled for every failure raised while a step was being solved — through
+/// [`DaeError::AtStep`], which is where the step index and the solver time come from — and by
+/// [`DaeError::AdaptiveStepStalled`], the one variant that knows its own instant. Omitted for a
+/// failure that happened outside any step, because there is no instant to report rather than a
+/// zero to send. See the module doc.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct When {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -284,8 +300,8 @@ pub fn variant_path(error: &DaeError) -> &'static str {
         DaeError::Evaluate(_) => "Evaluate",
         DaeError::Linear(_) => "Linear",
         DaeError::Lcp(inner) => match inner {
-            LcpError::RayTermination => "Lcp(RayTermination)",
-            LcpError::MaxIterationsExceeded => "Lcp(MaxIterationsExceeded)",
+            LcpError::RayTermination { .. } => "Lcp(RayTermination)",
+            LcpError::MaxIterationsExceeded { .. } => "Lcp(MaxIterationsExceeded)",
             LcpError::NonFiniteInput => "Lcp(NonFiniteInput)",
         },
         DaeError::UnknownDiodeInput(_) => "UnknownDiodeInput",
@@ -346,6 +362,10 @@ pub fn variant_path(error: &DaeError) -> &'static str {
         DaeError::BlockInitialConditionLength { .. } => "BlockInitialConditionLength",
         DaeError::VectorSignalNotSupported { .. } => "VectorSignalNotSupported",
         DaeError::VectorSignalSizeMismatch { .. } => "VectorSignalSizeMismatch",
+        // The inner variant's own path. A step index is not a kind of failure, and the stderr
+        // line a user has been reading since before #187 must not change because a failure now
+        // knows when it happened.
+        DaeError::AtStep { inner, .. } => variant_path(inner),
     }
 }
 
@@ -417,22 +437,20 @@ fn dae_known(error: &DaeError) -> Known {
         DaeError::Build(_) => known("build", nowhere(), no_fields()),
         DaeError::InitialCondition(_) => known("initial-condition", nowhere(), no_fields()),
         DaeError::Evaluate(_) => known("evaluate", nowhere(), no_fields()),
-        // The column is the only thing a singular matrix knows about itself. Which element or
-        // switch configuration put it there is general-simulator#187.
+        // The column is the only thing a singular matrix knows about *itself*; which step,
+        // instant and switch configuration it was reached in comes from `DaeError::AtStep`
+        // (see this match's last arm), because the factorisation is handed a matrix and
+        // nothing else.
         DaeError::Linear(inner) => known(
             "linear",
             nowhere(),
             fields([("pivot_column", json!(inner.pivot_column))]),
         ),
         // One code, three reasons. The reason is a field rather than a code of its own because
-        // the three share one fix -- look at the switch configuration at that instant -- and
-        // because `LcpError` is this repository's own fieldless enum: there is nothing else to
-        // report until general-simulator#187 gives it the step, the time and the switch set.
-        DaeError::Lcp(inner) => known(
-            "lcp",
-            nowhere(),
-            fields([("reason", json!(lcp_reason(inner)))]),
-        ),
+        // the three share one fix: look at the switch configuration at that instant. Which
+        // instant, and which configuration, arrive through `DaeError::AtStep` -- see this
+        // match's last arm -- and `lcp_path_fields` adds what the tableau itself knows.
+        DaeError::Lcp(inner) => known("lcp", nowhere(), lcp_path_fields(inner)),
         DaeError::UnknownDiodeInput(name) => {
             known("unknown-diode-input", at_element(name), no_fields())
         }
@@ -657,7 +675,48 @@ fn dae_known(error: &DaeError) -> Known {
             at_element(block),
             fields([("expected", json!(expected)), ("got", json!(got))]),
         ),
+        // The located form of another failure: the inner variant answers *what*, and this arm
+        // fills in *when* and *in which configuration*. It raises no code of its own -- a
+        // consumer still branches on `lcp` or `linear` -- which is why the vocabulary this
+        // file declares did not change when #187 populated `when` (general-simulator#187).
+        DaeError::AtStep { at, inner } => {
+            let mut known = dae_known(inner);
+            known.when = When {
+                time: Some(at.time),
+                step: Some(at.step as u64),
+            };
+            for (key, value) in switch_fields(&at.switches) {
+                known.fields.insert(key, value);
+            }
+            known
+        }
     }
+}
+
+/// The switch configuration a step failed in, as the record's own fields.
+///
+/// Three keys, and all three omitted when no device's state is known -- which is the first step
+/// of a run, or a run with no piecewise-linear device in it. An empty `conducting` beside a
+/// non-empty configuration says the producer looked and nothing was conducting; no key at all
+/// says it does not know, and those are different answers (rule 3).
+///
+/// `gated_on` is a *subset* of `conducting`, carried separately because the two halves are known
+/// to different standards: a gate command is exact for the failing step, while a diode's segment
+/// is the one the previous accepted step resolved -- this step's own segments are what failed to
+/// be resolved. See [`crate::SwitchConfiguration`].
+fn switch_fields(switches: &SwitchConfiguration) -> Map<String, Value> {
+    if switches.is_empty() {
+        return no_fields();
+    }
+    let mut f = fields([
+        ("conducting", json!(switches.conducting())),
+        ("blocking", json!(switches.blocking())),
+    ]);
+    let gated_on = switches.gated_on();
+    if !gated_on.is_empty() {
+        f.insert("gated_on".to_string(), json!(gated_on));
+    }
+    f
 }
 
 /// Which of Lemke's three outcomes, in the record's own kebab spelling.
@@ -666,10 +725,39 @@ fn dae_known(error: &DaeError) -> Known {
 /// here. A `reason` rather than a code because the three share a fix; see `dae_known`.
 fn lcp_reason(error: &LcpError) -> &'static str {
     match error {
-        LcpError::RayTermination => "ray-termination",
-        LcpError::MaxIterationsExceeded => "max-iterations-exceeded",
+        LcpError::RayTermination { .. } => "ray-termination",
+        LcpError::MaxIterationsExceeded { .. } => "max-iterations-exceeded",
         LcpError::NonFiniteInput => "non-finite-input",
     }
+}
+
+/// What Lemke's path knows about where it stopped, as the record's own fields.
+///
+/// `pivots` is how far along the almost-complementary path the solver got, counting the `z0`
+/// drive-in pivot; `configuration_changed` says whether any device had left the all-blocking
+/// configuration the path starts from when it gave up — the difference between a complaint
+/// about the deck and a complaint about this instant. Both are **omitted** for a non-finite
+/// input, which is rejected before a single pivot: zero pivots there would read as a path that
+/// ran and got nowhere rather than one that never started (rule 3).
+fn lcp_path_fields(error: &LcpError) -> Map<String, Value> {
+    let mut f = fields([("reason", json!(lcp_reason(error)))]);
+    match error {
+        LcpError::RayTermination {
+            pivots,
+            configuration_changed,
+        } => {
+            f.insert("pivots".to_string(), json!(pivots));
+            f.insert(
+                "configuration_changed".to_string(),
+                json!(configuration_changed),
+            );
+        }
+        LcpError::MaxIterationsExceeded { pivots } => {
+            f.insert("pivots".to_string(), json!(pivots));
+        }
+        LcpError::NonFiniteInput => {}
+    }
+    f
 }
 
 /// A C block's failure, as the fields the record carries for it.
@@ -760,8 +848,11 @@ fn no_fields() -> Map<String, Value> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::linsolve::SingularMatrix;
+    use crate::SolveLocation;
 
     #[test]
     fn a_failure_carries_its_fields_not_only_its_code() {
@@ -783,17 +874,150 @@ mod tests {
         assert_eq!(d.message, e.to_string());
     }
 
+    /// A ray termination with no step attached: raised outside any transient step, which is
+    /// what a single `solve_dc` operating point is.
+    fn unlocated_ray_termination() -> DaeError {
+        DaeError::Lcp(LcpError::RayTermination {
+            pivots: 1,
+            configuration_changed: false,
+        })
+    }
+
+    /// The configuration of the issue's own example: two ideal switches conducting at once,
+    /// with one ordinary diode blocking beside them.
+    fn two_switches_conducting() -> SwitchConfiguration {
+        SwitchConfiguration::of(
+            &BTreeMap::from([
+                ("DSW1".to_string(), crate::GateState::On),
+                ("DSW2".to_string(), crate::GateState::On),
+            ]),
+            &BTreeMap::from([(
+                "D3".to_string(),
+                pwl_devices::IdealDiode::new(0.0, -1e4, 0.0, 0.7, 1.0),
+            )]),
+            &Some(vec![crate::Segment::Leakage]),
+            &BTreeMap::from([("D3".to_string(), 0.0)]),
+        )
+    }
+
     #[test]
     fn what_this_producer_does_not_know_is_omitted_not_nulled() {
-        let d = Diagnostic::from_dae_error(&DaeError::Lcp(LcpError::RayTermination));
+        let d = Diagnostic::from_dae_error(&unlocated_ray_termination());
         let value = serde_json::to_value(&d).unwrap();
-        // Rule 3, and the whole of why #187 is a separate issue: a ray termination knows no
-        // time, no step and no element, so it says none of the three rather than saying zero.
+        // Rule 3: this failure happened outside any step, so it knows no time, no step and no
+        // element, and says none of the three rather than saying zero. What it does know about
+        // itself -- how far Lemke's path got -- it reports.
         assert!(value.get("where").is_none(), "{value}");
         assert!(value.get("when").is_none(), "{value}");
         assert!(value.get("hint").is_none(), "{value}");
-        assert_eq!(value["fields"], json!({"reason": "ray-termination"}));
+        assert_eq!(
+            value["fields"],
+            json!({"reason": "ray-termination", "pivots": 1, "configuration_changed": false})
+        );
         assert_eq!(value["stage"], json!("solve"));
+    }
+
+    #[test]
+    fn a_located_failure_says_which_step_which_instant_and_which_switches() {
+        // The record #187 exists for, and the one gsim-core's own
+        // `fixtures/solve-lcp-ray-termination.json` records.
+        let d = Diagnostic::from_dae_error(
+            &DaeError::Lcp(LcpError::RayTermination {
+                pivots: 7,
+                configuration_changed: true,
+            })
+            .at_step(SolveLocation::in_configuration(
+                4999,
+                4.9992e-4,
+                two_switches_conducting(),
+            )),
+        );
+        let value = serde_json::to_value(&d).unwrap();
+        assert_eq!(value["code"], json!("lcp"), "the inner code, unchanged");
+        assert_eq!(value["when"], json!({"time": 4.9992e-4, "step": 4999}));
+        assert_eq!(
+            value["fields"],
+            json!({
+                "reason": "ray-termination",
+                "pivots": 7,
+                "configuration_changed": true,
+                "conducting": ["DSW1", "DSW2"],
+                "blocking": ["D3"],
+                "gated_on": ["DSW1", "DSW2"],
+            })
+        );
+        // Still nowhere: an LCP is about every device at once, so naming one element would be
+        // picking a culprit the tableau never identified.
+        assert!(value.get("where").is_none(), "{value}");
+    }
+
+    #[test]
+    fn a_located_failure_keeps_the_inner_code_and_the_inner_variant_path() {
+        let located = DaeError::Linear(SingularMatrix { pivot_column: 1 })
+            .at_step(SolveLocation::at(4999, 5e-4));
+        assert_eq!(
+            variant_path(&located),
+            "Linear",
+            "a step index is not a kind of failure, so the stderr line does not change"
+        );
+        assert_eq!(Diagnostic::from_dae_error(&located).code, "linear");
+    }
+
+    #[test]
+    fn a_located_failure_with_no_known_configuration_still_says_when() {
+        // A block that threw on the first step of a run: the instant is known, the segments
+        // are not, and the gates are what the failing block was about to decide.
+        let d = Diagnostic::from_dae_error(
+            &DaeError::UnknownBlockInput("CTRL".to_string()).at_step(SolveLocation::at(0, 1e-7)),
+        );
+        let value = serde_json::to_value(&d).unwrap();
+        assert_eq!(value["when"], json!({"time": 1e-7, "step": 0}));
+        assert_eq!(
+            value["fields"],
+            json!({"input": "CTRL"}),
+            "no empty conducting/blocking lists: an empty list claims the producer looked"
+        );
+    }
+
+    #[test]
+    fn a_configuration_with_no_gated_switch_in_it_omits_that_key() {
+        let configuration = SwitchConfiguration::of(
+            &BTreeMap::new(),
+            &BTreeMap::from([(
+                "D1".to_string(),
+                pwl_devices::IdealDiode::new(0.0, -1e4, 0.0, 0.7, 1.0),
+            )]),
+            &Some(vec![crate::Segment::Forward]),
+            &BTreeMap::from([("D1".to_string(), 1.0)]),
+        );
+        let fields = switch_fields(&configuration);
+        assert_eq!(fields["conducting"], json!(["D1"]));
+        assert_eq!(
+            fields["blocking"],
+            json!([] as [&str; 0]),
+            "an empty side of a configuration that was read is a real answer"
+        );
+        assert!(!fields.contains_key("gated_on"), "{fields:?}");
+    }
+
+    #[test]
+    fn a_clean_stop_is_never_given_a_step() {
+        // Every transient loop in this crate recognises `StopRequested` by variant in order to
+        // leave normally and still write its final checkpoint. Wrapping it would turn a clean
+        // stop into an abort.
+        let stopped = DaeError::StopRequested.at_step(SolveLocation::at(10, 1e-6));
+        assert_eq!(stopped, DaeError::StopRequested);
+    }
+
+    #[test]
+    fn the_innermost_step_wins_when_a_failure_is_located_twice() {
+        // An adaptive run: the attempt that failed is at a trial `dt` the accepted-step loop
+        // outside it knows nothing about, so the location nearest the failure is the true one.
+        let located = unlocated_ray_termination()
+            .at_step(SolveLocation::at(4999, 4.9992e-4))
+            .at_step(SolveLocation::at(5000, 5.1e-4));
+        let when = Diagnostic::from_dae_error(&located).when.unwrap();
+        assert_eq!((when.step, when.time), (Some(4999), Some(4.9992e-4)));
     }
 
     #[test]
@@ -857,11 +1081,17 @@ mod tests {
     }
 
     #[test]
-    fn a_singular_matrix_reports_the_only_thing_it_knows() {
+    fn a_singular_matrix_on_its_own_reports_the_only_thing_it_knows() {
+        // The factorisation is handed a matrix and nothing else, so this is the whole of what
+        // the variant knows. The step and the configuration come from `at_step`, which is what
+        // the test above checks.
         let d = Diagnostic::from_dae_error(&DaeError::Linear(SingularMatrix { pivot_column: 7 }));
         assert_eq!(d.code, "linear");
         assert_eq!(d.fields["pivot_column"], json!(7));
-        assert!(d.when.is_none(), "general-simulator#187, not this issue");
+        assert!(
+            d.when.is_none(),
+            "no step was attached, so there is no instant to report"
+        );
     }
 
     #[test]
@@ -877,7 +1107,7 @@ mod tests {
             "CScript(MissingSymbol)"
         );
         assert_eq!(
-            variant_path(&DaeError::Lcp(LcpError::RayTermination)),
+            variant_path(&unlocated_ray_termination()),
             "Lcp(RayTermination)"
         );
         assert_eq!(

@@ -11,9 +11,13 @@
 //! writing its sentence. This file checks that the sentences are *sentences*, and pins the two
 //! the code-block path depends on most.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use dae_runtime::DaeError;
+use dae_runtime::{
+    simulate_transient_with_ideal_switches, DaeError, GateState, SolveLocation, SwitchConfiguration,
+};
+use pwl_devices::{IdealDiode, IdealSwitch};
 
 /// One instance of every variant that does not need a foreign error value to construct, plus
 /// the three FFI-wrapping ones, which are the whole reason this issue exists.
@@ -127,7 +131,50 @@ fn representative_errors() -> Vec<DaeError> {
             expected: 3,
             got: 2,
         },
+        // The located form, which appends the instant and the switch configuration to the
+        // inner failure's own sentence: three more chances for a brace to reach a reader.
+        DaeError::Lcp(lcp_solver::LcpError::RayTermination {
+            pivots: 7,
+            configuration_changed: true,
+        })
+        .at_step(SolveLocation::in_configuration(
+            4999,
+            4.9992e-4,
+            switch_configuration(),
+        )),
+        // And the located form whose configuration is not known, which appends the instant
+        // alone.
+        DaeError::UnknownBlockInput("CTRL".to_string()).at_step(SolveLocation::at(0, 1e-6)),
     ]
+}
+
+/// Two switches conducting and one diode blocking, built the only way a caller can build one:
+/// out of a run that failed in that configuration.
+fn switch_configuration() -> SwitchConfiguration {
+    let switch = IdealSwitch::new(0.0, IdealDiode::new(0.0, -1e4, 0.0, 0.7, 1.0));
+    let error = simulate_transient_with_ideal_switches(
+        "V1 a 0 5\nR1 a 0 10\nD1 a 0 d\nDSW1 a 0 sw\nDSW2 a 0 sw",
+        general_spice_core::Dialect::Ngspice,
+        &BTreeMap::from([("D1".to_string(), IdealDiode::new(0.0, -1e4, 0.0, 0.7, 1.0))]),
+        &BTreeMap::from([("DSW1".to_string(), switch), ("DSW2".to_string(), switch)]),
+        |_name, t| {
+            if t >= 2.5e-6 {
+                GateState::On
+            } else {
+                GateState::Off
+            }
+        },
+        0.0,
+        None,
+        1e-5,
+        1e-6,
+    )
+    .expect_err("two ideal switches across an ideal source is a short");
+    error
+        .location()
+        .expect("located at the step the gates closed on")
+        .switches
+        .clone()
 }
 
 #[test]

@@ -118,6 +118,16 @@ numerically risky part of this project small enough to verify against hand-deriv
   `scripts/check-diagnostic-codes.sh` gates it against this file. See
   [the output contract](output-contract.md#l4--diagnostics).
 
+- **`solve_location.rs`** — where in a run a failure happened: the step index, the solver time,
+  and which piecewise-linear devices were conducting or blocking in the configuration that
+  failed. Attached by `DaeError::at_step`, which `fold_and_solve` applies to every failure out of
+  the fold — one place, so a failure from a code path added later is located too. The two halves
+  of a configuration are kept apart because they are known to different standards: a gate
+  command is exact for the failing step, while a diode's segment is the one the *previous*
+  accepted step resolved, this step's own segments being exactly what failed to be computed. A
+  device in no known state is omitted rather than guessed, and a solve that is not a step of a
+  run at all — a single operating point — is given no location rather than step zero.
+
 ## Where the rest of the story lives
 
 This chapter is orientation. The depth is elsewhere: `lcp-formulation.md` (the fold into
@@ -138,7 +148,7 @@ of this crate).
   `resolve_gates`, the three `simulate_transient_with_blocks*` entry points,
   `ADAPTIVE_STEP_HARD_CAP`.
 - `crates/dae-runtime/src/step_control.rs`, `closed_loop.rs`, `topology.rs`, `linsolve.rs`,
-  `diagnostic.rs` — module docs.
+  `diagnostic.rs`, `solve_location.rs` — module docs.
 - `AGENTS.md` — "Project boundaries".
 - `docs/journal/2026-09.md` — the 2026-09-11 `ic=` solve→assignment entry.
 

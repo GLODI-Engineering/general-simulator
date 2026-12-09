@@ -165,9 +165,11 @@ pub fn simulate_closed_loop(
         let forced = fresh_reason || ringing_cooldown > 0;
 
         let (system, all_diodes) =
-            crate::build_with_ideal_switches(&statements, dialect, diodes, &states, shared_r_on)?;
+            crate::build_with_ideal_switches(&statements, dialect, diodes, &states, shared_r_on)
+                .map_err(|error| error.at_step(crate::SolveLocation::at(step_index, t)))?;
         let (point, used_backward_euler) = step_with_fallback(
             &mut StepContext {
+                step: Some(step_index),
                 system: &system,
                 statements: &statements,
                 diodes: &all_diodes,
@@ -178,6 +180,7 @@ pub fn simulate_closed_loop(
                 prev_segments: &prev_segments,
                 extra_values: &NO_BLOCK_OUTPUTS,
                 extra_values_prev: &NO_BLOCK_OUTPUTS,
+                gates: &gate_states,
                 caches: &mut caches,
             },
             dt,

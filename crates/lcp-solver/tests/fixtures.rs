@@ -112,7 +112,45 @@ fn ray_termination_on_infeasible_problem() {
     let m = vec![vec![-1.0]];
     let q = vec![-1.0];
     let err = solve(&m, &q).expect_err("this LCP has no complementary solution");
-    assert_eq!(err, LcpError::RayTermination);
+    // One pivot -- the `z0` drive-in -- and then the very first ratio test found no row to
+    // pivot on. Nothing had entered the basis, so the configuration this path starts from, the
+    // all-blocking one, is itself the configuration with no solution. That distinction is what
+    // a reader of the diagnostic acts on: a deck to look at, rather than an instant to look at
+    // (general-simulator#187).
+    assert_eq!(
+        err,
+        LcpError::RayTermination {
+            pivots: 1,
+            configuration_changed: false,
+        }
+    );
+}
+
+/// The other half of that distinction: a ray reached **after** the path had already moved a
+/// device into conduction.
+///
+/// `M = [[-2, -2], [-2, -1]]`, `q = [1, -1]`. Every complementary branch is infeasible, by hand:
+///
+/// * `z = (0, 0)` leaves `w = (1, -1)`, and `w_1 < 0`;
+/// * `z_0 = 0`, `w_1 = 0` gives `-z_1 - 1 = 0`, so `z_1 = -1`;
+/// * `w_0 = 0`, `z_1 = 0` gives `z_0 = 1/2` and then `w_1 = -2`;
+/// * `w_0 = w_1 = 0` gives `z_1 = 2` and then `z_0 = -3/2`.
+///
+/// So this (M, q) has no solution either, but Lemke's path gets one pivot past the drive-in --
+/// `z_1` enters the basis -- before running off. `configuration_changed` is then `true`, and it
+/// says the configuration the path ran off from is not the one it began in.
+#[test]
+fn ray_termination_after_a_device_had_already_moved() {
+    let m = vec![vec![-2.0, -2.0], vec![-2.0, -1.0]];
+    let q = vec![1.0, -1.0];
+    let err = solve(&m, &q).expect_err("this LCP has no complementary solution either");
+    assert_eq!(
+        err,
+        LcpError::RayTermination {
+            pivots: 2,
+            configuration_changed: true,
+        }
+    );
 }
 
 /// NaN in q (e.g. from an overflowing upstream device parameter) used to reach a

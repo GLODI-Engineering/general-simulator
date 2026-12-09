@@ -202,6 +202,25 @@ in `gsim-core`; this engine's own codes are declared in `docs/contract/solve-cod
 developer guide's [output contract](../../dev-guide/src/output-contract.md) chapter explains how
 the layer fits beside the exit code.
 
+**A failure that happened while a step was being solved says which step.** Its record carries a
+`when` — `{"time": 5.0e-4, "step": 499}` — and, where the devices' states are known, a
+`fields.conducting` and `fields.blocking` naming which switches and diodes were in which state.
+The sentence on stderr ends with the same thing in words, after a `--`:
+
+```text
+error: Linear: the circuit matrix is singular at column 1: some node or branch is not
+determined by the netlist (a floating node, a shorted voltage source, or two inductors in
+series with no path to ground) -- at t = 5.000000e-4 s, step 499, DSW1 and DSW2 were conducting
+and nothing was blocking
+```
+
+So every documented error sentence in this book is the *beginning* of what a transient run
+prints for it: the failure first, then where it happened. A failure raised before the first step
+— an unreadable netlist, a deck refused on inspection — has no step and says nothing after the
+`--`, because there is no instant to report rather than a zero to print. The time is printed to
+six significant figures; the record's own `when.time` carries the full value, which is what a
+displayer should put its marker at.
+
 Two ways to get one, and no third: pass `--events <path>`, or run a deck that declares a
 `kind=rule` card, which opens `<netlist stem>.events.jsonl` anyway and gets the record appended
 to it. A failing run that did neither writes no file — a binary that scattered logs beside every
