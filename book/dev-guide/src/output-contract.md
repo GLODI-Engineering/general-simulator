@@ -421,6 +421,42 @@ and a displayer has an instant to mark. `code` is unchanged, `where` is unchange
 consumer that never reads `when` is unaffected — which is why this was an optional-field
 addition rather than a `schema_version` bump.
 
+### A non-finite state is a located failure, not a result
+
+[#199](https://github.com/GLODI-Engineering/general-simulator/issues/199). The linear solve does
+not refuse every matrix it cannot honestly solve. A zero-ohm branch is stamped as the
+conductance $1/R = +\infty$, two of them in series make the elimination compute
+$\infty - \infty = \text{NaN}$, and a `NaN` pivot passes a magnitude test because every
+comparison against `NaN` is false. The fold used to finish and return a state of `NaN`, and the
+run wrote it out as its waveform — while the *parallel* form of the same mistake was refused as
+a singular matrix. Which of the two a user got was decided by their topology, not by their
+mistake (GOTCHA-007).
+
+The fold now checks the state it solved for before returning it, and a non-finite unknown is
+`DaeError::NonFiniteState`, code `non-finite-state`. It is raised inside the fold, so the
+step, the instant and the switch configuration come from `at_step` exactly as above, and
+`fields.unknowns` names the unknowns that went non-finite by the deck's own names:
+
+```json
+{"record":"diagnostic","stage":"solve","code":"non-finite-state","severity":"error",
+ "when":{"time":5.0e-4,"step":499},
+ "fields":{"unknowns":["V(a)","V(m)","I(V1)"],"conducting":["DSW1","DSW2"],
+           "blocking":[],"gated_on":["DSW1","DSW2"]},
+ "message":"the solved state is not finite: V(a), V(m) and I(V1) were NaN or infinite -- ..."}
+```
+
+The values are deliberately not in `fields`: a `NaN` is not a JSON number, and which of `NaN` or
+infinity it was says nothing a reader can act on that the names do not. The CLI exits `4` for
+it, the code a run abandoned for a non-finite value already had, and writes no row for the step
+that went non-finite. Its own per-row check stays, and is now what catches a non-finite **block
+output**, which is not part of the solved state.
+
+The check is one pass of `order` comparisons per fold. Measured with `--features probe_phases`
+inside the changed region, on `benches/three_leg_bridge.cir` (order 12, six devices, $2 \times
+10^{5}$ steps): `finite` $\approx 5\,\text{ms}$ beside an unchanged `x0` — one triangular
+solve of the same order — of $40\,\text{ms}$, in a fold of $1.9\,\text{s}$. The probe's own
+two timer reads are most of that $5\,\text{ms}$.
+
 Two limits, stated rather than implied. A device in no known state is **omitted**: the first
 step of a run has no previous segments to read, and a gate edge rebuilds the device set, so
 there are failures whose `conducting` list is shorter than the deck. And a failure raised
@@ -469,13 +505,6 @@ A new engine — `ngspice` as the example — needs, in this order:
 Each of these is a gap in the contract's implementation, not in the contract. They are listed here
 because specifying them as though they were done is how a contract becomes fiction.
 
-- **A non-finite state is not reported at all, so it has nothing to locate.** Nothing in the
-  solve path checks the state it produced for `NaN` or infinity, so a run whose matrix carries
-  an infinite conductance — two *ideal*, zero-ohm switches in series across a source, for
-  instance — can return `Ok` with a state of `NaN` and write it to the output. That is worse
-  than the failure it should have been: `--mode transient` exits zero and the waveform is
-  silently nonsense. Detecting it, and raising it as a located failure like every other,
-  is [#199](https://github.com/GLODI-Engineering/general-simulator/issues/199).
 - **The `parse` stage has a line number inside its sentence and nowhere to put it.**
   `general-mna`'s parser hands back a formatted `String`, so `where.netlist_line` — the single
   most useful field a `parse` diagnostic could carry — is omitted. Recovering it with a regular

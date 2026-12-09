@@ -362,6 +362,7 @@ pub fn variant_path(error: &DaeError) -> &'static str {
         DaeError::BlockInitialConditionLength { .. } => "BlockInitialConditionLength",
         DaeError::VectorSignalNotSupported { .. } => "VectorSignalNotSupported",
         DaeError::VectorSignalSizeMismatch { .. } => "VectorSignalSizeMismatch",
+        DaeError::NonFiniteState { .. } => "NonFiniteState",
         // The inner variant's own path. A step index is not a kind of failure, and the stderr
         // line a user has been reading since before #187 must not change because a failure now
         // knows when it happened.
@@ -674,6 +675,14 @@ fn dae_known(error: &DaeError) -> Known {
             "vector-signal-size-mismatch",
             at_element(block),
             fields([("expected", json!(expected)), ("got", json!(got))]),
+        ),
+        // The unknowns by the deck's own names, and not their values: a `NaN` is not a JSON
+        // number, and which of `NaN` or infinity it was says nothing a reader can act on that
+        // the names do not (#199). The step, instant and switch set arrive through `AtStep`.
+        DaeError::NonFiniteState { unknowns } => known(
+            "non-finite-state",
+            nowhere(),
+            fields([("unknowns", json!(unknowns))]),
         ),
         // The located form of another failure: the inner variant answers *what*, and this arm
         // fills in *when* and *in which configuration*. It raises no code of its own -- a

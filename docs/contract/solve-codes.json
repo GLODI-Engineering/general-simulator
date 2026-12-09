@@ -39,6 +39,7 @@
         "initial-condition",
         "lcp",
         "linear",
+        "non-finite-state",
         "oct-block-does-not-support-adaptive-step",
         "oct-block-missing-required-file",
         "oct-block-requires-next-sample-hit-for-variable-sample-time",

@@ -163,6 +163,16 @@ fn dense_solve(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, SingularMatrix> {
         .collect();
 
     for pivot_col in 0..n {
+        // A non-finite candidate is refused before the search, not ranked by it. `total_cmp`
+        // orders `NaN` above infinity, so a `max_by` over magnitudes *chooses* a `NaN` when one
+        // is present, and the magnitude test below cannot catch it: every comparison against
+        // `NaN` is false. That is GOTCHA-007's mechanism, and an `E` with a `NaN` in it was
+        // accepted as invertible by exactly this route. Only the matrix columns are checked:
+        // the right-hand side never chooses a pivot, and `derivative` relies on a finite,
+        // invertible `E` solving whatever `x` it is handed.
+        if (pivot_col..n).any(|row| !augmented[row][pivot_col].is_finite()) {
+            return Err(SingularMatrix);
+        }
         let pivot_row = (pivot_col..n)
             .max_by(|&l, &r| {
                 augmented[l][pivot_col]
@@ -206,6 +216,37 @@ fn dense_solve(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, SingularMatrix> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GOTCHA-007's mechanism in this crate's own elimination: before #199 the `NaN` was chosen
+    /// as the pivot, passed the magnitude test, and `E` was accepted as invertible.
+    #[test]
+    fn a_descriptor_matrix_with_a_non_finite_entry_is_refused() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let e = vec![vec![1.0, 0.0], vec![0.0, bad]];
+            assert_eq!(
+                StateSpace::new(
+                    vec![vec![0.0; 2]; 2],
+                    vec![vec![1.0]; 2],
+                    vec![vec![1.0, 0.0]],
+                    vec![vec![0.0]],
+                    Some(e),
+                )
+                .err(),
+                Some(StateSpaceError::NonInvertibleDescriptorMatrix),
+                "E with {bad} on its diagonal"
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_finite_pivot_is_never_chosen() {
+        // The NaN is the largest by `total_cmp` and sits below a finite, usable pivot.
+        let a = vec![vec![1.0, 2.0], vec![f64::NAN, 1.0]];
+        assert_eq!(dense_solve(&a, &[1.0, 1.0]), Err(SingularMatrix));
+        // A non-finite right-hand side is not a pivot candidate, and still solves.
+        let x = dense_solve(&[vec![2.0]], &[f64::NAN]).expect("E is finite and invertible");
+        assert!(x[0].is_nan());
+    }
 
     #[test]
     fn e_none_is_always_valid() {
