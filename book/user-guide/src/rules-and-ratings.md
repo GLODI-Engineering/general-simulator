@@ -387,6 +387,22 @@ not part of the solution, so nothing else examines it, and next step it reaches 
 through a gate or a source value. `sqrt` of a negative, `inv` of zero and `ln` of zero all
 produce one, and none of them refuses.
 
+A non-finite block output leaves a record on the event stream too, whether or not the deck has
+a `kind=rule` card: one `non-finite-block-output` diagnostic, naming the block in
+`where.element`, the step and instant in `when`, and the output column in `fields.output`. That
+column is the block's name, a secondary output's name, or `NAME[i]` for one element of a vector.
+The value is not in it, because a `NaN` is not a JSON number. Its `message` is the "abandoned"
+sentence above, word for word. For the example above, run with `--events`:
+
+```json
+{"record":"diagnostic","stage":"solve","code":"non-finite-block-output","severity":"error",
+ "where":{"element":"BAD"},"when":{"time":1e-7,"step":0},"fields":{"output":"BAD"},
+ "message":"abandoned at step 0 (t = 1e-7 s): 'BAD' is not a finite number. Nothing in the waveform after this point means anything."}
+```
+
+With a rule card, the stream also keeps the `FATAL BAD.finite` event the rules reporter writes,
+so a reader of either shape finds the failure.
+
 The exit code is **4**, its own, because 3 and 4 mean opposite things to whatever reads them: 3
 is a rule doing its job on a run that behaved as the deck said it would, and 4 is a run with no
 result at all.
