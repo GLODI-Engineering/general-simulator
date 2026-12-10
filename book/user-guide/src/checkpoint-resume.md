@@ -21,6 +21,12 @@ on a deck with a PWM-gated ideal switch, a freewheeling diode, `prev:` signals a
 block kind — see `crates/dae-runtime/tests/checkpoint_resume.rs` and
 `crates/general-simulator-cli/tests/checkpoint_cli.rs`.
 
+Step numbers are absolute too. A rule event, a block's report, the finite check and every
+diagnostic written by the resumed run name the step counted from the start of the original run,
+the same step a single run would name. Only a *count* of steps, such as a rule's
+`NOT EVALUATED (N step(s) of this invocation had no such quantity)`, covers the resumed part
+alone, and it says so.
+
 ## When it helps
 
 - **Settling is the expensive part.** A converter whose output filter or control loop takes
