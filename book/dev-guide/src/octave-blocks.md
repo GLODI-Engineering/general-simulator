@@ -63,7 +63,7 @@ directly, on this machine (`octave-cli` 11.1.0):
   (~158 ms), then roughly **0.044 ms per call** afterward — a genuine three-orders-of-magnitude
   difference once a run has more than a handful of steps, which any real transient does.
 
-`dae-runtime`'s own `simulate_transient_with_blocks` spawns this shared session **lazily** — the
+`dae-runtime`'s own `run_transient` spawns this shared session **lazily** — the
 first time it actually encounters a `BlockKind::OctFunc` block while building `block_states`, not
 eagerly for every run — so a netlist that never uses `kind=octfunc` at all never pays Octave's
 own startup cost. The session lives behind `Rc<RefCell<octave_ffi::OctaveSession>>`, cloned

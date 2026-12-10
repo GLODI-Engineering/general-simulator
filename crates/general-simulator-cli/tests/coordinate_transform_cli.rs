@@ -2,7 +2,7 @@
 //! end-to-end check that the grammar documented in `main.rs`'s module doc comment actually
 //! parses and reaches `dae-runtime`'s block graph, not just the `BlockKind` construction tested
 //! directly in `dae-runtime`'s own `coordinate_transform_block.rs`. Uses a dummy always-off
-//! ideal switch purely so `simulate_transient_with_blocks`'s code path is reached at all (same
+//! ideal switch purely so `run_transient`'s code path is reached at all (same
 //! convention as `tests/cscript.rs`) -- it never affects the observed values.
 
 use std::path::PathBuf;

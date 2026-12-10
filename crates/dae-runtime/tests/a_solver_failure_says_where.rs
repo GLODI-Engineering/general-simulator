@@ -43,7 +43,9 @@
 use std::collections::BTreeMap;
 
 use dae_runtime::diagnostic::Diagnostic;
-use dae_runtime::{simulate_transient_with_ideal_switches, DaeError, DeviceState, GateState};
+use dae_runtime::{
+    simulate_transient_gated, DaeError, DeviceState, GateState, TimeStep, TransientRun,
+};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 
@@ -61,11 +63,10 @@ fn shorted_run() -> DaeError {
     let switch = IdealSwitch::new(R_ON, IdealDiode::new(0.0, -1e4, 0.0, 0.7, 1.0));
     let ideal_switches =
         BTreeMap::from([("DSW1".to_string(), switch), ("DSW2".to_string(), switch)]);
-    simulate_transient_with_ideal_switches(
-        NETLIST,
-        Dialect::Ngspice,
-        &BTreeMap::new(),
-        &ideal_switches,
+    simulate_transient_gated(
+        TransientRun::new(NETLIST, Dialect::Ngspice, 1e-3, TimeStep::Fixed(DT))
+            .with_devices(&BTreeMap::new(), &ideal_switches)
+            .shared_r_on(R_ON),
         |_name, t| {
             if t >= GATE_INSTANT {
                 GateState::On
@@ -73,10 +74,6 @@ fn shorted_run() -> DaeError {
                 GateState::Off
             }
         },
-        R_ON,
-        None,
-        1e-3,
-        DT,
     )
     .expect_err("two ideal switches across an ideal source is a short, and must not solve")
 }

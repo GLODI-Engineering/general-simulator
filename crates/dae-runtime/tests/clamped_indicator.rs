@@ -11,8 +11,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dae_runtime::{
-    clamped_indicator, simulate_transient_with_blocks_indicated, AdaptiveConfig, CheckpointControl,
-    Indicators, SignalValue, TimeStep,
+    clamped_indicator, run_transient, AdaptiveConfig, Indicators, SignalValue, TimeStep,
+    TransientCallbacks, TransientRun,
 };
 use general_spice_core::Dialect;
 
@@ -55,24 +55,19 @@ fn run_with(watch: &[&str], step: TimeStep) -> Vec<(f64, BTreeMap<String, Signal
         clamped: watch.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
     };
     let mut rows = Vec::new();
-    simulate_transient_with_blocks_indicated(
-        DECK,
-        Dialect::Ngspice,
-        &system.ideal_diodes,
-        &system.ideal_switches,
-        &system.blocks,
-        &system.gates,
-        system.shared_r_on,
-        None,
-        3e-3,
-        step,
-        1_000_000,
-        CheckpointControl::default(),
-        &indicators,
-        |_| {},
-        |t, _, outputs| {
-            rows.push((t, outputs));
-            Ok(())
+    run_transient(
+        TransientRun::new(DECK, Dialect::Ngspice, 3e-3, step)
+            .with_devices(&system.ideal_diodes, &system.ideal_switches)
+            .with_blocks(&system.blocks, &system.gates)
+            .shared_r_on(system.shared_r_on)
+            .max_adaptive_steps(1_000_000)
+            .indicators(&indicators),
+        TransientCallbacks {
+            on_report: |_| {},
+            on_step: |t, _, outputs| {
+                rows.push((t, outputs));
+                Ok(())
+            },
         },
     )
     .expect("the run completes");

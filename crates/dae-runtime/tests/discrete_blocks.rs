@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 use continuous_blocks::{DiscreteIntegrationMethod, DiscretePid, StateSpace, TransferFunction};
 use dae_runtime::{
-    simulate_transient_with_blocks, BlockInstance, BlockKind, ConstValue, PidClamp, SampleTimeSpec,
-    Signal, SignalValue, TimeStep,
+    BlockInstance, BlockKind, ConstValue, PidClamp, SampleTimeSpec, Signal, SignalValue, TimeStep,
+    TransientRun,
 };
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
@@ -24,22 +24,15 @@ fn run(
     let ideal_switches: BTreeMap<String, IdealSwitch> = BTreeMap::new();
     let diodes: BTreeMap<String, IdealDiode> = BTreeMap::new();
     let gates = BTreeMap::new();
-    simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        blocks,
-        &gates,
-        0.1,
-        None,
-        t_final,
-        TimeStep::Fixed(dt),
-    )
-    .unwrap()
-    .into_iter()
-    .map(|(t, _, outputs)| (t, outputs))
-    .collect()
+    TransientRun::new(netlist, Dialect::Ngspice, t_final, TimeStep::Fixed(dt))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap()
+        .into_iter()
+        .map(|(t, _, outputs)| (t, outputs))
+        .collect()
 }
 
 fn value_at(trace: &[(f64, BTreeMap<String, SignalValue>)], t_target: f64, name: &str) -> f64 {

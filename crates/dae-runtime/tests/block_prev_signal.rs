@@ -13,8 +13,7 @@
 use std::collections::BTreeMap;
 
 use dae_runtime::{
-    simulate_transient_with_blocks, BlockInstance, BlockKind, ConstValue, GainValue, Signal,
-    TimeStep,
+    BlockInstance, BlockKind, ConstValue, GainValue, Signal, TimeStep, TransientRun,
 };
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
@@ -48,19 +47,12 @@ fn block_prev_self_reference_builds_an_exact_discrete_accumulator() {
     let n_steps = 50;
     let t_final = dt * n_steps as f64;
 
-    let trace = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        t_final,
-        TimeStep::Fixed(dt),
-    )
-    .unwrap();
+    let trace = TransientRun::new(netlist, Dialect::Ngspice, t_final, TimeStep::Fixed(dt))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap();
 
     assert_eq!(trace.len(), n_steps);
     for (i, (_, _, outputs)) in trace.iter().enumerate() {
@@ -90,19 +82,12 @@ fn block_prev_of_an_unevaluated_block_is_zero_before_the_first_step() {
         ic: None,
     }];
 
-    let trace = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        1e-6,
-        TimeStep::Fixed(1e-7),
-    )
-    .unwrap();
+    let trace = TransientRun::new(netlist, Dialect::Ngspice, 1e-6, TimeStep::Fixed(1e-7))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap();
 
     let (_, _, outputs) = trace.first().unwrap();
     assert_eq!(outputs["OUT"].as_scalar().unwrap(), 0.0);

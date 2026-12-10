@@ -21,7 +21,7 @@
 //! During dead time (both switches gated off simultaneously, twice per switching period),
 //! node `vx` had essentially zero conductance to any reference from the switch stamps
 //! themselves (only the resonant tank's `Cr` coupled to it at all) -- a genuinely
-//! near-floating node. Under [`dae_runtime::simulate_transient_with_ideal_switches`]'s trapezoidal
+//! near-floating node. Under [`dae_runtime::simulate_transient_gated`]'s trapezoidal
 //! integration, that near-zero damping triggered classic **trapezoidal ringing** (A-stable
 //! but not L-stable: `V(vx)` oscillated between roughly +/-3000V, sign-flipping every single
 //! step, while every other tracked quantity stayed smooth throughout).
@@ -48,7 +48,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::Instant;
 
-use dae_runtime::{simulate_transient_with_ideal_switches, GateState};
+use dae_runtime::{simulate_transient_gated, GateState, TimeStep, TransientRun};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 
@@ -112,16 +112,11 @@ fn main() {
     let t_final = 1e-3; // 100 switching periods, matches both reference decks
 
     let start = Instant::now();
-    let trace = simulate_transient_with_ideal_switches(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
+    let trace = simulate_transient_gated(
+        TransientRun::new(netlist, Dialect::Ngspice, t_final, TimeStep::Fixed(dt))
+            .with_devices(&diodes, &ideal_switches)
+            .shared_r_on(0.01),
         gate_signal,
-        0.01,
-        None,
-        t_final,
-        dt,
     )
     .unwrap();
     let elapsed = start.elapsed();

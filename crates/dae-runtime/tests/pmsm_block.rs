@@ -8,9 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use dae_runtime::{
-    simulate_transient_with_blocks, BlockInstance, BlockKind, ConstValue, Signal, TimeStep,
-};
+use dae_runtime::{BlockInstance, BlockKind, ConstValue, Signal, TimeStep, TransientRun};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 
@@ -68,19 +66,12 @@ fn pmsm_block_matches_hand_derived_rl_circuit_when_decoupled() {
     let steps = 400;
     let t_final = dt * steps as f64;
 
-    let trace = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        t_final,
-        TimeStep::Fixed(dt),
-    )
-    .unwrap();
+    let trace = TransientRun::new(netlist, Dialect::Ngspice, t_final, TimeStep::Fixed(dt))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap();
 
     let (t_last, _, outputs) = trace.last().unwrap();
     let expected_id = (vd / r) * (1.0 - (-t_last * r / l).exp());

@@ -1,7 +1,7 @@
-//! A single ideal switch gate transition mid-simulation, exercising `simulate_transient_with_ideal_switches`
+//! A single ideal switch gate transition mid-simulation, exercising `simulate_transient_gated`
 //! end to end: the netlist is rebuilt (switch <-> `'D'`-stamped body diode) when the gate
 //! state changes, the step lands on backward Euler right at the transition (per
-//! `simulate_transient_with_ideal_switches`'s own documented policy), and the circuit continues
+//! `simulate_transient_gated`'s own documented policy), and the circuit continues
 //! correctly into a *different* RC time constant afterward — checked against a closed-form
 //! solution derived by hand in two phases, before writing this test.
 //!
@@ -24,7 +24,7 @@
 //! jump), giving `Vc(t) = 10 - (10 - Vc(1)) * e^(-(t-1)/1.1)` for `t >= 1`, where
 //! `Vc(1) = 9.3 * (1 - e^(-0.5))` from phase 1's formula.
 
-use dae_runtime::{simulate_transient_with_ideal_switches, GateState};
+use dae_runtime::{simulate_transient_gated, GateState, TimeStep, TransientRun};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 use std::collections::BTreeMap;
@@ -45,16 +45,11 @@ fn gate_transition_mid_simulation_matches_two_phase_hand_derivation() {
         }
     };
 
-    let trace = simulate_transient_with_ideal_switches(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
+    let trace = simulate_transient_gated(
+        TransientRun::new(netlist, Dialect::Ngspice, 3.0, TimeStep::Fixed(1e-3))
+            .with_devices(&diodes, &ideal_switches)
+            .shared_r_on(0.1),
         gate_signal,
-        0.1,
-        None,
-        3.0,
-        1e-3,
     )
     .unwrap();
 

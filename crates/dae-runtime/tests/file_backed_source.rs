@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use dae_runtime::{
-    simulate_transient_with_blocks, BlockInstance, BlockKind, DaeError, PhysicalDomain, Signal,
-    TimeStep, WaveAfter, WaveInterp,
+    BlockInstance, BlockKind, DaeError, PhysicalDomain, Signal, TimeStep, TransientRun, WaveAfter,
+    WaveInterp,
 };
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
@@ -55,24 +55,17 @@ fn trace(
     ];
     blocks.extend(extra);
 
-    simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        t_final,
-        TimeStep::Fixed(dt),
-    )
-    .map(|steps| {
-        steps
-            .iter()
-            .map(|(t, point, _)| (*t, point.value("V(a)").unwrap()))
-            .collect()
-    })
+    TransientRun::new(netlist, Dialect::Ngspice, t_final, TimeStep::Fixed(dt))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .map(|steps| {
+            steps
+                .iter()
+                .map(|(t, point, _)| (*t, point.value("V(a)").unwrap()))
+                .collect()
+        })
 }
 
 fn file_wave(

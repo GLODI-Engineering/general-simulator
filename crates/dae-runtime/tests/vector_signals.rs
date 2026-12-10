@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 use continuous_blocks::{MathFn1, StateSpace};
 use dae_runtime::{
-    simulate_transient_with_blocks, BlockInstance, BlockKind, ConstValue, DaeError, GainValue,
-    Signal, SignalValue, TimeStep,
+    BlockInstance, BlockKind, ConstValue, DaeError, GainValue, Signal, SignalValue, TimeStep,
+    TransientRun,
 };
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
@@ -24,22 +24,15 @@ fn run(
     let ideal_switches: BTreeMap<String, IdealSwitch> = BTreeMap::new();
     let diodes: BTreeMap<String, IdealDiode> = BTreeMap::new();
     let gates = BTreeMap::new();
-    simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        blocks,
-        &gates,
-        0.1,
-        None,
-        t_final,
-        TimeStep::Fixed(dt),
-    )
-    .unwrap()
-    .into_iter()
-    .map(|(t, _, outputs)| (t, outputs))
-    .collect()
+    TransientRun::new(netlist, Dialect::Ngspice, t_final, TimeStep::Fixed(dt))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap()
+        .into_iter()
+        .map(|(t, _, outputs)| (t, outputs))
+        .collect()
 }
 
 #[test]
@@ -177,19 +170,12 @@ fn statespace_rejects_a_flattened_input_length_that_does_not_match_b() {
     let ideal_switches: BTreeMap<String, IdealSwitch> = BTreeMap::new();
     let diodes: BTreeMap<String, IdealDiode> = BTreeMap::new();
     let gates = BTreeMap::new();
-    let err = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        1e-4,
-        TimeStep::Fixed(1e-5),
-    )
-    .unwrap_err();
+    let err = TransientRun::new(netlist, Dialect::Ngspice, 1e-4, TimeStep::Fixed(1e-5))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap_err();
     // `unlocated()`, because a refusal raised while a step was being solved arrives wrapped in
     // the step it happened on -- see `DaeError::at_step`.
     match err.unlocated() {
@@ -286,19 +272,12 @@ fn matrix_gain_rejects_a_scalar_input() {
     let ideal_switches: BTreeMap<String, IdealSwitch> = BTreeMap::new();
     let diodes: BTreeMap<String, IdealDiode> = BTreeMap::new();
     let gates = BTreeMap::new();
-    let err = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        1e-4,
-        TimeStep::Fixed(1e-5),
-    )
-    .unwrap_err();
+    let err = TransientRun::new(netlist, Dialect::Ngspice, 1e-4, TimeStep::Fixed(1e-5))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap_err();
     assert!(
         matches!(err.unlocated(), DaeError::VectorSignalNotSupported { block } if block == "Y")
     );
@@ -360,19 +339,12 @@ fn sum_accepts_all_vector_or_all_scalar_but_rejects_a_mix() {
     let ideal_switches: BTreeMap<String, IdealSwitch> = BTreeMap::new();
     let diodes: BTreeMap<String, IdealDiode> = BTreeMap::new();
     let gates = BTreeMap::new();
-    let err = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &mixed,
-        &gates,
-        0.1,
-        None,
-        1e-4,
-        TimeStep::Fixed(1e-5),
-    )
-    .unwrap_err();
+    let err = TransientRun::new(netlist, Dialect::Ngspice, 1e-4, TimeStep::Fixed(1e-5))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&mixed, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap_err();
     assert!(
         matches!(err.unlocated(), DaeError::VectorSignalNotSupported { block } if block == "S")
     );
@@ -403,19 +375,12 @@ fn pid_rejects_a_vector_error_input() {
     let ideal_switches: BTreeMap<String, IdealSwitch> = BTreeMap::new();
     let diodes: BTreeMap<String, IdealDiode> = BTreeMap::new();
     let gates = BTreeMap::new();
-    let err = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        1e-4,
-        TimeStep::Fixed(1e-5),
-    )
-    .unwrap_err();
+    let err = TransientRun::new(netlist, Dialect::Ngspice, 1e-4, TimeStep::Fixed(1e-5))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap_err();
     assert!(
         matches!(err.unlocated(), DaeError::VectorSignalNotSupported { block } if block == "PID1")
     );

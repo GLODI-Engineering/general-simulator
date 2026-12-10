@@ -3,7 +3,7 @@
 //! `dae-runtime`'s block graph, not just the `BlockKind` construction tested directly in
 //! `dae-runtime`'s own `pmsm_block.rs`. Reuses the same decoupled-R-L-circuit hand derivation
 //! (`vq=0`, `iq(0)=0` keeps `iq`/`omega_m` at zero, leaving `id(t) = (vd/R)*(1 -
-//! exp(-t*R/Ld))`). Uses a dummy always-off ideal switch purely so `simulate_transient_with_blocks`'s
+//! exp(-t*R/Ld))`). Uses a dummy always-off ideal switch purely so `run_transient`'s
 //! code path is reached at all (same convention as `tests/cscript.rs`).
 
 use std::path::PathBuf;

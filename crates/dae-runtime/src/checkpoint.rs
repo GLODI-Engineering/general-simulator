@@ -10,7 +10,7 @@
 //!
 //! # What is in a checkpoint
 //!
-//! Exactly what `simulate_transient_with_blocks_streamed`'s loop carries from one accepted
+//! Exactly what `run_transient`'s loop carries from one accepted
 //! step to the next, and nothing that the netlist itself already determines:
 //!
 //! - the circuit state $x_k$ and $x_{k-1}$, the previous operating point (its diode segments

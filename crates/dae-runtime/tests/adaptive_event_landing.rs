@@ -23,9 +23,8 @@ use std::collections::BTreeMap;
 
 use continuous_blocks::StateSpace;
 use dae_runtime::{
-    simulate_transient_with_blocks, AdaptiveConfig, BlockInstance, BlockKind, ConstValue,
-    GateBinding, PhysicalDomain, SampleTimeSpec, Signal, SignalValue, TimeStep,
-    TransientWithBlocksStep,
+    AdaptiveConfig, BlockInstance, BlockKind, ConstValue, GateBinding, PhysicalDomain,
+    SampleTimeSpec, Signal, SignalValue, TimeStep, TransientRun, TransientWithBlocksStep,
 };
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
@@ -139,19 +138,12 @@ fn count_edges(trace: &[TransientWithBlocksStep]) -> usize {
 }
 
 fn run(step: TimeStep) -> Vec<TransientWithBlocksStep> {
-    simulate_transient_with_blocks(
-        netlist(),
-        Dialect::Ngspice,
-        &BTreeMap::new(),
-        &ideal_switches(),
-        &blocks(),
-        &gates(),
-        0.1,
-        None,
-        T_FINAL,
-        step,
-    )
-    .unwrap()
+    TransientRun::new(netlist(), Dialect::Ngspice, T_FINAL, step)
+        .with_devices(&BTreeMap::new(), &ideal_switches())
+        .with_blocks(&blocks(), &gates())
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap()
 }
 
 #[test]
@@ -273,17 +265,11 @@ fn a_blocks_sample_period_is_exact_under_adaptive_stepping() {
     let t_final = TS * 12.0;
     // A plain RC and no gates: this test is about the block clock, so nothing here should
     // depend on the switching fixture the rest of this file shares.
-    let trace = simulate_transient_with_blocks(
+    let trace = TransientRun::new(
         "V1 a 0 5
 R1 a b 1k
 C1 b 0 1u",
         Dialect::Ngspice,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &blocks,
-        &BTreeMap::new(),
-        0.1,
-        None,
         t_final,
         TimeStep::Adaptive(AdaptiveConfig {
             dt_init: TS / 3.0,
@@ -295,6 +281,10 @@ C1 b 0 1u",
             abstol: 1e-6,
         }),
     )
+    .with_devices(&BTreeMap::new(), &BTreeMap::new())
+    .with_blocks(&blocks, &BTreeMap::new())
+    .shared_r_on(0.1)
+    .trace()
     .unwrap();
 
     let mut hits: Vec<f64> = Vec::new();

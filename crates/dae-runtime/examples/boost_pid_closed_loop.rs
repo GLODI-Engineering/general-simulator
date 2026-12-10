@@ -9,7 +9,10 @@ use std::collections::BTreeMap;
 use std::io::Write;
 
 use continuous_blocks::Pid;
-use dae_runtime::{sawtooth_carrier, simulate_closed_loop, GateState};
+use dae_runtime::{
+    sawtooth_carrier, simulate_closed_loop_run, ClosedLoopCallbacks, ClosedLoopController,
+    GateState, TimeStep, TransientRun,
+};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 
@@ -44,20 +47,19 @@ fn main() {
     let dt = 1e-7;
     let t_final = 0.010;
 
-    let trace = simulate_closed_loop(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &controller,
-        move |_| reference,
-        measure,
-        pwm,
-        (0.0, 1.0),
-        0.01,
-        None,
-        t_final,
-        dt,
+    let trace = simulate_closed_loop_run(
+        TransientRun::new(netlist, Dialect::Ngspice, t_final, TimeStep::Fixed(dt))
+            .with_devices(&diodes, &ideal_switches)
+            .shared_r_on(0.01),
+        ClosedLoopController {
+            controller: &controller,
+            output_clamp: (0.0, 1.0),
+        },
+        ClosedLoopCallbacks {
+            reference: move |_| reference,
+            measure,
+            pwm,
+        },
     )
     .unwrap();
 

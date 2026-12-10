@@ -4,7 +4,7 @@
 //! graph, not just `cscript-ffi`'s own lower-level unit tests. Both fixture netlists use a
 //! dummy always-off ideal switch (`gate=block` reading a `Const(0)` wrapped in a `domain=voltage`
 //! `sig2phys`) purely so
-//! `simulate_transient_with_blocks`'s code path
+//! `run_transient`'s code path
 //! is reached at all -- `general-simulator-cli` only evaluates the block graph when at least one
 //! ideal switch is declared (see `main.rs`'s `run()`); the ideal switch being off never affects R1/the
 //! observed cscript output.

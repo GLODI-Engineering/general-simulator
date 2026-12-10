@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use dae_runtime::{
-    simulate_transient_with_ideal_switches, DaeError, GateState, SolveLocation, SwitchConfiguration,
+    simulate_transient_gated, DaeError, GateState, SolveLocation, SwitchConfiguration, TimeStep,
+    TransientRun,
 };
 use pwl_devices::{IdealDiode, IdealSwitch};
 
@@ -160,11 +161,18 @@ fn representative_errors() -> Vec<DaeError> {
 /// out of a run that failed in that configuration.
 fn switch_configuration() -> SwitchConfiguration {
     let switch = IdealSwitch::new(0.0, IdealDiode::new(0.0, -1e4, 0.0, 0.7, 1.0));
-    let error = simulate_transient_with_ideal_switches(
-        "V1 a 0 5\nR1 a 0 10\nD1 a 0 d\nDSW1 a 0 sw\nDSW2 a 0 sw",
-        general_spice_core::Dialect::Ngspice,
-        &BTreeMap::from([("D1".to_string(), IdealDiode::new(0.0, -1e4, 0.0, 0.7, 1.0))]),
-        &BTreeMap::from([("DSW1".to_string(), switch), ("DSW2".to_string(), switch)]),
+    let error = simulate_transient_gated(
+        TransientRun::new(
+            "V1 a 0 5\nR1 a 0 10\nD1 a 0 d\nDSW1 a 0 sw\nDSW2 a 0 sw",
+            general_spice_core::Dialect::Ngspice,
+            1e-5,
+            TimeStep::Fixed(1e-6),
+        )
+        .with_devices(
+            &BTreeMap::from([("D1".to_string(), IdealDiode::new(0.0, -1e4, 0.0, 0.7, 1.0))]),
+            &BTreeMap::from([("DSW1".to_string(), switch), ("DSW2".to_string(), switch)]),
+        )
+        .shared_r_on(0.0),
         |_name, t| {
             if t >= 2.5e-6 {
                 GateState::On
@@ -172,10 +180,6 @@ fn switch_configuration() -> SwitchConfiguration {
                 GateState::Off
             }
         },
-        0.0,
-        None,
-        1e-5,
-        1e-6,
     )
     .expect_err("two ideal switches across an ideal source is a short");
     error

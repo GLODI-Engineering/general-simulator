@@ -99,7 +99,7 @@ pub struct UnknownDiodeInput(pub String);
 /// system's other derived work ([`crate::linsolve::SystemCaches`]) is right — but "beside" is
 /// a convention, and a stale index is not an error anyone sees: it would read some other
 /// unknown's voltage as a device's terminal and report plausible numbers for a device nobody
-/// drew. [`crate::simulate_closed_loop`] already holds one `SystemCaches` across a system it
+/// drew. [`crate::simulate_closed_loop_run`] already holds one `SystemCaches` across a system it
 /// rebuilds on every step, which is exactly that hazard, and it is how this validation came to
 /// be written rather than assumed.
 ///

@@ -25,7 +25,10 @@ use pwl_devices::{IdealDiode, IdealSwitch};
 use crate::linsolve::SystemCaches;
 use crate::step_context::{StepContext, NO_BLOCK_OUTPUTS};
 
-use crate::{classify_segments, step_with_fallback, DaeError, GateState, OperatingPoint, Segment};
+use crate::{
+    classify_segments, step_with_fallback, DaeError, GateState, OperatingPoint, Segment, TimeStep,
+    TransientRun,
+};
 
 /// A free-running sawtooth PWM carrier in `[0, 1)` at frequency `freq_hz`. Compare a duty
 /// command (also `[0, 1]`) against this to decide gate state: on while the carrier is below
@@ -40,7 +43,7 @@ pub fn sawtooth_carrier(t: f64, freq_hz: f64) -> f64 {
 /// state carried forward internally) is stepped with `reference(t) - measured` as its input
 /// via RK4, and `pwm(controller_output, t)` decides every ideal switch's gate state for this step
 /// from that controller output. Everything else matches
-/// [`crate::simulate_transient_with_ideal_switches`] (system rebuilt per step, trapezoidal with
+/// [`crate::simulate_transient_gated`] (system rebuilt per step, trapezoidal with
 /// backward-Euler fallback on any diode-segment or gate-state change).
 ///
 /// `reference` is a function of time rather than a fixed value so a reference-step robustness
@@ -64,22 +67,45 @@ pub fn sawtooth_carrier(t: f64, freq_hz: f64) -> f64 {
 /// (two-sided) anti-windup is the standard, well-known fix for exactly this failure mode.
 ///
 /// Returns, per step: `(t, OperatingPoint, controller_output)`.
-#[allow(clippy::too_many_arguments)]
-pub fn simulate_closed_loop(
-    source: &str,
-    dialect: Dialect,
-    diodes: &BTreeMap<String, IdealDiode>,
-    ideal_switches: &BTreeMap<String, IdealSwitch>,
-    controller: &StateSpace,
-    reference: impl Fn(f64) -> f64,
-    measure: impl Fn(&OperatingPoint) -> f64,
-    pwm: impl Fn(f64, f64) -> BTreeMap<String, GateState>,
-    output_clamp: (f64, f64),
-    shared_r_on: f64,
-    x_initial: Option<&[f64]>,
-    t_final: f64,
-    dt: f64,
-) -> Result<Vec<(f64, OperatingPoint, f64)>, DaeError> {
+///
+/// The run is a [`TransientRun`] (#189), shared with [`crate::run_transient`]; the controller
+/// and its clamp are a [`ClosedLoopController`], and `reference`, `measure` and `pwm` are
+/// [`ClosedLoopCallbacks`].
+///
+/// # Panics
+///
+/// If `run.step` is not [`TimeStep::Fixed`], or `run` names blocks, gates, checkpoints or
+/// indicators; see [`crate::simulate_transient_gated`].
+pub fn simulate_closed_loop_run<Ref, Meas, Pwm>(
+    run: TransientRun<'_>,
+    controller: ClosedLoopController<'_>,
+    callbacks: ClosedLoopCallbacks<Ref, Meas, Pwm>,
+) -> Result<Vec<(f64, OperatingPoint, f64)>, DaeError>
+where
+    Ref: Fn(f64) -> f64,
+    Meas: Fn(&OperatingPoint) -> f64,
+    Pwm: Fn(f64, f64) -> BTreeMap<String, GateState>,
+{
+    let dt = crate::fixed_step_only(&run, "simulate_closed_loop_run");
+    let TransientRun {
+        source,
+        dialect,
+        diodes,
+        ideal_switches,
+        shared_r_on,
+        x_initial,
+        t_final,
+        ..
+    } = run;
+    let ClosedLoopController {
+        controller,
+        output_clamp,
+    } = controller;
+    let ClosedLoopCallbacks {
+        reference,
+        measure,
+        pwm,
+    } = callbacks;
     let statements = general_mna::parse_and_flatten(source, dialect).map_err(DaeError::Parse)?;
 
     // A zero initial gate assignment (no measurement exists yet) just to learn `order` for the
@@ -203,4 +229,63 @@ pub fn simulate_closed_loop(
         trace.push((t, point, controller_output));
     }
     Ok(trace)
+}
+
+/// The controller a closed loop runs, and the range its output is clamped to. See
+/// [`simulate_closed_loop_run`].
+#[derive(Clone, Copy)]
+pub struct ClosedLoopController<'a> {
+    pub controller: &'a StateSpace,
+    /// `(lo, hi)`: the controller output's unsaturated range, against which two-sided
+    /// conditional-integration anti-windup is applied.
+    pub output_clamp: (f64, f64),
+}
+
+/// What a closed loop calls each step. See [`simulate_closed_loop_run`].
+pub struct ClosedLoopCallbacks<Ref, Meas, Pwm> {
+    /// The setpoint at time `t`.
+    pub reference: Ref,
+    /// The measured value, read from the previous step's operating point.
+    pub measure: Meas,
+    /// Every switch's gate state for this step, from the controller output and `t`.
+    pub pwm: Pwm,
+}
+
+/// [`simulate_closed_loop_run`] with the run as a parameter list.
+#[deprecated(
+    since = "0.18.0",
+    note = "use `simulate_closed_loop_run(TransientRun, ClosedLoopController, \
+            ClosedLoopCallbacks)` (#189)"
+)]
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_closed_loop(
+    source: &str,
+    dialect: Dialect,
+    diodes: &BTreeMap<String, IdealDiode>,
+    ideal_switches: &BTreeMap<String, IdealSwitch>,
+    controller: &StateSpace,
+    reference: impl Fn(f64) -> f64,
+    measure: impl Fn(&OperatingPoint) -> f64,
+    pwm: impl Fn(f64, f64) -> BTreeMap<String, GateState>,
+    output_clamp: (f64, f64),
+    shared_r_on: f64,
+    x_initial: Option<&[f64]>,
+    t_final: f64,
+    dt: f64,
+) -> Result<Vec<(f64, OperatingPoint, f64)>, DaeError> {
+    simulate_closed_loop_run(
+        TransientRun::new(source, dialect, t_final, TimeStep::Fixed(dt))
+            .with_devices(diodes, ideal_switches)
+            .shared_r_on(shared_r_on)
+            .x_initial(x_initial),
+        ClosedLoopController {
+            controller,
+            output_clamp,
+        },
+        ClosedLoopCallbacks {
+            reference,
+            measure,
+            pwm,
+        },
+    )
 }

@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use dae_runtime::{simulate_transient_with_blocks, DaeError, SignalValue, TimeStep};
+use dae_runtime::{DaeError, SignalValue, TimeStep, TransientRun};
 use general_mna::{build_system, System};
 use general_spice_core::Dialect;
 
@@ -23,22 +23,15 @@ fn run(blocks_text: &str, t_final: f64, dt: f64) -> Vec<(f64, BTreeMap<String, S
         shared_r_on,
         ..
     } = build_system(&source, Dialect::Ngspice).unwrap();
-    simulate_transient_with_blocks(
-        &source,
-        Dialect::Ngspice,
-        &ideal_diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        shared_r_on,
-        None,
-        t_final,
-        TimeStep::Fixed(dt),
-    )
-    .unwrap()
-    .into_iter()
-    .map(|(t, _, outputs)| (t, outputs))
-    .collect()
+    TransientRun::new(&source, Dialect::Ngspice, t_final, TimeStep::Fixed(dt))
+        .with_devices(&ideal_diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(shared_r_on)
+        .trace()
+        .unwrap()
+        .into_iter()
+        .map(|(t, _, outputs)| (t, outputs))
+        .collect()
 }
 
 fn scalar(outputs: &BTreeMap<String, SignalValue>, name: &str) -> f64 {
@@ -224,19 +217,12 @@ fn a_hand_built_ic_of_the_wrong_length_is_refused() {
     )
     .unwrap();
     blocks.iter_mut().find(|b| b.name == "G").unwrap().ic = Some(vec![1.0, 2.0]);
-    let err = simulate_transient_with_blocks(
-        CIRCUIT,
-        Dialect::Ngspice,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &blocks,
-        &BTreeMap::new(),
-        0.1,
-        None,
-        0.01,
-        TimeStep::Fixed(0.01),
-    )
-    .unwrap_err();
+    let err = TransientRun::new(CIRCUIT, Dialect::Ngspice, 0.01, TimeStep::Fixed(0.01))
+        .with_devices(&BTreeMap::new(), &BTreeMap::new())
+        .with_blocks(&blocks, &BTreeMap::new())
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap_err();
     assert!(matches!(
         err,
         DaeError::BlockInitialConditionLength {

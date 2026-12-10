@@ -6,7 +6,7 @@
 //! state each transient step. `general-mna` owns *what these types are* and *parsing them out
 //! of source text* (`general_mna::build_system`); this module owns *evaluating* the graph over
 //! time (`BlockState`, `evaluate_blocks`, `topological_order`,
-//! `simulate_transient_with_blocks`) — an error signal is a `Sum` block's output, a filtered-
+//! `run_transient`) — an error signal is a `Sum` block's output, a filtered-
 //! derivative PID compensator is a `TransferFunction` given its own `N(s)/D(s)` coefficients,
 //! and a frequency-modulated PWM carrier is `Pid -> Gain -> PhaseShiftPwm`, not a single
 //! function that bakes a specific topology together.
@@ -28,7 +28,7 @@
 //! the whole graph is evaluated once per circuit step (in the causal order [`topological_order`]
 //! derives from the graph's own `Signal::Block` dependencies — declaration order is not the
 //! evaluation order; see that function and [`BlockInstance`]), and the result decides gate
-//! states before the circuit step itself is solved. [`crate::simulate_closed_loop`] (a single
+//! states before the circuit step itself is solved. [`crate::simulate_closed_loop_run`] (a single
 //! fixed `Sum`-then-`Pid`-then-duty-
 //! comparator topology, named for the one case it was first built for) remains as a lighter
 //! Rust-level convenience for simple direct callers; this module is the general one, used by
@@ -57,7 +57,7 @@ pub use general_mna::block_graph::{
     PidClamp, SampleTimeSpec, Signal, SignalValue, WaveAfter, WaveInterp,
 };
 
-/// Hard ceiling on accepted [`TimeStep::Adaptive`] steps for one [`simulate_transient_with_blocks`]
+/// Hard ceiling on accepted [`TimeStep::Adaptive`] steps for one [`run_transient`]
 /// call — see [`DaeError::AdaptiveStepStalled`]'s own doc comment for why this exists. Sized
 /// generously above any legitimate run this project has actually needed (the largest real
 /// fixed-step run on record is 1,000,000 rows for a 20ms/`dt=2e-8` transient; adaptive stepping
@@ -270,7 +270,7 @@ enum BlockState {
     /// (only ever needed by [`TimeStep::Adaptive`]'s retry loop, which clones the whole
     /// `block_states` vector before every trial) calls into `cscript_clone` for `instance` and
     /// **panics** if the library doesn't export it — see
-    /// [`simulate_transient_with_blocks`]'s own upfront check, which exists specifically so
+    /// [`run_transient`]'s own upfront check, which exists specifically so
     /// that panic is unreachable in practice. `xc` is the block's own continuous-state vector
     /// (empty when `xc_count == 0`) — a plain, RK4-cloneable `Vec<f64>`, not part of the opaque
     /// `void *state` `instance` owns; see `cscript_ffi`'s own module doc comment, "The optional
@@ -321,7 +321,7 @@ enum BlockState {
     /// embedded Python (process-global via PyO3, so every `PyFunctionInstance` reaches the same
     /// interpreter automatically), `octave_ffi::OctaveSession` is a real, separate `octave-cli`
     /// child process this crate itself owns and must explicitly share across every `OctFunc`
-    /// block instance in the same run (see [`simulate_transient_with_blocks`]'s own construction
+    /// block instance in the same run (see [`run_transient`]'s own construction
     /// loop, which spawns exactly one `OctaveSession`, lazily, the first time an `OctFunc` block
     /// is actually encountered, and hands every instance an `Rc::clone` of it). Cloning this
     /// variant (needed only for [`TimeStep::Adaptive`]'s retry loop) is always cheap and
@@ -355,7 +355,7 @@ enum BlockState {
         last_output: Vec<f64>,
         xc: Vec<f64>,
         /// Whether `<function>_update.m` exists in this block's own `path` directory -- checked
-        /// once, up front, at construction (see [`simulate_transient_with_blocks`]'s own
+        /// once, up front, at construction (see [`run_transient`]'s own
         /// construction loop), so `evaluate_blocks` never has to speculatively call an
         /// `_update.m` that might not exist (which would otherwise surface as a spurious
         /// Octave-side "undefined function" error for the common case where a block simply has
@@ -372,7 +372,7 @@ pub type TransientWithBlocksStep = (f64, OperatingPoint, BTreeMap<String, Signal
 /// Name -> block index, including a [`BlockKind::CScript`]/[`BlockKind::CoordinateTransform`]/
 /// [`BlockKind::Pmsm`]'s extra `output_names` (aliasing the index of the block that declared
 /// them) — the one piece of bookkeeping both [`topological_order`] and the upfront gate-name
-/// validation in [`simulate_transient_with_blocks`] need identically. Rejects any name — a
+/// validation in [`run_transient`] need identically. Rejects any name — a
 /// block's own `.name`, or one of its extra `output_names` aliases — that collides with one
 /// already seen, rather than letting the later one silently win (see
 /// [`DaeError::DuplicateBlockName`]'s own doc comment for why that matters).
@@ -1010,7 +1010,7 @@ fn resolve_prev_scalar(
 /// feature.
 ///
 /// `kind=octblock` stays out of scope for `TimeStep::Adaptive` entirely (see
-/// [`simulate_transient_with_blocks`]'s own upfront rejection) -- this function still computes an
+/// [`run_transient`]'s own upfront rejection) -- this function still computes an
 /// estimate for it (reusing the same `sample_threshold`/`time_until_due` helpers CScript/PyBlock
 /// use) for whenever that separate restriction is eventually lifted, but it is unreachable in
 /// practice today.
@@ -2171,140 +2171,7 @@ fn resolve_gates(
         .collect()
 }
 
-/// Runs a transient with every ideal switch's gate resolved from a [`GateBinding`] each step — see
-/// this module's doc comment for why there's no separate "closed-loop" entry point: a device
-/// gated by a plain [`BlockKind::Hysteresis`] and one gated by a `Sum`-`Pid`-[`BlockKind::PhaseShiftPwm`]
-/// chain that happens to read a [`BlockKind::Phys2Sig`] are resolved by exactly the same loop
-/// below — every [`GateBinding`] is `Block(name)`, reading whatever `name`'s current output
-/// happens to be. `step` picks fixed or adaptive timing — see [`TimeStep`]/[`AdaptiveConfig`]. Adaptive mode here can't
-/// reuse [`step_control::adaptive_step`] directly (that assumes a `dt`-independent `system`):
-/// this circuit's gate states, and so its `system`, are themselves a function of `dt` through
-/// the block graph, so a rejected trial has to redo block evaluation *and* gate resolution at
-/// the smaller `dt`, not just re-solve the same system — see the retry loop below.
-#[allow(clippy::too_many_arguments)]
-pub fn simulate_transient_with_blocks(
-    source: &str,
-    dialect: Dialect,
-    diodes: &BTreeMap<String, IdealDiode>,
-    ideal_switches: &BTreeMap<String, IdealSwitch>,
-    blocks: &[BlockInstance],
-    gates: &BTreeMap<String, GateBinding>,
-    shared_r_on: f64,
-    x_initial: Option<&[f64]>,
-    t_final: f64,
-    step: TimeStep,
-) -> Result<Vec<TransientWithBlocksStep>, DaeError> {
-    simulate_transient_with_blocks_capped(
-        source,
-        dialect,
-        diodes,
-        ideal_switches,
-        blocks,
-        gates,
-        shared_r_on,
-        x_initial,
-        t_final,
-        step,
-        ADAPTIVE_STEP_HARD_CAP,
-    )
-}
-
-/// Identical to [`simulate_transient_with_blocks`], with one addition: `max_adaptive_steps`
-/// overrides [`ADAPTIVE_STEP_HARD_CAP`] (see [`DaeError::AdaptiveStepStalled`]'s own doc comment
-/// for what this guards against) instead of always using the built-in default. A separate
-/// function, rather than adding a parameter to `simulate_transient_with_blocks` itself, so this
-/// project's own ~20 existing call sites (mostly tests, positional-argument calls) don't all need
-/// updating for a cap most of them will never want to change — `general-simulator-cli`'s own
-/// `--max-steps` flag is the intended caller.
-///
-/// Collects the whole run into a `Vec` before returning, exactly like `simulate_transient_with_blocks`
-/// — a thin wrapper over [`simulate_transient_with_blocks_streamed`], which does the actual work
-/// and holds nothing in memory beyond what its caller's own callback chooses to keep. Prefer the
-/// streamed form directly for a run whose row count isn't known to be small (this repo's own
-/// experience: a single real run drove a 14GB machine to ~11GB RSS / 24GB swap before being
-/// killed, entirely because of this function's own full-`Vec` buffering — see
-/// `general-simulator-cli`'s own streaming CSV/raw writer for the fix in practice).
-#[allow(clippy::too_many_arguments)]
-pub fn simulate_transient_with_blocks_capped(
-    source: &str,
-    dialect: Dialect,
-    diodes: &BTreeMap<String, IdealDiode>,
-    ideal_switches: &BTreeMap<String, IdealSwitch>,
-    blocks: &[BlockInstance],
-    gates: &BTreeMap<String, GateBinding>,
-    shared_r_on: f64,
-    x_initial: Option<&[f64]>,
-    t_final: f64,
-    step: TimeStep,
-    max_adaptive_steps: usize,
-) -> Result<Vec<TransientWithBlocksStep>, DaeError> {
-    let mut trace = Vec::new();
-    simulate_transient_with_blocks_streamed(
-        source,
-        dialect,
-        diodes,
-        ideal_switches,
-        blocks,
-        gates,
-        shared_r_on,
-        x_initial,
-        t_final,
-        step,
-        max_adaptive_steps,
-        |t, point, outputs| {
-            trace.push((t, point, outputs));
-            Ok(())
-        },
-    )?;
-    Ok(trace)
-}
-
-/// The actual transient engine — every other `simulate_transient_with_blocks*` function is a
-/// thin wrapper over this one. Calls `on_step(t, point, outputs)` once per *accepted* step, in
-/// order, and holds nothing beyond one step's own data itself: a caller that only needs summary
-/// statistics, or that writes each row straight to a file/stream as it arrives, never pays for a
-/// full in-memory trace the way `simulate_transient_with_blocks`/`_capped` do by design (they
-/// exist for exactly the callers — mostly this project's own tests — that want the whole
-/// `Vec` back). `on_step` returning `Err` aborts the run immediately with that error.
-#[allow(clippy::too_many_arguments)]
-pub fn simulate_transient_with_blocks_streamed(
-    source: &str,
-    dialect: Dialect,
-    diodes: &BTreeMap<String, IdealDiode>,
-    ideal_switches: &BTreeMap<String, IdealSwitch>,
-    blocks: &[BlockInstance],
-    gates: &BTreeMap<String, GateBinding>,
-    shared_r_on: f64,
-    x_initial: Option<&[f64]>,
-    t_final: f64,
-    step: TimeStep,
-    max_adaptive_steps: usize,
-    on_step: impl FnMut(f64, OperatingPoint, BTreeMap<String, SignalValue>) -> Result<(), DaeError>,
-) -> Result<(), DaeError> {
-    simulate_transient_with_blocks_checkpointed(
-        source,
-        dialect,
-        diodes,
-        ideal_switches,
-        blocks,
-        gates,
-        shared_r_on,
-        x_initial,
-        t_final,
-        step,
-        max_adaptive_steps,
-        CheckpointControl::default(),
-        // This wrapper has no caller that wants a block's reports: it exists for the callers
-        // that predate them, and adding the parameter here would ripple into every one.
-        |_| {},
-        on_step,
-    )
-    // Drops the `CompletedRun`: this wrapper's callers predate both the checkpoint and the
-    // library provenance, and a caller that wants either calls the entry point above.
-    .map(|_| ())
-}
-
-/// How a run interacts with checkpoints — see [`simulate_transient_with_blocks_checkpointed`].
+/// How a run interacts with checkpoints — see [`run_transient`].
 #[derive(Default)]
 pub struct CheckpointControl<'a> {
     /// Continue from this snapshot instead of from `x_initial`/`ic=`/rest. `t_final` is still
@@ -2327,7 +2194,7 @@ pub type CheckpointSink<'a> = dyn FnMut(&Checkpoint) -> Result<(), DaeError> + '
 
 /// What a completed run can say about itself, beyond the samples it streamed (#139).
 ///
-/// Returned by [`simulate_transient_with_blocks_checkpointed`], which used to return the final
+/// Returned by [`run_transient`]. Its checkpointing predecessor used to return the final
 /// checkpoint alone. A second thing a caller needs is the provenance of every `cscript` library
 /// the run loaded: a `lib=` names a file, and nothing in a netlist says what that file was
 /// compiled from or with which `-D` defines, so an artifact built at another sweep point loads
@@ -2351,54 +2218,6 @@ pub struct CompletedRun {
     /// Empty for a run with no `cscript` block, which is the common case and says exactly that:
     /// nothing was loaded, so there is nothing that could disagree.
     pub libraries: Vec<LibraryProvenance>,
-}
-
-/// [`simulate_transient_with_blocks_streamed`] plus checkpointing: optionally *starts from* a
-/// [`Checkpoint`], optionally hands one out every so often, and optionally returns the run's
-/// final state as one — the exact loop-carried state after the last accepted step, from which
-/// a later call continues bit-identically to a run that never stopped. See `checkpoint`'s own
-/// module doc comment for what a snapshot holds and the identity check a resume performs.
-///
-/// A `cscript` block whose library does not export the checkpoint state contract (the
-/// `cscript_state_size`/`_write`/`_read` triple) is refused at the first snapshot as
-/// [`DaeError::CheckpointUnsupportedBlock`] — *not* up front, so a run that never asks for a
-/// checkpoint (every existing caller) is unaffected by its presence. `octblock` and `pyblock`
-/// need no opt-in.
-#[allow(clippy::too_many_arguments)]
-pub fn simulate_transient_with_blocks_checkpointed(
-    source: &str,
-    dialect: Dialect,
-    diodes: &BTreeMap<String, IdealDiode>,
-    ideal_switches: &BTreeMap<String, IdealSwitch>,
-    blocks: &[BlockInstance],
-    gates: &BTreeMap<String, GateBinding>,
-    shared_r_on: f64,
-    x_initial: Option<&[f64]>,
-    t_final: f64,
-    step: TimeStep,
-    max_adaptive_steps: usize,
-    checkpoints: CheckpointControl<'_>,
-    on_report: impl FnMut(BlockReport),
-    on_step: impl FnMut(f64, OperatingPoint, BTreeMap<String, SignalValue>) -> Result<(), DaeError>,
-) -> Result<CompletedRun, DaeError> {
-    simulate_transient_with_blocks_indicated(
-        source,
-        dialect,
-        diodes,
-        ideal_switches,
-        blocks,
-        gates,
-        shared_r_on,
-        x_initial,
-        t_final,
-        step,
-        max_adaptive_steps,
-        checkpoints,
-        // This entry point predates the indicators, and its callers asked for none.
-        &Indicators::default(),
-        on_report,
-        on_step,
-    )
 }
 
 /// Per-step values a run computes only for a caller that asked for them.
@@ -2451,39 +2270,255 @@ fn publish_indicators(
     }
 }
 
-/// [`simulate_transient_with_blocks_checkpointed`] plus [`Indicators`]: the same run, which also
-/// publishes the per-step values `indicators` asks for into each accepted step's outputs.
+// The empty defaults a [`TransientRun`] starts from. `const`-constructible, so a run that names
+// no devices or blocks borrows these rather than allocating its own.
+static NO_DIODES: BTreeMap<String, IdealDiode> = BTreeMap::new();
+static NO_SWITCHES: BTreeMap<String, IdealSwitch> = BTreeMap::new();
+static NO_GATES: BTreeMap<String, GateBinding> = BTreeMap::new();
+static NO_INDICATORS: Indicators = Indicators {
+    clamped: BTreeSet::new(),
+};
+
+/// One transient run, described once (#189).
 ///
-/// A separate entry point rather than a new parameter, for the reason
-/// [`simulate_transient_with_blocks_capped`] gives: every existing caller keeps compiling, and
-/// keeps paying nothing.
-#[allow(clippy::too_many_arguments)]
-pub fn simulate_transient_with_blocks_indicated(
-    source: &str,
-    dialect: Dialect,
-    diodes: &BTreeMap<String, IdealDiode>,
-    ideal_switches: &BTreeMap<String, IdealSwitch>,
-    blocks: &[BlockInstance],
-    gates: &BTreeMap<String, GateBinding>,
-    shared_r_on: f64,
-    x_initial: Option<&[f64]>,
-    t_final: f64,
-    step: TimeStep,
-    max_adaptive_steps: usize,
-    mut checkpoints: CheckpointControl<'_>,
-    indicators: &Indicators,
-    // What a `cscript` block said during this step (#65), delivered **only for a step that is
-    // accepted** and immediately before `on_step` for it. A rejected adaptive step re-runs the
-    // whole block graph, so a report delivered as it happened would describe a step that never
-    // took place -- and the block cannot know which it was, while this loop can.
-    //
-    // A caller with nothing to do with reports passes `|_| {}`, which is what the two wrappers
-    // above do: this is the entry point a reporting caller uses.
-    mut on_report: impl FnMut(BlockReport),
-    mut on_step: impl FnMut(f64, OperatingPoint, BTreeMap<String, SignalValue>) -> Result<(), DaeError>,
-) -> Result<CompletedRun, DaeError> {
+/// The engine's entry point used to take this description as a parameter list, repeated by
+/// each of six `simulate_transient_with_blocks*` functions and forwarded positionally from one
+/// to the next, with a new function for every new option. The owner's decision was one request
+/// object. The run is described here, the closures go in [`TransientCallbacks`], and
+/// [`run_transient`] is the one entry point. The optional behaviours (a step cap, checkpoints,
+/// indicators) are fields with defaults, so a new option is a new field rather than a seventh
+/// function.
+///
+/// Start from [`TransientRun::new`], which names what every run needs and leaves the circuit
+/// with no devices, no blocks and no gates, then set what the run has:
+///
+/// ```ignore
+/// let trace = TransientRun::new(netlist, Dialect::Ngspice, 1e-3, TimeStep::Fixed(1e-6))
+///     .with_devices(&diodes, &ideal_switches)
+///     .with_blocks(&blocks, &gates)
+///     .shared_r_on(0.1)
+///     .trace()?;
+/// ```
+///
+/// The fields are public, so a struct literal with `..TransientRun::new(...)` works too.
+/// [`crate::simulate_transient_gated`] and [`crate::simulate_closed_loop_run`], the two
+/// fixed-step engines whose gates come from closures, take the same request.
+pub struct TransientRun<'a> {
+    /// The netlist text.
+    pub source: &'a str,
+    pub dialect: Dialect,
+    /// The piecewise-linear diodes, by element name.
+    pub diodes: &'a BTreeMap<String, IdealDiode>,
+    /// The ideal switches, by element name.
+    pub ideal_switches: &'a BTreeMap<String, IdealSwitch>,
+    /// The block graph.
+    pub blocks: &'a [BlockInstance],
+    /// Which block drives each switch's gate.
+    pub gates: &'a BTreeMap<String, GateBinding>,
+    /// The on-resistance every gated-on ideal switch shares. `0.0` in [`TransientRun::new`],
+    /// which is what `general_mna::build_system` reports for a deck with no switch.
+    pub shared_r_on: f64,
+    /// The initial state, or `None` for the deck's own `ic=` values and rest.
+    pub x_initial: Option<&'a [f64]>,
+    /// The end of the run, in absolute simulated time.
+    pub t_final: f64,
+    /// Fixed or adaptive stepping. See [`TimeStep`].
+    pub step: TimeStep,
+    /// How many accepted adaptive steps the run may take before it fails as
+    /// [`DaeError::AdaptiveStepStalled`]. [`ADAPTIVE_STEP_HARD_CAP`] by default.
+    pub max_adaptive_steps: usize,
+    /// Resuming from, writing and returning checkpoints. None of them by default.
+    pub checkpoints: CheckpointControl<'a>,
+    /// Per-step values to publish beside the blocks' outputs. None by default.
+    pub indicators: &'a Indicators,
+}
+
+impl<'a> TransientRun<'a> {
+    /// A run of `source` to `t_final` with `step`, with no devices, no blocks, no gates,
+    /// `shared_r_on = 0.0`, the deck's own initial state and every optional behaviour off.
+    pub fn new(source: &'a str, dialect: Dialect, t_final: f64, step: TimeStep) -> Self {
+        TransientRun {
+            source,
+            dialect,
+            diodes: &NO_DIODES,
+            ideal_switches: &NO_SWITCHES,
+            blocks: &[],
+            gates: &NO_GATES,
+            shared_r_on: 0.0,
+            x_initial: None,
+            t_final,
+            step,
+            max_adaptive_steps: ADAPTIVE_STEP_HARD_CAP,
+            checkpoints: CheckpointControl::default(),
+            indicators: &NO_INDICATORS,
+        }
+    }
+
+    /// The run's diodes and ideal switches.
+    pub fn with_devices(
+        mut self,
+        diodes: &'a BTreeMap<String, IdealDiode>,
+        ideal_switches: &'a BTreeMap<String, IdealSwitch>,
+    ) -> Self {
+        self.diodes = diodes;
+        self.ideal_switches = ideal_switches;
+        self
+    }
+
+    /// The run's block graph and the gate each switch reads from it.
+    pub fn with_blocks(
+        mut self,
+        blocks: &'a [BlockInstance],
+        gates: &'a BTreeMap<String, GateBinding>,
+    ) -> Self {
+        self.blocks = blocks;
+        self.gates = gates;
+        self
+    }
+
+    /// See [`TransientRun::shared_r_on`](#structfield.shared_r_on).
+    pub fn shared_r_on(mut self, shared_r_on: f64) -> Self {
+        self.shared_r_on = shared_r_on;
+        self
+    }
+
+    /// Start from this state rather than the deck's own.
+    pub fn x_initial(mut self, x_initial: Option<&'a [f64]>) -> Self {
+        self.x_initial = x_initial;
+        self
+    }
+
+    /// See [`TransientRun::max_adaptive_steps`](#structfield.max_adaptive_steps).
+    pub fn max_adaptive_steps(mut self, max_adaptive_steps: usize) -> Self {
+        self.max_adaptive_steps = max_adaptive_steps;
+        self
+    }
+
+    /// See [`CheckpointControl`].
+    pub fn checkpoints(mut self, checkpoints: CheckpointControl<'a>) -> Self {
+        self.checkpoints = checkpoints;
+        self
+    }
+
+    /// See [`Indicators`].
+    pub fn indicators(mut self, indicators: &'a Indicators) -> Self {
+        self.indicators = indicators;
+        self
+    }
+
+    /// Runs it and keeps every accepted step, for a caller that wants the whole run back.
+    ///
+    /// The whole trace is held in memory. A run whose length is not known to be small should
+    /// use [`run_transient`] and keep only what it needs: one real run drove a 14 GB machine
+    /// into swap through exactly this kind of buffering.
+    pub fn trace(self) -> Result<Vec<TransientWithBlocksStep>, DaeError> {
+        let mut trace = Vec::new();
+        run_transient(
+            self,
+            TransientCallbacks::on_step(|t, point, outputs| {
+                trace.push((t, point, outputs));
+                Ok(())
+            }),
+        )?;
+        Ok(trace)
+    }
+}
+
+/// What [`run_transient`] calls back into while it runs (#189).
+///
+/// Kept apart from [`TransientRun`], which describes the run, because these are what the caller
+/// does with it. Both are generic rather than boxed, so a closure is inlined into the step loop
+/// as it was when they were parameters.
+pub struct TransientCallbacks<R, S> {
+    /// What a `cscript` block said during a step (#65), delivered **only for a step that is
+    /// accepted** and immediately before `on_step` for it. A rejected adaptive step re-runs the
+    /// whole block graph, so a report delivered as it happened would describe a step that never
+    /// took place, and the block cannot know which it was, while the loop can.
+    pub on_report: R,
+    /// Called once per accepted step, in order, with `(t, point, outputs)`. Returning `Err`
+    /// ends the run with that error.
+    pub on_step: S,
+}
+
+/// The `on_report` of a caller with nothing to do with a block's reports.
+fn ignore_report(_: BlockReport) {}
+
+impl<S> TransientCallbacks<fn(BlockReport), S>
+where
+    S: FnMut(f64, OperatingPoint, BTreeMap<String, SignalValue>) -> Result<(), DaeError>,
+{
+    /// Only `on_step`; a block's reports are dropped.
+    pub fn on_step(on_step: S) -> Self {
+        TransientCallbacks {
+            on_report: ignore_report,
+            on_step,
+        }
+    }
+}
+
+impl<R, S> TransientCallbacks<R, S> {
+    /// The same callbacks, with `on_report` receiving a block's reports.
+    pub fn with_reports<R2: FnMut(BlockReport)>(self, on_report: R2) -> TransientCallbacks<R2, S> {
+        TransientCallbacks {
+            on_report,
+            on_step: self.on_step,
+        }
+    }
+}
+
+/// Runs a transient with every ideal switch's gate resolved from a [`GateBinding`] each step.
+/// The one transient entry point (#189); see [`TransientRun`] for what a run is and
+/// [`TransientCallbacks`] for what it calls back into.
+///
+/// There is no separate "closed-loop" entry point for a block-driven loop: a device gated by a
+/// plain [`BlockKind::Hysteresis`] and one gated by a `Sum`-`Pid`-[`BlockKind::PhaseShiftPwm`]
+/// chain that happens to read a [`BlockKind::Phys2Sig`] are resolved by exactly the same loop
+/// below. Every [`GateBinding`] is `Block(name)`, reading whatever `name`'s current output
+/// happens to be. `run.step` picks fixed or adaptive timing; see [`TimeStep`] and
+/// [`AdaptiveConfig`]. Adaptive mode here cannot reuse [`step_control::adaptive_step`] directly
+/// (that assumes a `dt`-independent `system`): this circuit's gate states, and so its `system`,
+/// are themselves a function of `dt` through the block graph, so a rejected trial has to redo
+/// block evaluation *and* gate resolution at the smaller `dt`, not just re-solve the same
+/// system. See the retry loop below.
+///
+/// Holds nothing beyond one step's own data: a caller that writes each row out as it arrives
+/// never pays for a full in-memory trace. [`TransientRun::trace`] is the caller that does.
+///
+/// Optionally *starts from* a [`Checkpoint`], hands one out every so often, and returns the
+/// run's final state as one: see [`CheckpointControl`] and `checkpoint`'s module doc. A
+/// `cscript` block whose library does not export the checkpoint state contract (the
+/// `cscript_state_size`/`_write`/`_read` triple) is refused at the first snapshot as
+/// [`DaeError::CheckpointUnsupportedBlock`], *not* up front, so a run that never asks for a
+/// checkpoint is unaffected by its presence. `octblock` and `pyblock` need no opt-in.
+pub fn run_transient<R, S>(
+    run: TransientRun<'_>,
+    callbacks: TransientCallbacks<R, S>,
+) -> Result<CompletedRun, DaeError>
+where
+    R: FnMut(BlockReport),
+    S: FnMut(f64, OperatingPoint, BTreeMap<String, SignalValue>) -> Result<(), DaeError>,
+{
+    let TransientRun {
+        source,
+        dialect,
+        diodes,
+        ideal_switches,
+        blocks,
+        gates,
+        shared_r_on,
+        x_initial,
+        t_final,
+        step,
+        max_adaptive_steps,
+        mut checkpoints,
+        indicators,
+    } = run;
+    let TransientCallbacks {
+        mut on_report,
+        mut on_step,
+    } = callbacks;
     // Before anything is parsed or solved: a capture declared `after=error` that does not reach
-    // the end of this run. Every other entry point delegates here, so one call covers them all.
+    // the end of this run. Every deprecated wrapper delegates here, so one call covers them all.
     check_wave_coverage(blocks, t_final)?;
     let statements = general_mna::parse_and_flatten(source, dialect).map_err(DaeError::Parse)?;
     let deck_hash = crate::checkpoint::deck_hash(&[
@@ -2545,7 +2580,7 @@ pub fn simulate_transient_with_blocks_indicated(
     // Only used to learn the system's `unknowns` ordering/count for the pre-first-step
     // `point_prev` below and the default `x_initial` — no step is solved with it. Solving one
     // would perturb `x_prev` away from `x_initial` before the real first step even runs, a
-    // real behavioral difference from `simulate_transient_with_ideal_switches` for the plain
+    // real behavioral difference from `simulate_transient_gated` for the plain
     // fixed/PWM case (caught by exactly that mismatch: this function must reduce to identical
     // numbers as that one whenever no block reads a `BlockKind::Phys2Sig`).
     let initial_states: BTreeMap<String, (IdealSwitch, GateState)> = ideal_switches
@@ -3167,7 +3202,7 @@ pub fn simulate_transient_with_blocks_indicated(
     let mut ringing_cooldown: u32 = 0;
     // The assembled system, kept across steps. Its only time-varying input is the `GateState`
     // half of `states`, so between two gate edges every rebuild produced a system equal to the
-    // one before it. See the same cache in `simulate_transient_with_ideal_switches`.
+    // one before it. See the same cache in `simulate_transient_gated`.
     //
     // The per-system caches are held *in this same slot* rather than beside it, so that
     // replacing the system cannot leave them behind: a stale `EvaluationCache` would serve the
@@ -3697,6 +3732,163 @@ pub fn simulate_transient_with_blocks_indicated(
         final_checkpoint: Some(final_checkpoint),
         libraries,
     })
+}
+
+/// The run described by the ten arguments, collected into a `Vec`.
+#[deprecated(
+    since = "0.18.0",
+    note = "use `TransientRun::new(..).with_devices(..).with_blocks(..).trace()` (#189)"
+)]
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_transient_with_blocks(
+    source: &str,
+    dialect: Dialect,
+    diodes: &BTreeMap<String, IdealDiode>,
+    ideal_switches: &BTreeMap<String, IdealSwitch>,
+    blocks: &[BlockInstance],
+    gates: &BTreeMap<String, GateBinding>,
+    shared_r_on: f64,
+    x_initial: Option<&[f64]>,
+    t_final: f64,
+    step: TimeStep,
+) -> Result<Vec<TransientWithBlocksStep>, DaeError> {
+    TransientRun::new(source, dialect, t_final, step)
+        .with_devices(diodes, ideal_switches)
+        .with_blocks(blocks, gates)
+        .shared_r_on(shared_r_on)
+        .x_initial(x_initial)
+        .trace()
+}
+
+/// [`simulate_transient_with_blocks`] with a cap on the adaptive steps.
+#[deprecated(
+    since = "0.18.0",
+    note = "use `TransientRun::new(..).max_adaptive_steps(n).trace()` (#189)"
+)]
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_transient_with_blocks_capped(
+    source: &str,
+    dialect: Dialect,
+    diodes: &BTreeMap<String, IdealDiode>,
+    ideal_switches: &BTreeMap<String, IdealSwitch>,
+    blocks: &[BlockInstance],
+    gates: &BTreeMap<String, GateBinding>,
+    shared_r_on: f64,
+    x_initial: Option<&[f64]>,
+    t_final: f64,
+    step: TimeStep,
+    max_adaptive_steps: usize,
+) -> Result<Vec<TransientWithBlocksStep>, DaeError> {
+    TransientRun::new(source, dialect, t_final, step)
+        .with_devices(diodes, ideal_switches)
+        .with_blocks(blocks, gates)
+        .shared_r_on(shared_r_on)
+        .x_initial(x_initial)
+        .max_adaptive_steps(max_adaptive_steps)
+        .trace()
+}
+
+/// [`run_transient`], streamed to `on_step`.
+#[deprecated(
+    since = "0.18.0",
+    note = "use `run_transient(run, TransientCallbacks::on_step(..))` (#189)"
+)]
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_transient_with_blocks_streamed(
+    source: &str,
+    dialect: Dialect,
+    diodes: &BTreeMap<String, IdealDiode>,
+    ideal_switches: &BTreeMap<String, IdealSwitch>,
+    blocks: &[BlockInstance],
+    gates: &BTreeMap<String, GateBinding>,
+    shared_r_on: f64,
+    x_initial: Option<&[f64]>,
+    t_final: f64,
+    step: TimeStep,
+    max_adaptive_steps: usize,
+    on_step: impl FnMut(f64, OperatingPoint, BTreeMap<String, SignalValue>) -> Result<(), DaeError>,
+) -> Result<(), DaeError> {
+    run_transient(
+        TransientRun::new(source, dialect, t_final, step)
+            .with_devices(diodes, ideal_switches)
+            .with_blocks(blocks, gates)
+            .shared_r_on(shared_r_on)
+            .x_initial(x_initial)
+            .max_adaptive_steps(max_adaptive_steps),
+        TransientCallbacks::on_step(on_step),
+    )
+    .map(|_| ())
+}
+
+/// [`simulate_transient_with_blocks_streamed`] with checkpoints and a block's reports.
+#[deprecated(
+    since = "0.18.0",
+    note = "use `run_transient` with `TransientRun::checkpoints` and \
+            `TransientCallbacks { on_report, on_step }` (#189)"
+)]
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_transient_with_blocks_checkpointed<'a>(
+    source: &'a str,
+    dialect: Dialect,
+    diodes: &'a BTreeMap<String, IdealDiode>,
+    ideal_switches: &'a BTreeMap<String, IdealSwitch>,
+    blocks: &'a [BlockInstance],
+    gates: &'a BTreeMap<String, GateBinding>,
+    shared_r_on: f64,
+    x_initial: Option<&'a [f64]>,
+    t_final: f64,
+    step: TimeStep,
+    max_adaptive_steps: usize,
+    checkpoints: CheckpointControl<'a>,
+    on_report: impl FnMut(BlockReport),
+    on_step: impl FnMut(f64, OperatingPoint, BTreeMap<String, SignalValue>) -> Result<(), DaeError>,
+) -> Result<CompletedRun, DaeError> {
+    run_transient(
+        TransientRun::new(source, dialect, t_final, step)
+            .with_devices(diodes, ideal_switches)
+            .with_blocks(blocks, gates)
+            .shared_r_on(shared_r_on)
+            .x_initial(x_initial)
+            .max_adaptive_steps(max_adaptive_steps)
+            .checkpoints(checkpoints),
+        TransientCallbacks { on_report, on_step },
+    )
+}
+
+/// [`simulate_transient_with_blocks_checkpointed`] with [`Indicators`].
+#[deprecated(
+    since = "0.18.0",
+    note = "use `run_transient` with `TransientRun::indicators` (#189)"
+)]
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_transient_with_blocks_indicated<'a>(
+    source: &'a str,
+    dialect: Dialect,
+    diodes: &'a BTreeMap<String, IdealDiode>,
+    ideal_switches: &'a BTreeMap<String, IdealSwitch>,
+    blocks: &'a [BlockInstance],
+    gates: &'a BTreeMap<String, GateBinding>,
+    shared_r_on: f64,
+    x_initial: Option<&'a [f64]>,
+    t_final: f64,
+    step: TimeStep,
+    max_adaptive_steps: usize,
+    checkpoints: CheckpointControl<'a>,
+    indicators: &'a Indicators,
+    on_report: impl FnMut(BlockReport),
+    on_step: impl FnMut(f64, OperatingPoint, BTreeMap<String, SignalValue>) -> Result<(), DaeError>,
+) -> Result<CompletedRun, DaeError> {
+    run_transient(
+        TransientRun::new(source, dialect, t_final, step)
+            .with_devices(diodes, ideal_switches)
+            .with_blocks(blocks, gates)
+            .shared_r_on(shared_r_on)
+            .x_initial(x_initial)
+            .max_adaptive_steps(max_adaptive_steps)
+            .checkpoints(checkpoints)
+            .indicators(indicators),
+        TransientCallbacks { on_report, on_step },
+    )
 }
 
 /// Every block's own state as a [`BlockSnapshot`], in block order — see `checkpoint`'s own
