@@ -29,7 +29,8 @@ pub struct RuleSummary {
     pub worst_value: Option<f64>,
     pub worst_time: Option<f64>,
     /// Steps where the rule's quantity was not in the sample. Anything above zero means the
-    /// rule was partly or wholly blind, which is not the same as passing.
+    /// rule was partly or wholly blind, which is not the same as passing. Like every count in a
+    /// summary, it covers this invocation only: after a resume, the steps since the resume.
     pub missing_samples: usize,
     /// Findings that have no duration, such as a dead time measured at a transition. They are
     /// violations too -- a summary that called a rule "passed" while it had raised four
@@ -64,7 +65,7 @@ impl RuleSummary {
         let name = format!("{}.{}", self.target, self.rule);
         if self.missing_samples > 0 && self.entries == 0 {
             return format!(
-                "  {name:<28} NOT EVALUATED  ({} step(s) had no such quantity)",
+                "  {name:<28} NOT EVALUATED  ({} step(s) of this invocation had no such quantity)",
                 self.missing_samples
             );
         }

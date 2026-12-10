@@ -196,7 +196,7 @@ happened.
 | Field | Meaning | Required |
 |---|---|---|
 | `time` | simulation time, **interpolated** to where the quantity crossed the limit inside the step | yes |
-| `step` | the solver step the crossing was noticed in | yes |
+| `step` | the solver step the crossing was noticed in, numbered from the start of the original run (see [Step numbering](#step-numbering)) | yes |
 | `step_time` | the solver's own time at the end of that step, before interpolation | yes |
 | `rule` | the rule's name, as the deck spells it | yes |
 | `target` | the component, switch or signal watched — an **L0 name** | yes |
@@ -239,6 +239,10 @@ discarded), `suppressed` (records a `max_events` budget kept out of the log), `t
 
 `missing_samples` above zero means the rule was partly or wholly **blind**, which a displayer must
 not render as a pass. `filtered` above zero means the hold time is hiding something.
+
+Every count in a summary covers **this invocation only**: after `--resume` it counts the steps and
+findings of the resumed part, not of the run before the checkpoint. The console says so where it
+prints a count of steps (`NOT EVALUATED (N step(s) of this invocation had no such quantity)`).
 
 ### The loaded-library record
 
@@ -625,6 +629,26 @@ $10\,\text{ns}$): `period` $\approx 4.6\,\text{ms}$ beside an unchanged `x0` of 
 a fold of $1.9\,\text{s}$ — and the probe's own two timer reads are most of that.
 
 ---
+
+## Step numbering
+
+A step **number** is absolute (#209). Every record that names a step — an L3 event's `step`, an
+L4 diagnostic's `when.step`, and the stderr sentence beside it — counts from the first accepted
+step of the original run, as `time` does. Step $k$ is the $(k+1)$-th accepted step: under a fixed
+$\Delta t$ it ends at $t = (k + 1)\,\Delta t$.
+
+A run resumed from a checkpoint continues that numbering from the checkpoint's `step_index`
+rather than starting again at 0, so a resumed run names the same step a straight-through run
+names for the same instant. Before this, the finite check, a block's report and every rule event
+restarted at 0 after a resume while the runtime's located failures and
+`sample-period-below-step` did not, so two records about the same step could disagree.
+
+A step **count** is the opposite: it is what this process did, and says so (see
+[The per-rule summary](#the-per-rule-summary)).
+
+`crates/general-simulator-cli/tests/absolute_step_numbering_cli.rs` splits a run at a checkpoint
+and asserts that a block's report, a rule's enter, the finite check and
+`non-finite-block-output` name the same steps in both halves as in the straight run.
 
 ## Versioning
 

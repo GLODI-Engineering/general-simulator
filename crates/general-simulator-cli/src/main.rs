@@ -1442,10 +1442,13 @@ fn run_transient_streamed(
     // have a reporting block and no `kind=rule` card at all -- and `--fail-on error` must still
     // mean what it says when the error came from a block.
     let mut worst_reported: Option<gsim_rules::Severity> = None;
-    // Steps this process has streamed, counted from 0 at its first accepted step whether or not
-    // the deck declares a rule: the index the finite check, a block's report and the rules all
-    // stamp on what they found.
-    let mut steps_seen: usize = 0;
+    // The number of the step being streamed, counted whether or not the deck declares a rule:
+    // the index the finite check, a block's report and the rules all stamp on what they found.
+    // Absolute (#209): numbered from the first accepted step of the *original* run, as the
+    // runtime numbers its own located failures and as `t` already is, so a resumed run names
+    // the step a straight-through run names. A fresh run starts at 0; a resumed one continues
+    // the checkpoint's `step_index`, the step after the last one it holds.
+    let mut steps_seen: usize = resume_from.as_ref().map_or(0, |c| c.step_index);
     // The unknown that went non-finite first, once one has. Held outside the step closure so
     // the run can report it after the loop, beside a rule stop.
     // With it, the L4 record the run leaves for it (#210), built where the step is known and
