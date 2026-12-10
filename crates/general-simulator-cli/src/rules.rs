@@ -1865,7 +1865,11 @@ mod tests {
             .build_fragment(deck)
             .expect("general-mna must accept every field this crate claims");
 
-        let mut carried: Vec<&str> = system.annotations.iter().map(|a| a.key.as_str()).collect();
+        let mut carried: Vec<&str> = system
+            .annotations()
+            .iter()
+            .map(|a| a.key.as_str())
+            .collect();
         carried.sort_unstable();
         let mut expected: Vec<&str> = RATING_FIELDS.to_vec();
         expected.sort_unstable();

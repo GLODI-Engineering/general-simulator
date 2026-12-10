@@ -137,8 +137,8 @@ impl Held {
         system: &general_mna::MnaSystem,
         diodes: &BTreeMap<String, pwl_devices::IdealDiode>,
     ) -> bool {
-        self.unknowns == system.unknowns
-            && self.inputs == system.inputs
+        self.unknowns == system.unknowns()
+            && self.inputs == system.inputs()
             && self.entries.len() == diodes.len()
             && self
                 .entries
@@ -167,8 +167,8 @@ impl DeviceTable {
             .is_some_and(|held| held.describes(system, diodes))
         {
             self.held = Some(Held {
-                unknowns: system.unknowns.clone(),
-                inputs: system.inputs.clone(),
+                unknowns: system.unknowns().to_vec(),
+                inputs: system.inputs().to_vec(),
                 entries: build_device_indices(system, statements, diodes)?,
             });
         }
@@ -195,7 +195,7 @@ fn build_device_indices(
         // device that is both missing a column and missing from `nodes` still reports the
         // error rather than panicking on the lookup.
         let input_column = system
-            .inputs
+            .inputs()
             .iter()
             .position(|input| input == name)
             .ok_or_else(|| UnknownDiodeInput(name.clone()))?;
@@ -203,8 +203,8 @@ fn build_device_indices(
         entries.push(DeviceIndices {
             name: name.clone(),
             input_column,
-            positive: node_index(&system.unknowns, &terminals.positive),
-            negative: node_index(&system.unknowns, &terminals.negative),
+            positive: node_index(system.unknowns(), &terminals.positive),
+            negative: node_index(system.unknowns(), &terminals.negative),
         });
     }
     Ok(entries)
