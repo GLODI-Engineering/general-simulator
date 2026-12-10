@@ -5736,6 +5736,13 @@ in `gsim-core`; this engine's own codes are declared in `docs/contract/solve-cod
 developer guide's [output contract](../../dev-guide/src/output-contract.md) chapter explains how
 the layer fits beside the exit code.
 
+**The command line's own failures have records too.** A flag the binary does not know, a flag
+with no value or a value it does not accept, two flags that cannot apply together, and an input
+file it cannot read are written to the `--events` stream as `unknown-flag`, `missing-value`,
+`bad-value`, `incompatible-flags` and `unreadable-file`, with the flag, value or path in
+`fields`. A card the CLI cannot parse is `parse`, and an output file it cannot write is `io`, the
+same codes the engine uses.
+
 **A failure that happened while a step was being solved says which step.** Its record carries a
 `when` — `{"time": 5.0e-4, "step": 499}` — and, where the devices' states are known, a
 `fields.conducting` and `fields.blocking` naming which switches and diodes were in which state.
@@ -10817,8 +10824,10 @@ numerically risky part of this project small enough to verify against hand-deriv
   `match` with no `_` arm maps each of the thirty-seven variants to a `code`, a `stage`, a
   `severity`, the netlist half of `where`, and its own named `fields`; a new variant with no code
   is therefore a compile error. `variant_path` lives here too, and is what replaced the CLI's
-  scrape of Rust's `Debug` output. `docs/contract/solve-codes.json` declares the vocabulary and
-  `scripts/check-diagnostic-codes.sh` gates it against this file. See
+  scrape of Rust's `Debug` output. `REGISTRY` defines every code the program raises once, with
+  its stage, severity and summary, and `UsageError` is the CLI's own failures in the same
+  vocabulary (#195). `docs/contract/solve-codes.json` is generated from the registry, and
+  `scripts/check-diagnostic-codes.sh` gates it against the mappings in this file. See
   [the output contract](output-contract.md#l4--diagnostics).
 
 - **`solve_location.rs`** — where in a run a failure happened: the step index, the solver time,
@@ -12518,19 +12527,55 @@ whoever generated the netlist. A consumer lifts `element` and `net` into documen
 the identity map — which is the division that lets an engine knowing nothing about schematics
 still produce a valid diagnostic.
 
-### The vocabulary is derived, and gated here
+### One registry, and the codes file is generated from it
 
-`code` is the API (rule 1), and this repository owns the spelling of every code derived from
-`DaeError`. They are declared in
+`code` is the API (rule 1), and this repository owns the spelling of every code it raises, the
+engine's and the command line's alike. Each is defined once, in `REGISTRY` in
+`crates/dae-runtime/src/diagnostic.rs`, beside its stage, its severity and a one-sentence summary
+([#195](https://github.com/GLODI-Engineering/general-simulator/issues/195)). A raise site writes
+only the code, the place and the fields; the stage and severity come from the registry, so
+neither can be given two values in two places.
+
 [`docs/contract/solve-codes.json`](https://github.com/GLODI-Engineering/general-simulator/blob/main/docs/contract/solve-codes.json)
-and re-extracted from `crates/dae-runtime/src/diagnostic.rs` by
-`scripts/check-diagnostic-codes.sh`, which fails in either direction: a variant that gained a
-code the declaration was not told about, and a code the declaration lists that nothing raises.
-The mapping itself is one exhaustive `match` with no `_` arm, so a new variant with no code is a
-**compile error** rather than a diagnostic reading `unknown`.
+is generated from the registry with `cargo run -p dae-runtime --example write-codes-json` and is
+never edited by hand. A unit test and a CI step fail when the committed file differs. The file
+keeps its `stages` map, a sorted list of codes per stage, and adds a `codes` map giving each
+code's stage, severity and summary, so a consumer needs no English of its own.
 
-Three of the forty-two are not `solve`: `parse` for a netlist this engine could not read, and
-`io` for `io` and `checkpoint-io`. A netlist that never reached the solver did not fail to solve.
+`scripts/check-diagnostic-codes.sh` covers the other edge, between the registry and the code
+that raises it, and fails in either direction: a mapping that raises a code the registry does
+not define, and a code the registry defines that nothing raises. Each mapping is one exhaustive
+`match` with no `_` arm, so a new variant with no code is a **compile error** rather than a
+diagnostic reading `unknown`.
+
+Of the forty-eight codes, forty are `solve`. `parse` is a netlist or card that could not be read,
+since a netlist that never reached the solver did not fail to solve. `io` holds `io`,
+`checkpoint-io` and `unreadable-file`. `usage` holds the command line's own four:
+`unknown-flag`, `missing-value`, `bad-value` and `incompatible-flags`.
+
+### The command line's own failures
+
+Before #195 a bad flag or an unreadable file left as a sentence on stderr and nothing else. Each
+is now a `UsageError`, whose variants are the classes a consumer branches on rather than one per
+call site:
+
+| Code | Stage | Raised when | `fields` |
+|---|---|---|---|
+| `unknown-flag` | `usage` | an argument is not a flag the binary knows, or a flag comes before the netlist path | `flag` |
+| `missing-value` | `usage` | a flag is given without its value, or there is no netlist path (`flag` is `<netlist>`) | `flag` |
+| `bad-value` | `usage` | a flag's value is not one it accepts: not a number, `--out-every 0`, an unknown `--format`, `--mode dc` on a deck with ideal switches | `flag`, `value` |
+| `incompatible-flags` | `usage` | flags that cannot apply together: `--dt` with the adaptive-step flags, `--out-every` with `--format samples`, a checkpoint outside `--mode transient` | `flags` |
+| `unreadable-file` | `io` | the netlist or the `--devices` file cannot be read | `path` |
+| `parse` | `parse` | a `kind=rule`, `kind=port`, `kind=measure` or device card the CLI parses itself, or a netlist `general-mna` refused | `what` |
+| `io` | `io` | an output file (CSV, raw, samples, measurement log, event log) cannot be created or written | `path` |
+
+The last two reuse engine codes rather than spell the same failure twice. Each variant's code and
+its sentence are written together, in one exhaustive `match`, and that sentence is both the
+stderr line and the record's `message`. `Failure` in the CLI has no `From<String>`, so an error
+site with no code does not compile.
+
+The CLI looks for `--events <path>` before it reads any other flag, so a failure in the flags
+themselves still reaches the stream the caller named.
 
 ### Where a record goes
 
@@ -12553,8 +12598,9 @@ written under a buffer that has yet to be flushed.
 
 ### Rules this engine holds to
 
-1. **stderr is unchanged by all of this.** The sentence a person reads is `DaeError`'s own
-   `Display`, verbatim, and it is also the record's `message`. Nothing parses it.
+1. **stderr and the record say the same sentence.** For an engine failure it is `DaeError`'s own
+   `Display`, verbatim; for the command line's own failures it is `UsageError`'s. Either way it
+   is also the record's `message`, and nothing parses it.
 2. **A diagnostic never fails the run that produced it** (rule 5). Every error from opening or
    writing the stream is swallowed: the process is already exiting non-zero with its sentence on
    stderr, and turning "the diagnostic could not be written" into a second, louder failure would
@@ -12569,11 +12615,9 @@ written under a buffer that has yet to be flushed.
 **Status today:** produced by the CLI for every `DaeError`, for the one warning that is not a
 failure, [below](#a-block-sampled-faster-than-the-step-is-a-warning-not-a-failure), and for a
 [non-finite block output](#a-non-finite-block-output-is-its-own-code), and for the two
-[requests a block cannot honour](#a-request-a-block-cannot-honour-is-a-warning-once). A failure this binary raises itself —
-a bad flag, an unreadable file, a `kind=rule` card that will not parse — still leaves as a
-sentence only; those have no declared vocabulary yet
-([#195](https://github.com/GLODI-Engineering/general-simulator/issues/195)), and inventing one
-rather than deriving it is what rule 1 forbids.
+[requests a block cannot honour](#a-request-a-block-cannot-honour-is-a-warning-once), and for
+every failure the command line raises itself, as
+[above](#the-command-lines-own-failures).
 
 ### A solve-stage failure says which step, which instant and which switches
 

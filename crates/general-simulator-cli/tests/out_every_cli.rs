@@ -103,7 +103,7 @@ fn out_every_zero_is_rejected() {
     assert!(!output.status.success(), "--out-every 0 must be an error");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("--out-every must be at least 1"),
+        stderr.contains("invalid value '0' for --out-every: expected a whole number of at least 1"),
         "unhelpful message: {stderr}"
     );
 }

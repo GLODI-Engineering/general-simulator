@@ -63,9 +63,14 @@
 //!
 //! # The vocabulary is extracted from the functions below
 //!
-//! `scripts/check-diagnostic-codes.sh` re-derives `docs/contract/solve-codes.json` from the
-//! mapping functions in this file, so what this repository declares cannot drift from what it
-//! raises. It reads a code out of every `known("<the-code>"` call. Two consequences for whoever
+//! Each code is defined once, in [`REGISTRY`], with its stage, its severity and a one-sentence
+//! summary (#195); `known` takes the stage and severity from there, so a raise site writes only
+//! the code, the place and the fields. `docs/contract/solve-codes.json` is generated from the
+//! registry by [`contract`], and a test fails when the committed file differs.
+//!
+//! `scripts/check-diagnostic-codes.sh` then checks that file against the mapping functions in
+//! this file, so what this repository declares cannot drift from what it raises. It reads a code
+//! out of every `known("<the-code>"` call. Two consequences for whoever
 //! edits this file: a code is written as the first argument of `known` and never as a bare
 //! struct literal, and a new helper function that raises a code has to be added to that script's
 //! own list.
@@ -119,6 +124,179 @@ pub enum Stage {
 pub enum Severity {
     Error,
     Warning,
+}
+
+/// One code, defined once: what it is called, which stage raises it, how severe it is, and what
+/// it means in one English sentence (#195).
+///
+/// The owner's rule for this repository is one source of truth per program and no code listed
+/// twice. The CLI and the engine are one program, so [`REGISTRY`] holds every code either of them
+/// raises, and `docs/contract/solve-codes.json` is generated from it ([`contract`]) rather than
+/// kept by hand. A test fails when the committed file differs.
+///
+/// `summary` says what the code means, for a reader of the contract. The sentence a particular
+/// failure carries in its record's `message` names that failure's own values. For a
+/// [`UsageError`] it is written beside the code in [`UsageError::describe`], and for a
+/// [`DaeError`] it is that error's `Display`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeSpec {
+    pub code: &'static str,
+    pub stage: Stage,
+    pub severity: Severity,
+    pub summary: &'static str,
+}
+
+const fn spec(
+    code: &'static str,
+    stage: Stage,
+    severity: Severity,
+    summary: &'static str,
+) -> CodeSpec {
+    CodeSpec {
+        code,
+        stage,
+        severity,
+        summary,
+    }
+}
+
+/// Every code this program raises, in code order. See [`CodeSpec`].
+///
+/// `scripts/check-diagnostic-codes.sh` checks this list against the `known("<code>"` calls in
+/// this file in both directions, and `the_committed_codes_file_is_the_registry` checks
+/// `docs/contract/solve-codes.json` against it.
+pub const REGISTRY: &[CodeSpec] = {
+    use Severity::{Error as E, Warning as W};
+    use Stage::{Io as IO, Parse as PARSE, Solve as SOLVE, Usage as USAGE};
+    &[
+    spec("adaptive-step-stalled", SOLVE, E, "The adaptive step controller shrank the step to its floor and the run could not advance."),
+    spec("algebraic-loop", SOLVE, E, "Blocks depend on each other within one step with no delay to break the loop."),
+    spec("bad-value", USAGE, E, "A command-line flag was given a value it does not accept."),
+    spec("block-initial-condition-length", SOLVE, E, "A block's ic= has a different length from the state it initialises."),
+    spec("build", SOLVE, E, "The circuit's MNA system could not be assembled from the netlist."),
+    spec("c-script", SOLVE, E, "A cscript block's library could not be loaded or called."),
+    spec("c-script-arity-mismatch", SOLVE, E, "A cscript library declares a different number of inputs or outputs from the deck."),
+    spec("c-script-requires-clone-for-adaptive-step", SOLVE, E, "A cscript block under adaptive stepping exports no cscript_clone, so a rejected step cannot be undone."),
+    spec("c-script-requires-next-sample-hit-for-variable-sample-time", SOLVE, E, "A cscript block with ts=variable exports no cscript_next_sample_hit."),
+    spec("checkpoint-deck-mismatch", SOLVE, E, "A checkpoint was resumed into a deck other than the one that wrote it."),
+    spec("checkpoint-format", SOLVE, E, "A checkpoint file is not one this engine can read."),
+    spec("checkpoint-io", IO, E, "A checkpoint file could not be read or written."),
+    spec("checkpoint-unsupported-block", SOLVE, E, "A block's state cannot be saved in a checkpoint."),
+    spec("duplicate-block-name", SOLVE, E, "Two blocks share one name."),
+    spec("duty-out-of-range", SOLVE, W, "A modulator was asked for a duty outside [0, 1] and clamped it; reported once per block."),
+    spec("evaluate", SOLVE, E, "An expression in the netlist could not be evaluated."),
+    spec("gate-target-not-sig2-voltage", SOLVE, E, "A switch's gate names something other than a voltage-domain sig2phys converter."),
+    spec("incompatible-flags", USAGE, E, "Two command-line flags were given together that cannot both apply."),
+    spec("initial-condition", SOLVE, E, "The initial state could not be set from the netlist's ic= values."),
+    spec("io", IO, E, "A file could not be written, or another input/output operation failed."),
+    spec("lcp", SOLVE, E, "The complementarity problem that resolves the device segments has no solution the solver could find."),
+    spec("linear", SOLVE, E, "The circuit matrix is singular."),
+    spec("missing-value", USAGE, E, "A command-line flag, or the netlist path, was given without its value."),
+    spec("non-finite-block-output", SOLVE, E, "A block output is not a finite number, so the run was abandoned."),
+    spec("non-finite-matrix", SOLVE, E, "The circuit matrix holds a non-finite entry."),
+    spec("non-finite-state", SOLVE, E, "A solved unknown is not a finite number, so the run was abandoned."),
+    spec("oct-block-does-not-support-adaptive-step", SOLVE, E, "An Octave block was used under adaptive stepping, which it does not support."),
+    spec("oct-block-missing-required-file", SOLVE, E, "An Octave block's required function file is missing."),
+    spec("oct-block-requires-next-sample-hit-for-variable-sample-time", SOLVE, E, "An Octave block with ts=variable provides no next-sample-hit function."),
+    spec("oct-function-file-missing", SOLVE, E, "An octfunc block's function file is missing."),
+    spec("oct-function-resolves-to-another-file", SOLVE, E, "An octfunc block's function name resolves to a different file from the one named."),
+    spec("octave", SOLVE, E, "The Octave interpreter failed while running a block."),
+    spec("parse", PARSE, E, "The netlist, or a card in it, could not be parsed."),
+    spec("py-block", SOLVE, E, "A Python block failed."),
+    spec("py-block-requires-next-sample-hit-for-variable-sample-time", SOLVE, E, "A Python block with ts=variable provides no next-sample-hit method."),
+    spec("python-support-not-compiled-in", SOLVE, E, "The deck has a Python block and this binary was built without Python support."),
+    spec("sample-period-below-step", SOLVE, W, "A block's sample period is shorter than the solver step, so it runs slower than asked."),
+    spec("sig2phys-used-as-circuit-node", SOLVE, E, "A sig2phys converter is wired into the circuit as a node."),
+    spec("source-not-sig2-physical-converter", SOLVE, E, "A source's value names a block that is not a sig2phys converter."),
+    spec("stop-requested", SOLVE, W, "A rule asked the run to stop and it stopped cleanly."),
+    spec("table-input-out-of-range", SOLVE, W, "A table was read outside its first and last point and held the endpoint; reported once per block."),
+    spec("unknown-block-input", SOLVE, E, "A block reads a signal no block produces."),
+    spec("unknown-diode-input", SOLVE, E, "A diode in the netlist has no piecewise-linear parameters."),
+    spec("unknown-flag", USAGE, E, "A command-line argument is not a flag this program knows, or came before the netlist path."),
+    spec("unreadable-file", IO, E, "An input file named on the command line could not be read."),
+    spec("vector-signal-not-supported", SOLVE, E, "A block that takes a scalar was given a vector signal."),
+    spec("vector-signal-size-mismatch", SOLVE, E, "A vector signal has a different length from the one the block expects."),
+    spec("wave-capture-too-short", SOLVE, E, "A filewave capture declared after=error ends before the run does."),
+]
+};
+
+/// The registry entry for `code`, if this program raises it.
+pub fn spec_of(code: &str) -> Option<&'static CodeSpec> {
+    REGISTRY.iter().find(|s| s.code == code)
+}
+
+/// The stages a codes file lists, in the order it lists them.
+const STAGES: [(Stage, &str); 4] = [
+    (Stage::Solve, "solve"),
+    (Stage::Parse, "parse"),
+    (Stage::Io, "io"),
+    (Stage::Usage, "usage"),
+];
+
+/// `docs/contract/solve-codes.json`, generated from [`REGISTRY`].
+///
+/// The `stages` map keeps the shape consumers already read, a sorted list of codes per stage.
+/// The `codes` map is new and additive: each code's stage, severity and summary, so a consumer
+/// needs no English of its own. Regenerate the file with
+/// `cargo run -p dae-runtime --example write-codes-json`.
+pub fn contract() -> Value {
+    let mut stages = Map::new();
+    for (stage, name) in STAGES {
+        let mut codes: Vec<&str> = REGISTRY
+            .iter()
+            .filter(|s| s.stage == stage)
+            .map(|s| s.code)
+            .collect();
+        codes.sort_unstable();
+        stages.insert(
+            name.to_string(),
+            json!({
+                "source": "crates/dae-runtime/src/diagnostic.rs (REGISTRY)",
+                "gated_here": true,
+                "codes": codes,
+            }),
+        );
+    }
+    let mut codes = Map::new();
+    for s in REGISTRY {
+        codes.insert(
+            s.code.to_string(),
+            json!({
+                "stage": serde_json::to_value(s.stage).expect("a stage serializes"),
+                "severity": serde_json::to_value(s.severity).expect("a severity serializes"),
+                "summary": s.summary,
+            }),
+        );
+    }
+    json!({
+        "schema_version": 1,
+        "comment": [
+            "Every L4 diagnostic code general-simulator raises, the CLI's own and the engine's,",
+            "GENERATED from dae_runtime::diagnostic::REGISTRY -- do not edit by hand. Regenerate",
+            "with `cargo run -p dae-runtime --example write-codes-json`; a test fails when this",
+            "file differs from the registry (#195).",
+            "",
+            "The contract itself is gsim-core's docs/contract/l4-diagnostics.md. The file keeps",
+            "its old name, solve-codes.json, because consumers read it by that path; it now covers",
+            "every stage this program raises: solve, parse, io and usage.",
+            "",
+            "`stages` lists each stage's codes, sorted. `codes` gives each code's stage, severity",
+            "and a one-sentence summary. A record's own `message` names the values of that",
+            "particular failure.",
+            "",
+            "scripts/check-diagnostic-codes.sh also checks that every code here is raised by a",
+            "mapping in crates/dae-runtime/src/diagnostic.rs and that every raised code is here.",
+        ],
+        "stages": stages,
+        "codes": codes,
+    })
+}
+
+/// [`contract`] as the text of the committed file: pretty-printed, with a final newline.
+pub fn contract_json() -> String {
+    let mut text = serde_json::to_string_pretty(&contract()).expect("the contract serializes");
+    text.push('\n');
+    text
 }
 
 /// Where the failure is. Rule 2: a producer that knows document terms fills `blocks` and `port`;
@@ -530,7 +708,6 @@ fn sample_period_below_step_known(block: &str, ts: f64, dt: f64, step: usize, ti
         at_element(block),
         fields([("ts", json!(ts)), ("dt", json!(dt))]),
     )
-    .warning()
     .at_time(time, step)
 }
 
@@ -554,7 +731,6 @@ fn duty_out_of_range_known(block: &str, duty: f64, bound: f64, step: usize, time
         at_element(block),
         fields([("duty", json!(duty)), ("bound", json!(bound))]),
     )
-    .warning()
     .at_time(time, step)
 }
 
@@ -572,7 +748,6 @@ fn table_input_out_of_range_known(
         at_element(block),
         fields([("x", json!(x)), ("bound", json!(bound))]),
     )
-    .warning()
     .at_time(time, step);
     if let Some(i) = index {
         found.fields.insert("index".to_string(), json!(i));
@@ -598,10 +773,17 @@ struct Known {
 /// of this file — see the module doc. A code written any other way is a code the contract is
 /// never told about, which is the drift the gate exists to catch.
 fn known(code: &'static str, at: Where, fields: Map<String, Value>) -> Known {
+    // Stage and severity are the registry's, so each is written down once. A code missing from
+    // the registry is caught by `scripts/check-diagnostic-codes.sh` before it ships; were one to
+    // reach here anyway, the record still goes out (rule 5: a diagnostic never fails the run),
+    // as a `solve` error.
+    let (stage, severity) =
+        spec_of(code).map_or((Stage::Solve, Severity::Error), |s| (s.stage, s.severity));
+    debug_assert!(spec_of(code).is_some(), "'{code}' is not in REGISTRY");
     Known {
         code,
-        stage: Stage::Solve,
-        severity: Severity::Error,
+        stage,
+        severity,
         at,
         when: When::default(),
         fields,
@@ -609,18 +791,6 @@ fn known(code: &'static str, at: Where, fields: Map<String, Value>) -> Known {
 }
 
 impl Known {
-    /// For the two codes that are not about solving at all. See the module doc.
-    fn in_stage(mut self, stage: Stage) -> Known {
-        self.stage = stage;
-        self
-    }
-
-    /// For a diagnostic about a run that is still usable.
-    fn warning(mut self) -> Known {
-        self.severity = Severity::Warning;
-        self
-    }
-
     /// For the one variant that knows when it gave up.
     fn at_time(mut self, time: f64, step: usize) -> Known {
         self.when = When {
@@ -628,6 +798,150 @@ impl Known {
             step: Some(step as u64),
         };
         self
+    }
+}
+
+/// A failure the command line raises itself, before or around the engine (#195).
+///
+/// The variants are the classes the owner chose rather than one per call site: a consumer
+/// branches on the class, and the values are in `fields`. Each variant's code and its English
+/// sentence are written together, in one arm of [`UsageError::describe`], so neither can exist
+/// without the other, and a new variant with no code is a compile error there.
+///
+/// Two variants reuse an engine code rather than inventing a second spelling for the same
+/// thing: [`UsageError::Parse`] is `parse`, as a netlist the engine cannot read is, and
+/// [`UsageError::Io`] is `io`, as a file the engine cannot write is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UsageError {
+    /// An argument that is not a flag this program knows. `before_netlist` is set when it came
+    /// first, where the netlist path belongs.
+    UnknownFlag { flag: String, before_netlist: bool },
+    /// A flag given without its value, or no netlist path at all (`flag` is then `<netlist>`).
+    MissingValue { flag: String },
+    /// A flag given a value it does not accept. `expected` says what it does accept.
+    BadValue {
+        flag: String,
+        value: String,
+        expected: String,
+    },
+    /// Flags that cannot apply together. `reason` says why, and what to do instead.
+    IncompatibleFlags { flags: Vec<String>, reason: String },
+    /// An input file named on the command line that could not be read.
+    UnreadableFile { path: String, reason: String },
+    /// A card or declaration the CLI reads itself (a `kind=rule`, `kind=port`, `kind=measure`)
+    /// or a netlist `general-mna` refused. `what` says what was being parsed.
+    Parse { what: String, reason: String },
+    /// A file that could not be created or written. `action` is what was being done to `path`.
+    Io {
+        action: String,
+        path: String,
+        reason: String,
+    },
+}
+
+impl UsageError {
+    /// The code, the record's place and fields, and the sentence, side by side.
+    ///
+    /// Exhaustive, and read by `scripts/check-diagnostic-codes.sh` like every other mapping.
+    pub fn describe(&self) -> (&'static str, Map<String, Value>, String) {
+        let found = self.usage_known();
+        let message = match self {
+            UsageError::UnknownFlag {
+                flag,
+                before_netlist: true,
+            } => format!(
+                "unrecognized argument '{flag}', or a flag given before the netlist.\n\
+                 The netlist path comes first: general-simulator <netlist> [OPTIONS]\n\
+                 Run `general-simulator --help` for the full list."
+            ),
+            UsageError::UnknownFlag {
+                flag,
+                before_netlist: false,
+            } => format!(
+                "unrecognized argument '{flag}'.\n\
+                 Run `general-simulator --help` for the full list."
+            ),
+            UsageError::MissingValue { flag } if flag.starts_with('-') => {
+                format!("{flag} needs a value")
+            }
+            UsageError::MissingValue { flag } => format!(
+                "a {flag} is required: general-simulator <netlist> [OPTIONS]\n\
+                 Run `general-simulator --help` for the full list."
+            ),
+            UsageError::BadValue {
+                flag,
+                value,
+                expected,
+            } => format!("invalid value '{value}' for {flag}: expected {expected}"),
+            UsageError::IncompatibleFlags { flags, reason } => {
+                format!("{} cannot be combined: {reason}", flags.join(" and "))
+            }
+            UsageError::UnreadableFile { path, reason } => format!("reading {path}: {reason}"),
+            UsageError::Parse { what, reason } => format!("{what}: {reason}"),
+            UsageError::Io {
+                action,
+                path,
+                reason,
+            } => format!("{action} {path}: {reason}"),
+        };
+        (found.code, found.fields, message)
+    }
+
+    fn usage_known(&self) -> Known {
+        match self {
+            UsageError::UnknownFlag { flag, .. } => {
+                known("unknown-flag", nowhere(), fields([("flag", json!(flag))]))
+            }
+            UsageError::MissingValue { flag } => {
+                known("missing-value", nowhere(), fields([("flag", json!(flag))]))
+            }
+            UsageError::BadValue { flag, value, .. } => known(
+                "bad-value",
+                nowhere(),
+                fields([("flag", json!(flag)), ("value", json!(value))]),
+            ),
+            UsageError::IncompatibleFlags { flags, .. } => known(
+                "incompatible-flags",
+                nowhere(),
+                fields([("flags", json!(flags))]),
+            ),
+            UsageError::UnreadableFile { path, .. } => known(
+                "unreadable-file",
+                nowhere(),
+                fields([("path", json!(path))]),
+            ),
+            UsageError::Parse { what, .. } => {
+                known("parse", nowhere(), fields([("what", json!(what))]))
+            }
+            UsageError::Io { path, .. } => known("io", nowhere(), fields([("path", json!(path))])),
+        }
+    }
+}
+
+impl std::fmt::Display for UsageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.describe().2)
+    }
+}
+
+impl std::error::Error for UsageError {}
+
+impl Diagnostic {
+    /// The record for a [`UsageError`]: its code, its fields and its sentence, all from
+    /// [`UsageError::describe`]. Stage and severity are the registry's.
+    pub fn from_usage_error(error: &UsageError) -> Diagnostic {
+        let known = error.usage_known();
+        Diagnostic {
+            record: record_tag(),
+            stage: known.stage,
+            code: known.code.to_string(),
+            severity: known.severity,
+            at: None,
+            when: None,
+            fields: known.fields,
+            message: error.describe().2,
+            hint: None,
+        }
     }
 }
 
@@ -640,11 +954,11 @@ fn dae_known(error: &DaeError) -> Known {
         // parser hands back a formatted `String`. Recovering it with a regular expression here
         // would be the scraping this module exists to delete, so `where.netlist_line` is
         // omitted (general-simulator#194).
-        DaeError::Parse(_) => known("parse", nowhere(), no_fields()).in_stage(Stage::Parse),
-        DaeError::Io(_) => known("io", nowhere(), no_fields()).in_stage(Stage::Io),
+        DaeError::Parse(_) => known("parse", nowhere(), no_fields()),
+        DaeError::Io(_) => known("io", nowhere(), no_fields()),
         // Not a failure: a rule asked the run to end and it ended cleanly, exit code 3, with
         // every file flushed and the results up to the stop readable.
-        DaeError::StopRequested => known("stop-requested", nowhere(), no_fields()).warning(),
+        DaeError::StopRequested => known("stop-requested", nowhere(), no_fields()),
         DaeError::Build(_) => known("build", nowhere(), no_fields()),
         DaeError::InitialCondition(_) => known("initial-condition", nowhere(), no_fields()),
         DaeError::Evaluate(_) => known("evaluate", nowhere(), no_fields()),
@@ -862,7 +1176,7 @@ fn dae_known(error: &DaeError) -> Known {
         ),
         DaeError::CheckpointFormat(_) => known("checkpoint-format", nowhere(), no_fields()),
         DaeError::CheckpointIo { path: p, .. } => {
-            known("checkpoint-io", nowhere(), fields([("path", path(p))])).in_stage(Stage::Io)
+            known("checkpoint-io", nowhere(), fields([("path", path(p))]))
         }
         // Both lists, not their lengths: the usual cause is an edited netlist, and a consumer
         // that can diff the two can say which unknown appeared or went.
@@ -1091,6 +1405,64 @@ mod tests {
     use super::*;
     use crate::linsolve::SingularMatrix;
     use crate::SolveLocation;
+
+    #[test]
+    fn the_committed_codes_file_is_the_registry() {
+        // The drift check (#195): `docs/contract/solve-codes.json` is generated from REGISTRY,
+        // and a hand edit to either side fails here. Compared as JSON values, so key order (which
+        // depends on serde_json's features in the build) does not matter.
+        let committed: Value =
+            serde_json::from_str(include_str!("../../../docs/contract/solve-codes.json"))
+                .expect("the committed codes file is JSON");
+        assert!(
+            committed == contract(),
+            "docs/contract/solve-codes.json differs from REGISTRY; regenerate it with \
+             `cargo run -p dae-runtime --example write-codes-json`"
+        );
+    }
+
+    #[test]
+    fn no_code_is_registered_twice_and_the_registry_is_in_code_order() {
+        let codes: Vec<&str> = REGISTRY.iter().map(|s| s.code).collect();
+        let mut sorted = codes.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(codes, sorted);
+    }
+
+    #[test]
+    fn a_usage_error_carries_its_class_its_fields_and_its_sentence() {
+        let error = UsageError::BadValue {
+            flag: "--format".into(),
+            value: "yaml".into(),
+            expected: "csv, raw or samples".into(),
+        };
+        let d = Diagnostic::from_usage_error(&error);
+        assert_eq!(d.code, "bad-value");
+        assert_eq!(d.stage, Stage::Usage);
+        assert_eq!(d.severity, Severity::Error);
+        assert_eq!(d.fields["flag"], "--format");
+        assert_eq!(d.fields["value"], "yaml");
+        assert_eq!(
+            d.message,
+            "invalid value 'yaml' for --format: expected csv, raw or samples"
+        );
+        assert_eq!(d.message, error.to_string());
+
+        let unreadable = Diagnostic::from_usage_error(&UsageError::UnreadableFile {
+            path: "deck.cir".into(),
+            reason: "No such file or directory".into(),
+        });
+        assert_eq!(
+            (unreadable.code.as_str(), unreadable.stage),
+            ("unreadable-file", Stage::Io)
+        );
+        let parse = Diagnostic::from_usage_error(&UsageError::Parse {
+            what: "parsing kind=rule cards".into(),
+            reason: "line 3: ...".into(),
+        });
+        assert_eq!((parse.code.as_str(), parse.stage), ("parse", Stage::Parse));
+    }
 
     #[test]
     fn a_failure_carries_its_fields_not_only_its_code() {

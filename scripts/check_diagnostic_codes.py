@@ -16,9 +16,12 @@ This is the counterpart of gsim-core's own scripts/check_diagnostic_codes.py, re
 repository's half of the same vocabulary. Deliberately the same shape, so that whoever has read
 one has read both.
 
-What this does *not* check is which `stage` each code is raised under, beyond the three codes
-that are not `solve`: that is pinned by the unit tests in `diagnostic.rs`, which assert the
-serialized record rather than the text of the source file.
+Since #195 the declaration is itself generated, from `REGISTRY` in the same source file, which
+defines each code once with its stage, severity and summary. The unit test
+`the_committed_codes_file_is_the_registry` fails when the committed file and the registry differ;
+this gate covers the other edge, between the registry and the mappings that raise its codes.
+Stage and severity are no longer written at the raise site, so there is nothing about them left
+to check here.
 """
 
 from __future__ import annotations
@@ -40,10 +43,9 @@ MAPPERS = (
     "non_finite_block_output_known",
     "duty_out_of_range_known",
     "table_input_out_of_range_known",
+    "usage_known",
 )
 RAISED = re.compile(r'known\(\s*"([a-z0-9-]+)"')
-# The two overrides that move a code off the `solve` stage.
-IN_STAGE = re.compile(r"\.in_stage\(Stage::(\w+)\)")
 
 problems: list[str] = []
 
@@ -119,27 +121,6 @@ def main() -> int:
             "not read. Add that function to MAPPERS in scripts/check_diagnostic_codes.py."
         )
 
-    # Every code outside `solve` needs its own `.in_stage(...)`, and every `.in_stage(...)` needs
-    # a code declared outside `solve`: the two counts are the same number or one side moved.
-    off_solve = sum(
-        len(block["codes"]) for stage, block in contract["stages"].items() if stage != "solve"
-    )
-    overrides = IN_STAGE.findall(text)
-    if len(overrides) != off_solve:
-        problems.append(
-            f"{CONTRACT.relative_to(ROOT)} declares {off_solve} code(s) outside the 'solve' "
-            f"stage, but the mapping carries {len(overrides)} .in_stage(...) override(s) "
-            f"({', '.join(sorted(overrides)) or 'none'}). A code's stage moved on one side only."
-        )
-    for stage in contract["stages"]:
-        if stage == "solve":
-            continue
-        if stage.capitalize() not in overrides:
-            problems.append(
-                f"{CONTRACT.relative_to(ROOT)} declares a '{stage}' stage, but nothing in the "
-                f"mapping raises .in_stage(Stage::{stage.capitalize()})."
-            )
-
     if problems:
         print("The L4 diagnostics vocabulary and the code disagree:\n", file=sys.stderr)
         for problem in problems:
@@ -152,7 +133,7 @@ def main() -> int:
         )
         return 1
 
-    print(f"L4 contract: {len(declared)} solve-side codes match the mapping")
+    print(f"L4 contract: {len(declared)} codes match the mapping")
     return 0
 
 

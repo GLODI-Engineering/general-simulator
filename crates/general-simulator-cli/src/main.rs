@@ -313,6 +313,7 @@ use std::process::ExitCode;
 
 use dae_runtime::checkpoint::Checkpoint;
 use dae_runtime::diagnostic;
+use dae_runtime::diagnostic::UsageError;
 use dae_runtime::{
     simulate_transient_streamed, simulate_transient_with_blocks_indicated, solve_dc,
     AdaptiveConfig, BlockInstance, BlockKind, CheckpointControl, CheckpointSink, DaeError,
@@ -379,14 +380,11 @@ fn dae_message(error: &DaeError) -> String {
 
 /// A failed run, as both halves of the output contract.
 ///
-/// `message` is L1's stderr sentence, for a person. `diagnostic` is the L4 record, for a tool --
-/// `None` for a failure this binary raises itself (a bad flag, an unreadable file), which has no
-/// declared code yet (#195). `events` is where the record goes, resolved where the event-file
-/// convention is known rather than guessed again here.
-///
-/// `From<String>`/`From<&str>` exist so that every existing `?` on a `Result<_, String>` in
-/// `run()` keeps working untouched: a failure with no record is the ordinary case, not a special
-/// one.
+/// `message` is L1's stderr sentence, for a person. `diagnostic` is the L4 record, for a tool.
+/// Every failure has one: an engine failure through [`Failure::of`], and one this binary raises
+/// itself (a bad flag, an unreadable file, a card that will not parse) as a [`UsageError`]
+/// (#195). `events` is where the record goes, resolved where the event-file convention is known
+/// rather than guessed again here.
 struct Failure {
     message: String,
     /// Boxed because this type is a `Result`'s error variant on two hot-ish signatures and the
@@ -406,21 +404,20 @@ struct Failure {
     code: u8,
 }
 
-impl From<String> for Failure {
-    fn from(message: String) -> Failure {
+/// A failure the CLI raised itself, as the sentence and the record together (#195).
+///
+/// The only way a failure is built besides [`Failure::of`]: there is no `From<String>`, so an
+/// error site with no code does not compile. `events` is filled by `run()` with the stream the
+/// command line named, since most of these happen before anything else knows it.
+impl From<UsageError> for Failure {
+    fn from(error: UsageError) -> Failure {
         Failure {
-            message,
-            diagnostic: None,
+            message: error.to_string(),
+            diagnostic: Some(Box::new(diagnostic::Diagnostic::from_usage_error(&error))),
             notes: Vec::new(),
             events: None,
             code: 1,
         }
-    }
-}
-
-impl From<&str> for Failure {
-    fn from(message: &str) -> Failure {
-        Failure::from(message.to_string())
     }
 }
 
@@ -562,10 +559,54 @@ mod exit {
     pub const NOT_FINITE: u8 = 4;
 }
 
+/// The command line, with every failure's record sent to the stream `--events` named.
+///
+/// Most of the CLI's own failures happen before the flags are all read, so the stream is found
+/// first, by a scan for `--events <path>`, and started empty there (#206) rather than once
+/// parsing is over. A failure that already knows where its record goes keeps that.
 fn run() -> Result<u8, Failure> {
     let args: Vec<String> = env::args().collect();
+    let named_stream: Option<PathBuf> = args
+        .windows(2)
+        .skip(1)
+        .find(|pair| pair[0] == "--events")
+        .map(|pair| PathBuf::from(&pair[1]));
+    // A stream the caller named starts empty, for every run (#206). Its records are otherwise
+    // *appended* -- a failure's diagnostic and a completed run's warnings are written at the
+    // end, after the rules reporter has closed the file -- and only that reporter used to
+    // create the file, so a deck with no `kind=rule` card added its records after whatever an
+    // earlier run had left at the same path. A reader could not tell which run a record
+    // belonged to.
+    //
+    // Before anything else, so that a run refused before it solves anything (a bad flag, an
+    // unreadable netlist, a bad declaration) does not leave the previous run's records looking
+    // like its own, and so that its own record has somewhere to go. The reporter's later
+    // `File::create` truncates the same, still-empty file, so a deck with a rule card behaves
+    // exactly as before. Failing to create it is fatal and named, as it is for the reporter. No
+    // `--events`, no file -- the `<stem>` convention is still created only by a deck that
+    // declares a rule.
+    if let Some(path) = &named_stream {
+        fs::File::create(path).map_err(|e| UsageError::Io {
+            action: "creating the event log".into(),
+            path: path.display().to_string(),
+            reason: e.to_string(),
+        })?;
+    }
+    run_with(&args).map_err(|mut failure| {
+        if failure.events.is_none() {
+            failure.events = named_stream;
+        }
+        failure
+    })
+}
+
+fn run_with(args: &[String]) -> Result<u8, Failure> {
     if args.len() < 2 {
-        return Err(usage().into());
+        eprintln!("{}", usage());
+        return Err(UsageError::MissingValue {
+            flag: "<netlist>".into(),
+        }
+        .into());
     }
     // Answered before `args[1]` is read as a path, because that is exactly what used to
     // happen to them: every argument is a netlist path to this CLI, so `--version` came
@@ -607,11 +648,10 @@ fn run() -> Result<u8, Failure> {
         // problem: the netlist is missing *and* the flag is in the wrong place. A path
         // that genuinely starts with a dash is still reachable as `./-odd.cir`.
         other if other.starts_with('-') => {
-            return Err(format!(
-                "unrecognized argument '{other}', or a flag given before the netlist.\n\
-                 The netlist path comes first: general-simulator <netlist> [OPTIONS]\n\
-                 Run `general-simulator --help` for the full list."
-            )
+            return Err(UsageError::UnknownFlag {
+                flag: other.to_string(),
+                before_netlist: true,
+            }
             .into());
         }
         _ => {}
@@ -639,22 +679,37 @@ fn run() -> Result<u8, Failure> {
 
     let mut i = 2;
     while i < args.len() {
-        let parse_f64 = |flag: &'static str, i: &mut usize| -> Result<f64, String> {
-            let v = args
-                .get(*i + 1)
-                .ok_or_else(|| format!("{flag} needs a value"))?
-                .parse()
-                .map_err(|_| format!("bad {flag}"))?;
+        // A flag's value, or the failure that says which flag had none.
+        let value = |flag: &str, i: usize| -> Result<String, UsageError> {
+            args.get(i + 1)
+                .cloned()
+                .ok_or_else(|| UsageError::MissingValue { flag: flag.into() })
+        };
+        let parse_f64 = |flag: &'static str, i: &mut usize| -> Result<f64, UsageError> {
+            let raw = value(flag, *i)?;
+            let v = raw.parse().map_err(|_| UsageError::BadValue {
+                flag: flag.into(),
+                value: raw.clone(),
+                expected: "a number".into(),
+            })?;
             *i += 2;
             Ok(v)
         };
+        let parse_count = |flag: &'static str, i: usize| -> Result<usize, UsageError> {
+            let raw = value(flag, i)?;
+            raw.parse().map_err(|_| UsageError::BadValue {
+                flag: flag.into(),
+                value: raw.clone(),
+                expected: "a whole number".into(),
+            })
+        };
         match args[i].as_str() {
             "--devices" => {
-                devices_path = Some(args.get(i + 1).ok_or("--devices needs a value")?.clone());
+                devices_path = Some(value("--devices", i)?);
                 i += 2;
             }
             "--mode" => {
-                mode = args.get(i + 1).ok_or("--mode needs a value")?.clone();
+                mode = value("--mode", i)?;
                 i += 2;
             }
             "--tfinal" => t_final = parse_f64("--tfinal", &mut i)?,
@@ -665,115 +720,104 @@ fn run() -> Result<u8, Failure> {
             "--reltol" => reltol = Some(parse_f64("--reltol", &mut i)?),
             "--abstol" => abstol = Some(parse_f64("--abstol", &mut i)?),
             "--max-steps" => {
-                let v: usize = args
-                    .get(i + 1)
-                    .ok_or("--max-steps needs a value")?
-                    .parse()
-                    .map_err(|_| "bad --max-steps".to_string())?;
-                max_steps = Some(v);
+                max_steps = Some(parse_count("--max-steps", i)?);
                 i += 2;
             }
             "--out-every" => {
-                let v: usize = args
-                    .get(i + 1)
-                    .ok_or("--out-every needs a value")?
-                    .parse()
-                    .map_err(|_| "bad --out-every".to_string())?;
+                let v = parse_count("--out-every", i)?;
                 if v == 0 {
-                    return Err("--out-every must be at least 1".into());
+                    return Err(UsageError::BadValue {
+                        flag: "--out-every".into(),
+                        value: v.to_string(),
+                        expected: "a whole number of at least 1".into(),
+                    }
+                    .into());
                 }
                 out_every = v;
                 i += 2;
             }
             "--format" => {
-                format = args.get(i + 1).ok_or("--format needs a value")?.clone();
+                format = value("--format", i)?;
                 i += 2;
             }
             "--checkpoint-out" => {
-                checkpoint_out = Some(
-                    args.get(i + 1)
-                        .ok_or("--checkpoint-out needs a value")?
-                        .clone(),
-                );
+                checkpoint_out = Some(value("--checkpoint-out", i)?);
                 i += 2;
             }
             "--checkpoint-every" => {
                 let v = parse_f64("--checkpoint-every", &mut i)?;
                 if v <= 0.0 {
-                    return Err("--checkpoint-every must be positive".into());
+                    return Err(UsageError::BadValue {
+                        flag: "--checkpoint-every".into(),
+                        value: v.to_string(),
+                        expected: "a positive time in seconds".into(),
+                    }
+                    .into());
                 }
                 checkpoint_every = Some(v);
             }
             "--resume" => {
-                resume = Some(args.get(i + 1).ok_or("--resume needs a value")?.clone());
+                resume = Some(value("--resume", i)?);
                 i += 2;
             }
             "--out" => {
-                out_path = Some(args.get(i + 1).ok_or("--out needs a value")?.clone());
+                out_path = Some(value("--out", i)?);
                 i += 2;
             }
             // The two event files, separately: a tool wants the JSONL and a person wants the
             // text, and moving one should not hand the other a file nobody reads.
             "--events" => {
-                events_jsonl = Some(args.get(i + 1).ok_or("--events needs a value")?.clone());
+                events_jsonl = Some(value("--events", i)?);
                 i += 2;
             }
             "--events-text" => {
-                events_text = Some(
-                    args.get(i + 1)
-                        .ok_or("--events-text needs a value")?
-                        .clone(),
-                );
+                events_text = Some(value("--events-text", i)?);
                 i += 2;
             }
             // Which severity makes the process fail. The default is `error`, which is what
             // the exit-code contract described before this flag existed, so a caller that
             // does not pass it sees no change.
             "--fail-on" => {
-                let value = args.get(i + 1).ok_or("--fail-on needs a value")?;
-                fail_on = match value.to_ascii_lowercase().as_str() {
+                let given = value("--fail-on", i)?;
+                fail_on = match given.to_ascii_lowercase().as_str() {
                     "info" => gsim_rules::Severity::Info,
                     "warning" | "warn" => gsim_rules::Severity::Warning,
                     "error" => gsim_rules::Severity::Error,
                     "fatal" => gsim_rules::Severity::Fatal,
-                    other => {
-                        return Err(format!(
-                            "--fail-on takes info, warning, error or fatal, not '{other}'"
-                        )
+                    _ => {
+                        return Err(UsageError::BadValue {
+                            flag: "--fail-on".into(),
+                            value: given,
+                            expected: "info, warning, error or fatal".into(),
+                        }
                         .into())
                     }
                 };
                 i += 2;
             }
-            other => return Err(format!("unrecognized argument '{other}'\n{}", usage()).into()),
+            other => {
+                return Err(UsageError::UnknownFlag {
+                    flag: other.to_string(),
+                    before_netlist: false,
+                }
+                .into())
+            }
         }
     }
 
-    // A stream the caller named starts empty, for every run (#206). Its records are otherwise
-    // *appended* -- a failure's diagnostic and a completed run's warnings are written at the end,
-    // after the rules reporter has closed the file -- and only that reporter used to create the
-    // file, so a deck with no `kind=rule` card added its records after whatever an earlier run
-    // had left at the same path. A reader could not tell which run a record belonged to.
-    //
-    // Here, as soon as the path is known, so that a run refused before it solves anything
-    // (an unreadable netlist, a bad declaration) does not leave the previous run's records
-    // looking like its own. The reporter's later `File::create` truncates the same, still-empty
-    // file, so a deck with a rule card behaves exactly as before. Failing to create it is fatal
-    // and named, as it is for the reporter: a stream the caller asked for that silently keeps an
-    // older run's contents is the defect this exists to remove. No `--events`, no file -- the
-    // `<stem>` convention is still created only by a deck that declares a rule.
-    if let Some(path) = &events_jsonl {
-        fs::File::create(path).map_err(|e| format!("creating the event log {path}: {e}"))?;
-    }
+    // `--events`, if given, was started empty by `run()` before the flags were read (#206).
 
     let output_format = match format.as_str() {
         "csv" => OutputFormat::Csv,
         "raw" => OutputFormat::Raw,
         "samples" => OutputFormat::Samples,
         other => {
-            return Err(
-                format!("unknown --format '{other}' (expected 'csv', 'raw' or 'samples')").into(),
-            )
+            return Err(UsageError::BadValue {
+                flag: "--format".into(),
+                value: other.to_string(),
+                expected: "csv, raw or samples".into(),
+            }
+            .into())
         }
     };
     // A binary rawfile can't sensibly print to a terminal the way CSV does, so `--format raw`
@@ -803,8 +847,12 @@ fn run() -> Result<u8, Failure> {
     // together under which the user gets what either one promises. See `--out-every`'s own
     // help text for which to reach for (#107).
     if output_format == OutputFormat::Samples && out_every > 1 {
-        return Err(format!(
-            "--out-every {out_every} cannot be combined with --format samples.\n\
+        return Err(UsageError::IncompatibleFlags {
+            flags: vec![
+                format!("--out-every {out_every}"),
+                "--format samples".into(),
+            ],
+            reason: "\n\
              \n\
              A stride keeps one point per interval and discards the rest. The samples format \n\
              already stores the minimum and maximum of every interval, so a viewer reads a \n\
@@ -815,7 +863,8 @@ fn run() -> Result<u8, Failure> {
              \n\
              Drop --out-every and keep --format samples, or drop --format samples if you \n\
              genuinely want every Nth point and nothing between them."
-        )
+                .into(),
+        }
         .into());
     }
 
@@ -838,11 +887,14 @@ fn run() -> Result<u8, Failure> {
             || reltol.is_some()
             || abstol.is_some())
     {
-        return Err(
-            "--dt (fixed step) and --dt-max/--dt-min/--dt-init/--reltol/--abstol (adaptive \
-             step) are mutually exclusive — pick one"
-                .into(),
-        );
+        return Err(UsageError::IncompatibleFlags {
+            flags: vec![
+                "--dt (fixed step)".into(),
+                "--dt-max/--dt-min/--dt-init/--reltol/--abstol (adaptive step)".into(),
+            ],
+            reason: "they are mutually exclusive — pick one".into(),
+        }
+        .into());
     }
     // No --dt at all: adaptive, same as real SPICE tools auto-managing the internal step when
     // only the run length is given. `--dt-max`/`--dt-min`/`--dt-init` (and `--reltol`/
@@ -870,8 +922,10 @@ fn run() -> Result<u8, Failure> {
         }
     };
 
-    let netlist =
-        fs::read_to_string(netlist_path).map_err(|e| format!("reading {netlist_path}: {e}"))?;
+    let netlist = fs::read_to_string(netlist_path).map_err(|e| UsageError::UnreadableFile {
+        path: netlist_path.clone(),
+        reason: e.to_string(),
+    })?;
     let dialect = Dialect::Ngspice;
     // No `--devices` given: look for device/block lines directly in the netlist file itself, so
     // one `.cir` file can be the complete, self-contained circuit — the same discipline a real
@@ -881,7 +935,10 @@ fn run() -> Result<u8, Failure> {
     // none of it itself — `general_mna::build_system` does, via `general-spice-core`'s real
     // grammar (see this file's own module doc comment).
     let devices_source = match &devices_path {
-        Some(path) => fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?,
+        Some(path) => fs::read_to_string(path).map_err(|e| UsageError::UnreadableFile {
+            path: path.clone(),
+            reason: e.to_string(),
+        })?,
         None => netlist.clone(),
     };
     // `kind=measure` lines (see `measure`'s own module doc comment for the full architecture
@@ -891,8 +948,11 @@ fn run() -> Result<u8, Failure> {
     // original ones, so every other statement keeps its own line number) is what actually goes
     // to `build_system`; the collected `MeasureSpec`s are evaluated once the transient trace is
     // complete, see below.
-    let (devices_for_build, measurements) = measure::extract(&devices_source, dialect)
-        .map_err(|e| format!("parsing kind=measure declarations: {e}"))?;
+    let (devices_for_build, measurements) =
+        measure::extract(&devices_source, dialect).map_err(|e| UsageError::Parse {
+            what: "parsing kind=measure declarations".into(),
+            reason: e,
+        })?;
     // `kind=rule` cards come out for the same reason, and for one more: the deck hash a
     // checkpoint is keyed by is taken over the parsed statements, so a rule left in them would
     // mean that editing a limit invalidates the checkpoint of the run that limit just stopped.
@@ -905,8 +965,9 @@ fn run() -> Result<u8, Failure> {
         diodes: device_diode_curves,
         block_kinds: device_block_kinds,
         clamped: device_clamped,
-    } = rules::extract(&devices_for_build, dialect).map_err(|e| {
-        format!("parsing kind=rule cards, kind=port declarations and device ratings: {e}")
+    } = rules::extract(&devices_for_build, dialect).map_err(|e| UsageError::Parse {
+        what: "parsing kind=rule cards, kind=port declarations and device ratings".into(),
+        reason: e,
     })?;
     // The solver re-parses the netlist *itself*, and the deck hash a checkpoint is keyed by is
     // taken over those statements -- so the cards have to be gone from this copy too, not only
@@ -922,8 +983,9 @@ fn run() -> Result<u8, Failure> {
         clamped: netlist_clamped,
         // The netlist file's blocks are not the run's when `--devices` is given; see below.
         ..
-    } = rules::extract(&netlist, dialect).map_err(|e| {
-        format!("parsing kind=rule cards, kind=port declarations and device ratings: {e}")
+    } = rules::extract(&netlist, dialect).map_err(|e| UsageError::Parse {
+        what: "parsing kind=rule cards, kind=port declarations and device ratings".into(),
+        reason: e,
     })?;
     // With no `--devices`, both extractions ran over the same text and found the same cards;
     // with one, a rule may sit in either file and both sets count.
@@ -973,7 +1035,10 @@ fn run() -> Result<u8, Failure> {
         } else {
             device_clamped
         };
-        rules::check_clamped(&refs, &device_block_kinds)?
+        rules::check_clamped(&refs, &device_block_kinds).map_err(|e| UsageError::Parse {
+            what: "parsing kind=rule cards".into(),
+            reason: e,
+        })?
     };
     let general_mna::System {
         ideal_diodes: diodes,
@@ -982,8 +1047,10 @@ fn run() -> Result<u8, Failure> {
         blocks,
         shared_r_on,
         ..
-    } = general_mna::build_system(&devices_for_build, dialect)
-        .map_err(|e| format!("parsing device/block declarations: {e}"))?;
+    } = general_mna::build_system(&devices_for_build, dialect).map_err(|e| UsageError::Parse {
+        what: "parsing device/block declarations".into(),
+        reason: e,
+    })?;
 
     // Checks that can be made from the declaration alone, before a transient that may take
     // minutes. Warnings, not errors: a deliberately disabled leg is a legitimate deck, and a
@@ -999,8 +1066,11 @@ fn run() -> Result<u8, Failure> {
     // `simulate_transient_with_blocks_streamed` -- is what makes `--mode dc` fail on it too: that
     // path never enters the block-graph engine at all (`solve_dc` takes no blocks), so it would
     // otherwise still report the silent `V(<name>) = 0` this check exists to prevent.
-    let statements = general_mna::parse_and_flatten(&netlist, dialect)
-        .map_err(|e| format!("parsing netlist: {e}"))?;
+    let statements =
+        general_mna::parse_and_flatten(&netlist, dialect).map_err(|e| UsageError::Parse {
+            what: "parsing netlist".into(),
+            reason: e,
+        })?;
     // The event-file overrides, resolved once. `None` keeps the `<netlist stem>.events.*`
     // convention a person running the binary by hand expects.
     let event_paths = rules::EventPaths {
@@ -1029,11 +1099,15 @@ fn run() -> Result<u8, Failure> {
                 .keys()
                 .next()
                 .expect("ideal_switches is non-empty here");
-            return Err(format!(
-                "device '{name}': every gate is block-driven (gate=block), which needs \
-                 --mode transient, not 'dc' (a DC operating point has no notion of a block's \
-                 time-stepped state)"
-            )
+            return Err(UsageError::BadValue {
+                flag: "--mode".into(),
+                value: mode,
+                expected: format!(
+                    "transient for this deck: device '{name}' is an ideal switch, every gate is \
+                     block-driven (gate=block), and a DC operating point has no notion of a \
+                     block's time-stepped state"
+                ),
+            }
             .into());
         };
         let mut headers = vec!["t".to_string()];
@@ -1073,10 +1147,18 @@ fn run() -> Result<u8, Failure> {
         // streamed path with nothing for a block-graph step to resolve. Peak memory is one row.
         let checkpointing = checkpoint_out.is_some() || resume.is_some();
         if checkpoint_every.is_some() && checkpoint_out.is_none() {
-            return Err("--checkpoint-every needs --checkpoint-out <file>".into());
+            return Err(UsageError::IncompatibleFlags {
+                flags: vec!["--checkpoint-every".into()],
+                reason: "--checkpoint-every needs --checkpoint-out <file>".into(),
+            }
+            .into());
         }
         if checkpointing && mode != "transient" {
-            return Err("--checkpoint-out/--resume only apply to --mode transient".into());
+            return Err(UsageError::IncompatibleFlags {
+                flags: vec!["--checkpoint-out/--resume".into(), format!("--mode {mode}")],
+                reason: "a checkpoint only applies to --mode transient".into(),
+            }
+            .into());
         }
         // Streams CSV/raw/samples output directly and writes its own measurement log, rather
         // than building the shared (waveform, plot_name) tuple this match falls through to
@@ -1114,7 +1196,12 @@ fn run() -> Result<u8, Failure> {
             },
         );
     } else {
-        return Err(format!("unknown --mode '{mode}' (expected 'dc' or 'transient')").into());
+        return Err(UsageError::BadValue {
+            flag: "--mode".into(),
+            value: mode,
+            expected: "dc or transient".into(),
+        }
+        .into());
     };
 
     // `--out-every` thins the *output* only, so the decimated copy is what gets serialized while
@@ -1159,6 +1246,15 @@ fn run() -> Result<u8, Failure> {
     }
 
     Ok(exit::OK)
+}
+
+/// A file this binary could not create or write, as the CLI's `io` failure (#195).
+fn io_failure(action: &str, path: &Path, e: impl std::fmt::Display) -> UsageError {
+    UsageError::Io {
+        action: action.into(),
+        path: path.display().to_string(),
+        reason: e.to_string(),
+    }
 }
 
 /// `<netlist stem>.log` next to the input file -- where `kind=measure` results are written,
@@ -1206,21 +1302,21 @@ fn write_samples_file(
     circuit_unknowns: usize,
     blocks: &[BlockInstance],
     analysis: signal_meta::Analysis,
-) -> Result<(), String> {
+) -> Result<(), UsageError> {
     let file = fs::File::create(out_path)
-        .map_err(|e| format!("creating samples output file {}: {e}", out_path.display()))?;
+        .map_err(|e| io_failure("creating samples output file", out_path, e))?;
     let (sweep, signals) =
         signal_meta::vector_meta(&waveform.headers, circuit_unknowns, blocks, analysis);
     let mut writer = gsim_samples::Writer::new(BufWriter::new(file), sweep, signals)
-        .map_err(|e| format!("writing {}: {e}", out_path.display()))?;
+        .map_err(|e| io_failure("writing", out_path, e))?;
     for row in &waveform.rows {
         writer
             .push(row[0], &row[1..])
-            .map_err(|e| format!("writing {}: {e}", out_path.display()))?;
+            .map_err(|e| io_failure("writing", out_path, e))?;
     }
     writer
         .finish()
-        .map_err(|e| format!("writing {}: {e}", out_path.display()))?;
+        .map_err(|e| io_failure("writing", out_path, e))?;
     Ok(())
 }
 
@@ -1229,9 +1325,9 @@ fn write_raw_file(
     waveform: &Waveform,
     plot_name: &'static str,
     netlist_path: &str,
-) -> Result<(), String> {
+) -> Result<(), UsageError> {
     let file = fs::File::create(out_path)
-        .map_err(|e| format!("creating raw output file {}: {e}", out_path.display()))?;
+        .map_err(|e| io_failure("creating raw output file", out_path, e))?;
     let mut writer = BufWriter::new(file);
     // `--mode dc` is the only caller that still materialises a whole waveform, and it has no
     // blocks, so every column after `t` is an MNA unknown.
@@ -1248,7 +1344,7 @@ fn write_raw_file(
         title: netlist_path,
     };
     raw_format::write_raw(&mut writer, &rendered)
-        .map_err(|e| format!("writing raw output file {}: {e}", out_path.display()))
+        .map_err(|e| io_failure("writing raw output file", out_path, e))
 }
 
 /// `--mode dc` has no notion of a block's time-stepped state (no transient loop runs at all),
@@ -1408,9 +1504,11 @@ fn run_transient_streamed(
 
     let raw_tmp_path = raw_out_path.map(|p| p.with_extension("raw.tmp"));
     let mut raw_tmp_writer = match &raw_tmp_path {
-        Some(p) => Some(BufWriter::new(fs::File::create(p).map_err(|e| {
-            format!("creating temporary raw output {}: {e}", p.display())
-        })?)),
+        Some(p) => {
+            Some(BufWriter::new(fs::File::create(p).map_err(|e| {
+                io_failure("creating temporary raw output", p, e)
+            })?))
+        }
         None => None,
     };
     let mut n_points: usize = 0;
@@ -1527,7 +1625,7 @@ fn run_transient_streamed(
             quantities = Some(signal_meta::quantities(&h, point.unknowns.len(), blocks));
             if let Some(path) = samples_out_path {
                 let file = fs::File::create(path)
-                    .map_err(|e| DaeError::Io(format!("creating {}: {e}", path.display())))?;
+                    .map_err(|e| DaeError::Io(io_failure("creating", path, e).to_string()))?;
                 let (sweep, signals) = signal_meta::vector_meta(
                     &h,
                     point.unknowns.len(),
@@ -1593,7 +1691,9 @@ fn run_transient_streamed(
                 let record = finite::event(&name, value, steps_seen, t);
                 eprintln!("{}", record.console_line());
                 if let Some(reporter) = &mut reporter {
-                    reporter.record(&record).map_err(DaeError::Io)?;
+                    reporter
+                        .record(&record)
+                        .map_err(|e| DaeError::Io(e.to_string()))?;
                 }
                 non_finite = Some((name, steps_seen, t, diagnostic));
             }
@@ -1646,7 +1746,9 @@ fn run_transient_streamed(
                 // Through the reporter when the deck has one: the log, the console and the
                 // worst-severity tally are all its business, and a block's report is not a
                 // different kind of thing from a rule's.
-                Some(reporter) => reporter.record(&event).map_err(DaeError::Io)?,
+                Some(reporter) => reporter
+                    .record(&event)
+                    .map_err(|e| DaeError::Io(e.to_string()))?,
                 // And to the console when it has not. A deck with a reporting block and no
                 // rules would otherwise have its blocks talking into nothing, which is the
                 // failure this whole facility exists to end.
@@ -1683,7 +1785,9 @@ fn run_transient_streamed(
                 diodes: diode_curves,
             };
             for event in engine.observe(steps_seen, t, &sample) {
-                reporter.record(&event).map_err(DaeError::Io)?;
+                reporter
+                    .record(&event)
+                    .map_err(|e| DaeError::Io(e.to_string()))?;
             }
         }
         // Outside the rules block (#204): the finite check and a block's reports above read
@@ -1826,15 +1930,18 @@ fn run_transient_streamed(
     }
 
     if let Some(w) = &mut csv_writer {
-        w.flush()
-            .map_err(|e| format!("writing CSV to stdout: {e}"))?;
+        w.flush().map_err(|e| UsageError::Io {
+            action: "writing".into(),
+            path: "CSV to stdout".into(),
+            reason: e.to_string(),
+        })?;
     }
 
     if let Some(writer) = samples_writer {
         let path = samples_out_path.expect("a writer exists only when a path was given");
         writer
             .finish()
-            .map_err(|e| format!("writing {}: {e}", path.display()))?;
+            .map_err(|e| io_failure("writing", path, e))?;
     }
 
     if let Some(tmp_path) = &raw_tmp_path {
@@ -1846,7 +1953,7 @@ fn run_transient_streamed(
             .clone()
             .unwrap_or_else(|| vec![signal_meta::Quantity::Time]);
         let file = fs::File::create(out_path)
-            .map_err(|e| format!("creating raw output file {}: {e}", out_path.display()))?;
+            .map_err(|e| io_failure("creating raw output file", out_path, e))?;
         let mut writer = BufWriter::new(file);
         raw_format::write_header(
             &mut writer,
@@ -1856,20 +1963,16 @@ fn run_transient_streamed(
             "Transient Analysis",
             netlist_path,
         )
-        .map_err(|e| format!("writing raw output file {}: {e}", out_path.display()))?;
+        .map_err(|e| io_failure("writing raw output file", out_path, e))?;
         if n_points > 0 {
             let mut tmp_file = fs::File::open(tmp_path)
-                .map_err(|e| format!("reading temporary raw output {}: {e}", tmp_path.display()))?;
-            io::copy(&mut tmp_file, &mut writer).map_err(|e| {
-                format!(
-                    "copying temporary raw output into {}: {e}",
-                    out_path.display()
-                )
-            })?;
+                .map_err(|e| io_failure("reading temporary raw output", tmp_path, e))?;
+            io::copy(&mut tmp_file, &mut writer)
+                .map_err(|e| io_failure("copying temporary raw output into", out_path, e))?;
         }
         writer
             .flush()
-            .map_err(|e| format!("writing raw output file {}: {e}", out_path.display()))?;
+            .map_err(|e| io_failure("writing raw output file", out_path, e))?;
         // Best-effort cleanup -- a failure here doesn't invalidate the real output file already
         // written above, so it's not worth failing the whole run over.
         let _ = fs::remove_file(tmp_path);
@@ -1963,27 +2066,26 @@ fn write_measurements_log(
     measurements: &[measure::MeasureSpec],
     waveform: &Waveform,
     log_path: &Path,
-) -> Result<(), String> {
+) -> Result<(), UsageError> {
     let file = fs::File::create(log_path)
-        .map_err(|e| format!("creating measurement log {}: {e}", log_path.display()))?;
+        .map_err(|e| io_failure("creating measurement log", log_path, e))?;
     let mut writer = BufWriter::new(file);
     let results = measure::evaluate_all(measurements, &waveform.headers, &waveform.rows);
     for (name, result) in results {
         match result {
             Ok(values) => {
                 for (label, value) in values {
-                    writeln!(writer, "{label} = {value}").map_err(|e| {
-                        format!("writing measurement log {}: {e}", log_path.display())
-                    })?;
+                    writeln!(writer, "{label} = {value}")
+                        .map_err(|e| io_failure("writing measurement log", log_path, e))?;
                 }
             }
             Err(e) => writeln!(writer, "measurement '{name}' failed: {e}")
-                .map_err(|e| format!("writing measurement log {}: {e}", log_path.display()))?,
+                .map_err(|e| io_failure("writing measurement log", log_path, e))?,
         }
     }
     writer
         .flush()
-        .map_err(|e| format!("writing measurement log {}: {e}", log_path.display()))
+        .map_err(|e| io_failure("writing measurement log", log_path, e))
 }
 
 /// Parses a `<signal>` field value: `prev:<block>` for a named block's own output from the

@@ -128,6 +128,13 @@ jobs:
       - name: the L4 diagnostic vocabulary matches what is raised
         run: ./scripts/check-diagnostic-codes.sh
 
+      # docs/contract/solve-codes.json is generated from the registry in diagnostic.rs (#195);
+      # a hand edit, or a registry change committed without regenerating, fails here.
+      - name: the committed codes file is the one the registry generates
+        run: |
+          cargo run -q -p dae-runtime --example write-codes-json
+          git diff --exit-code docs/contract/solve-codes.json
+
       - name: cargo clippy (default features -- no Python build dependency)
         run: cargo clippy --workspace --all-targets -- -D warnings
 

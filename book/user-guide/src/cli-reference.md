@@ -207,6 +207,13 @@ in `gsim-core`; this engine's own codes are declared in `docs/contract/solve-cod
 developer guide's [output contract](../../dev-guide/src/output-contract.md) chapter explains how
 the layer fits beside the exit code.
 
+**The command line's own failures have records too.** A flag the binary does not know, a flag
+with no value or a value it does not accept, two flags that cannot apply together, and an input
+file it cannot read are written to the `--events` stream as `unknown-flag`, `missing-value`,
+`bad-value`, `incompatible-flags` and `unreadable-file`, with the flag, value or path in
+`fields`. A card the CLI cannot parse is `parse`, and an output file it cannot write is `io`, the
+same codes the engine uses.
+
 **A failure that happened while a step was being solved says which step.** Its record carries a
 `when` — `{"time": 5.0e-4, "step": 499}` — and, where the devices' states are known, a
 `fields.conducting` and `fields.blocking` naming which switches and diodes were in which state.

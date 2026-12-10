@@ -76,9 +76,13 @@ cargo test --workspace
 ```
 
 The last one is the L4 diagnostics vocabulary: `code` is the API of a diagnostic record, and this
-re-derives `docs/contract/solve-codes.json` from the exhaustive mapping in
+checks `docs/contract/solve-codes.json` against the exhaustive mappings in
 `crates/dae-runtime/src/diagnostic.rs`. It fails in either direction — a variant that gained a
 code the declaration was not told about, and a code the declaration lists that nothing raises.
+The file itself is **generated** from `REGISTRY` in that same source file, where each code is
+defined once with its stage, severity and summary: regenerate it with
+`cargo run -p dae-runtime --example write-codes-json`, never edit it by hand. A unit test and a
+CI step fail when the committed file differs from the registry.
 **Do not delete a code to make it pass**: removing or respelling one is a breaking change for
 every consumer and a `schema_version` bump in `gsim-core`'s own `docs/contract/codes.json`.
 
