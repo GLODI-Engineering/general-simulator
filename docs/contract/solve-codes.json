@@ -1,34 +1,282 @@
 {
-  "schema_version": 1,
+  "codes": {
+    "adaptive-step-stalled": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "The adaptive step controller shrank the step to its floor and the run could not advance."
+    },
+    "algebraic-loop": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "Blocks depend on each other within one step with no delay to break the loop."
+    },
+    "bad-value": {
+      "severity": "error",
+      "stage": "usage",
+      "summary": "A command-line flag was given a value it does not accept."
+    },
+    "block-initial-condition-length": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A block's ic= has a different length from the state it initialises."
+    },
+    "build": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "The circuit's MNA system could not be assembled from the netlist."
+    },
+    "c-script": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A cscript block's library could not be loaded or called."
+    },
+    "c-script-arity-mismatch": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A cscript library declares a different number of inputs or outputs from the deck."
+    },
+    "c-script-requires-clone-for-adaptive-step": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A cscript block under adaptive stepping exports no cscript_clone, so a rejected step cannot be undone."
+    },
+    "c-script-requires-next-sample-hit-for-variable-sample-time": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A cscript block with ts=variable exports no cscript_next_sample_hit."
+    },
+    "checkpoint-deck-mismatch": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A checkpoint was resumed into a deck other than the one that wrote it."
+    },
+    "checkpoint-format": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A checkpoint file is not one this engine can read."
+    },
+    "checkpoint-io": {
+      "severity": "error",
+      "stage": "io",
+      "summary": "A checkpoint file could not be read or written."
+    },
+    "checkpoint-unsupported-block": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A block's state cannot be saved in a checkpoint."
+    },
+    "duplicate-block-name": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "Two blocks share one name."
+    },
+    "duty-out-of-range": {
+      "severity": "warning",
+      "stage": "solve",
+      "summary": "A modulator was asked for a duty outside [0, 1] and clamped it; reported once per block."
+    },
+    "evaluate": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "An expression in the netlist could not be evaluated."
+    },
+    "gate-target-not-sig2-voltage": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A switch's gate names something other than a voltage-domain sig2phys converter."
+    },
+    "incompatible-flags": {
+      "severity": "error",
+      "stage": "usage",
+      "summary": "Two command-line flags were given together that cannot both apply."
+    },
+    "initial-condition": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "The initial state could not be set from the netlist's ic= values."
+    },
+    "io": {
+      "severity": "error",
+      "stage": "io",
+      "summary": "A file could not be written, or another input/output operation failed."
+    },
+    "lcp": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "The complementarity problem that resolves the device segments has no solution the solver could find."
+    },
+    "linear": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "The circuit matrix is singular."
+    },
+    "missing-value": {
+      "severity": "error",
+      "stage": "usage",
+      "summary": "A command-line flag, or the netlist path, was given without its value."
+    },
+    "non-finite-block-output": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A block output is not a finite number, so the run was abandoned."
+    },
+    "non-finite-matrix": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "The circuit matrix holds a non-finite entry."
+    },
+    "non-finite-state": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A solved unknown is not a finite number, so the run was abandoned."
+    },
+    "oct-block-does-not-support-adaptive-step": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "An Octave block was used under adaptive stepping, which it does not support."
+    },
+    "oct-block-missing-required-file": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "An Octave block's required function file is missing."
+    },
+    "oct-block-requires-next-sample-hit-for-variable-sample-time": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "An Octave block with ts=variable provides no next-sample-hit function."
+    },
+    "oct-function-file-missing": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "An octfunc block's function file is missing."
+    },
+    "oct-function-resolves-to-another-file": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "An octfunc block's function name resolves to a different file from the one named."
+    },
+    "octave": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "The Octave interpreter failed while running a block."
+    },
+    "parse": {
+      "severity": "error",
+      "stage": "parse",
+      "summary": "The netlist, or a card in it, could not be parsed."
+    },
+    "py-block": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A Python block failed."
+    },
+    "py-block-requires-next-sample-hit-for-variable-sample-time": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A Python block with ts=variable provides no next-sample-hit method."
+    },
+    "python-support-not-compiled-in": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "The deck has a Python block and this binary was built without Python support."
+    },
+    "sample-period-below-step": {
+      "severity": "warning",
+      "stage": "solve",
+      "summary": "A block's sample period is shorter than the solver step, so it runs slower than asked."
+    },
+    "sig2phys-used-as-circuit-node": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A sig2phys converter is wired into the circuit as a node."
+    },
+    "source-not-sig2-physical-converter": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A source's value names a block that is not a sig2phys converter."
+    },
+    "stop-requested": {
+      "severity": "warning",
+      "stage": "solve",
+      "summary": "A rule asked the run to stop and it stopped cleanly."
+    },
+    "table-input-out-of-range": {
+      "severity": "warning",
+      "stage": "solve",
+      "summary": "A table was read outside its first and last point and held the endpoint; reported once per block."
+    },
+    "unknown-block-input": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A block reads a signal no block produces."
+    },
+    "unknown-diode-input": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A diode in the netlist has no piecewise-linear parameters."
+    },
+    "unknown-flag": {
+      "severity": "error",
+      "stage": "usage",
+      "summary": "A command-line argument is not a flag this program knows, or came before the netlist path."
+    },
+    "unreadable-file": {
+      "severity": "error",
+      "stage": "io",
+      "summary": "An input file named on the command line could not be read."
+    },
+    "vector-signal-not-supported": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A block that takes a scalar was given a vector signal."
+    },
+    "vector-signal-size-mismatch": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A vector signal has a different length from the one the block expects."
+    },
+    "wave-capture-too-short": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A filewave capture declared after=error ends before the run does."
+    }
+  },
   "comment": [
-    "The L4 diagnostic codes this engine raises. The contract itself is gsim-core's",
-    "docs/contract/l4-diagnostics.md, and gsim-core's docs/contract/codes.json is the whole",
-    "vocabulary across every producer; this file is the part general-simulator owns, which is",
-    "every code derived from dae_runtime::DaeError, plus four that the solver does not raise:",
-    "sample-period-below-step, a warning raised by Diagnostic::sample_period_below_step for a",
-    "block whose sample period is below the step the solver took (#183), and",
-    "non-finite-block-output, an error raised by Diagnostic::non_finite_block_output for a block",
-    "output that is not a finite number, which the solver never sees because a block output is",
-    "not part of the solved state (#210), and two warnings for a block asked for something it",
-    "cannot represent (#63): duty-out-of-range, raised by Diagnostic::duty_out_of_range for a",
-    "kind=pwm or kind=pspwm duty outside [0, 1], and table-input-out-of-range, raised by",
-    "Diagnostic::table_input_out_of_range for a kind=table read outside its first and last x.",
+    "Every L4 diagnostic code general-simulator raises, the CLI's own and the engine's,",
+    "GENERATED from dae_runtime::diagnostic::REGISTRY -- do not edit by hand. Regenerate",
+    "with `cargo run -p dae-runtime --example write-codes-json`; a test fails when this",
+    "file differs from the registry (#195).",
     "",
-    "Derived, never invented (rule 1): scripts/check-diagnostic-codes.sh re-extracts these from",
-    "crates/dae-runtime/src/diagnostic.rs and fails when the two disagree in either direction --",
-    "a variant that gained a code the contract was not told about, and a code the contract lists",
-    "that nothing raises.",
+    "The contract itself is gsim-core's docs/contract/l4-diagnostics.md. The file keeps",
+    "its old name, solve-codes.json, because consumers read it by that path; it now covers",
+    "every stage this program raises: solve, parse, io and usage.",
     "",
-    "gsim-core listed all thirty-seven of these under 'solve', having derived them mechanically",
-    "from the variant names without reading what each one means. Three are not solve-stage",
-    "failures and are declared under their own stage here: a netlist that could not be read never",
-    "reached the solver, and a file that could not be read or written is not a statement about",
-    "the circuit."
+    "`stages` lists each stage's codes, sorted. `codes` gives each code's stage, severity",
+    "and a one-sentence summary. A record's own `message` names the values of that",
+    "particular failure.",
+    "",
+    "scripts/check-diagnostic-codes.sh also checks that every code here is raised by a",
+    "mapping in crates/dae-runtime/src/diagnostic.rs and that every raised code is here."
   ],
+  "schema_version": 1,
   "stages": {
-    "solve": {
-      "source": "crates/dae-runtime/src/diagnostic.rs (DaeError, Diagnostic::sample_period_below_step, Diagnostic::non_finite_block_output, Diagnostic::duty_out_of_range, Diagnostic::table_input_out_of_range)",
+    "io": {
+      "codes": [
+        "checkpoint-io",
+        "io",
+        "unreadable-file"
+      ],
       "gated_here": true,
+      "source": "crates/dae-runtime/src/diagnostic.rs (REGISTRY)"
+    },
+    "parse": {
+      "codes": [
+        "parse"
+      ],
+      "gated_here": true,
+      "source": "crates/dae-runtime/src/diagnostic.rs (REGISTRY)"
+    },
+    "solve": {
       "codes": [
         "adaptive-step-stalled",
         "algebraic-loop",
@@ -70,17 +318,19 @@
         "vector-signal-not-supported",
         "vector-signal-size-mismatch",
         "wave-capture-too-short"
-      ]
-    },
-    "parse": {
-      "source": "crates/dae-runtime/src/diagnostic.rs (DaeError::Parse)",
+      ],
       "gated_here": true,
-      "codes": ["parse"]
+      "source": "crates/dae-runtime/src/diagnostic.rs (REGISTRY)"
     },
-    "io": {
-      "source": "crates/dae-runtime/src/diagnostic.rs (DaeError::Io, DaeError::CheckpointIo)",
+    "usage": {
+      "codes": [
+        "bad-value",
+        "incompatible-flags",
+        "missing-value",
+        "unknown-flag"
+      ],
       "gated_here": true,
-      "codes": ["checkpoint-io", "io"]
+      "source": "crates/dae-runtime/src/diagnostic.rs (REGISTRY)"
     }
   }
 }

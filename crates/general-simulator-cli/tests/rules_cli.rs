@@ -161,7 +161,7 @@ fn fail_on_rejects_a_severity_it_does_not_know() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("--fail-on takes info, warning, error or fatal"),
+        stderr.contains("for --fail-on: expected info, warning, error or fatal"),
         "{stderr}"
     );
 }

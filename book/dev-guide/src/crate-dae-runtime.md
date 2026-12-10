@@ -114,8 +114,10 @@ numerically risky part of this project small enough to verify against hand-deriv
   `match` with no `_` arm maps each of the thirty-seven variants to a `code`, a `stage`, a
   `severity`, the netlist half of `where`, and its own named `fields`; a new variant with no code
   is therefore a compile error. `variant_path` lives here too, and is what replaced the CLI's
-  scrape of Rust's `Debug` output. `docs/contract/solve-codes.json` declares the vocabulary and
-  `scripts/check-diagnostic-codes.sh` gates it against this file. See
+  scrape of Rust's `Debug` output. `REGISTRY` defines every code the program raises once, with
+  its stage, severity and summary, and `UsageError` is the CLI's own failures in the same
+  vocabulary (#195). `docs/contract/solve-codes.json` is generated from the registry, and
+  `scripts/check-diagnostic-codes.sh` gates it against the mappings in this file. See
   [the output contract](output-contract.md#l4--diagnostics).
 
 - **`solve_location.rs`** — where in a run a failure happened: the step index, the solver time,

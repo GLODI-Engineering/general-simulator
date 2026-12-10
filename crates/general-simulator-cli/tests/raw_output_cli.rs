@@ -255,7 +255,7 @@ fn unknown_format_flag_is_rejected_with_a_clear_error() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("unknown --format 'yaml'"),
+        stderr.contains("invalid value 'yaml' for --format"),
         "stderr: {stderr}"
     );
 }

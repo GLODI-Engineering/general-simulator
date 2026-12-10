@@ -38,6 +38,7 @@ use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+use dae_runtime::diagnostic::UsageError;
 use dae_runtime::{GateState, OperatingPoint, SignalValue};
 use general_mna::block_graph::GateBinding;
 use general_spice_core::ast::{ElementInstance, Statement};
@@ -1481,6 +1482,15 @@ pub struct Reporter {
     pub written: usize,
 }
 
+/// A write to the rules' event log that failed, as the CLI's `io` failure.
+fn event_log_io(e: std::io::Error) -> UsageError {
+    UsageError::Io {
+        action: "writing".into(),
+        path: "the event log".into(),
+        reason: e.to_string(),
+    }
+}
+
 /// Where the two event files go.
 ///
 /// Defaulting to the netlist's own directory is right for a person running the binary by hand,
@@ -1575,7 +1585,11 @@ impl Reporter {
     /// `stem` is the netlist path: with neither override in `paths`, the two files land beside it
     /// as `<stem>.events.jsonl` and `<stem>.events.txt`, the same convention `kind=measure` uses
     /// for its `.log`.
-    pub fn new(stem: &Path, console_at: Severity, paths: &EventPaths) -> Result<Reporter, String> {
+    pub fn new(
+        stem: &Path,
+        console_at: Severity,
+        paths: &EventPaths,
+    ) -> Result<Reporter, UsageError> {
         let jsonl_path = paths
             .jsonl
             .clone()
@@ -1584,11 +1598,15 @@ impl Reporter {
             .text
             .clone()
             .unwrap_or_else(|| stem.with_extension("events.txt"));
-        let open = |path: &Path| -> Result<BufWriter<fs::File>, String> {
+        let open = |path: &Path| -> Result<BufWriter<fs::File>, UsageError> {
             fs::File::create(path).map(BufWriter::new).map_err(|e| {
                 // Named, and fatal. A diagnostics channel that disappears without a word is the
                 // failure this parameter exists to fix, so failing to open one is not a warning.
-                format!("creating the event log {}: {e}", path.display())
+                UsageError::Io {
+                    action: "creating the event log".into(),
+                    path: path.display().to_string(),
+                    reason: e.to_string(),
+                }
             })
         };
         Ok(Reporter {
@@ -1600,19 +1618,18 @@ impl Reporter {
         })
     }
 
-    pub fn record(&mut self, event: &EventRecord) -> Result<(), String> {
+    pub fn record(&mut self, event: &EventRecord) -> Result<(), UsageError> {
         self.worst = Some(match self.worst {
             Some(worst) => worst.max(event.severity),
             None => event.severity,
         });
         self.written += 1;
         if let Some(writer) = &mut self.jsonl {
-            writeln!(writer, "{}", event.to_json_line())
-                .map_err(|e| format!("writing the event log: {e}"))?;
+            writeln!(writer, "{}", event.to_json_line()).map_err(event_log_io)?;
         }
         let line = event.console_line();
         if let Some(writer) = &mut self.text {
-            writeln!(writer, "{line}").map_err(|e| format!("writing the event log: {e}"))?;
+            writeln!(writer, "{line}").map_err(event_log_io)?;
         }
         // `log` keeps to the files; everything else earns the console, as does any event at or
         // above the console threshold whatever its own action says.
@@ -1632,39 +1649,32 @@ impl Reporter {
     /// The console is the caller's, not this method's: a deck with no `kind=rule` card has no
     /// reporter at all, and the run log is the one surface every caller has, so printing it
     /// here would make it depend on whether the deck happened to declare a rule.
-    pub fn record_libraries(&mut self, loaded: &[LoadedLibrary]) -> Result<(), String> {
+    pub fn record_libraries(&mut self, loaded: &[LoadedLibrary]) -> Result<(), UsageError> {
         if loaded.is_empty() {
             return Ok(());
         }
         if let Some(writer) = &mut self.jsonl {
             for library in loaded {
-                writeln!(writer, "{}", library.to_json_line())
-                    .map_err(|e| format!("writing the event log: {e}"))?;
+                writeln!(writer, "{}", library.to_json_line()).map_err(event_log_io)?;
             }
         }
         if let Some(writer) = &mut self.text {
-            write!(writer, "\n{}", libraries_report(loaded))
-                .map_err(|e| format!("writing the event log: {e}"))?;
+            write!(writer, "\n{}", libraries_report(loaded)).map_err(event_log_io)?;
         }
         Ok(())
     }
 
-    pub fn finish(&mut self, summaries: &[RuleSummary]) -> Result<(), String> {
+    pub fn finish(&mut self, summaries: &[RuleSummary]) -> Result<(), UsageError> {
         let report = summary_report(summaries);
         if let Some(writer) = &mut self.text {
-            writeln!(writer, "\n{report}").map_err(|e| format!("writing the event log: {e}"))?;
-            writer
-                .flush()
-                .map_err(|e| format!("writing the event log: {e}"))?;
+            writeln!(writer, "\n{report}").map_err(event_log_io)?;
+            writer.flush().map_err(event_log_io)?;
         }
         if let Some(writer) = &mut self.jsonl {
             for summary in summaries {
-                writeln!(writer, "{}", summary.to_json_line())
-                    .map_err(|e| format!("writing the event log: {e}"))?;
+                writeln!(writer, "{}", summary.to_json_line()).map_err(event_log_io)?;
             }
-            writer
-                .flush()
-                .map_err(|e| format!("writing the event log: {e}"))?;
+            writer.flush().map_err(event_log_io)?;
         }
         eprintln!("{report}");
         Ok(())
