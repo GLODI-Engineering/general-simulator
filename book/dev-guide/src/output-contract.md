@@ -288,6 +288,36 @@ completed run the engine has a warning about, such as a block sampled faster tha
 [L4](#l4--diagnostics). It is tagged like the other three precisely so that a reader of the stream
 never has to discriminate on a missing field.
 
+### The progress record
+
+A run started with `--progress` also writes a fifth shape, `"record": "progress"`, every 0.5 s
+of wall-clock time and once more when the run ends, whether it finished, stopped or failed
+([#114](https://github.com/GLODI-Engineering/general-simulator/issues/114)):
+
+```json
+{"record":"progress","time":0.25980,"t_final":1.0,"step":25979}
+```
+
+`time` is the simulated time the run has reached, `t_final` is `--tfinal`, and `step` is the
+number of the last accepted step, absolute as every step number in the stream is
+([Step numbering](#step-numbering)). `time` and `step` are the keys a diagnostic's `when` uses.
+A caller divides `time` by `t_final` for a progress bar. A record is not a finding: it reaches no
+rule, no summary and no exit code.
+
+1. **Opt-in.** Without the flag nothing is written and nothing is timed, so a run's output is
+   what it was before.
+2. **Wall-clock spacing, not step spacing**, so a stiff run with slow steps is not silent and a
+   fast run is not chatty. The next record is due 0.5 s after the last one was written, so a run
+   held in one long step owes one record afterwards, not a burst.
+3. **Into the run's stream.** That is the stream `--events` names, or the
+   `<netlist stem>.events.jsonl` a deck with a `kind=rule` card opens. With neither, the flag is
+   refused before the run as `incompatible-flags`, and so is `--mode dc`, which has no simulated
+   time. A record is flushed as it is written, so a reader tailing the file sees it at once.
+4. **The final record comes before** the run's summary, its warnings and a failure's own
+   record, so a reader learns where the run ended before why.
+5. **Best effort.** A record that cannot be written is dropped, as a diagnostic's is (rule 5):
+   losing one must not end a run that would otherwise finish.
+
 ---
 
 ## L4 — Diagnostics

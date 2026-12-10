@@ -298,6 +298,7 @@
 
 mod finite;
 mod measure;
+mod progress;
 mod range_watch;
 mod raw_format;
 mod rules;
@@ -672,6 +673,7 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
     let mut events_jsonl: Option<String> = None;
     let mut events_text: Option<String> = None;
     let mut fail_on = gsim_rules::Severity::Error;
+    let mut progress = false;
     let mut out_every: usize = 1;
     let mut checkpoint_out: Option<String> = None;
     let mut checkpoint_every: Option<f64> = None;
@@ -777,6 +779,12 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
             // Which severity makes the process fail. The default is `error`, which is what
             // the exit-code contract described before this flag existed, so a caller that
             // does not pass it sees no change.
+            // `record:"progress"` lines in the event stream (#114). Opt-in: without it the
+            // output is what it was.
+            "--progress" => {
+                progress = true;
+                i += 1;
+            }
             "--fail-on" => {
                 let given = value("--fail-on", i)?;
                 fail_on = match given.to_ascii_lowercase().as_str() {
@@ -1088,6 +1096,30 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
         return Err(Failure::of(&e, diagnostics.clone()));
     }
 
+    // `--progress` writes into the run's event stream and reports simulated time, so it needs
+    // both: a stream (one `--events` names, or the one a `kind=rule` card opens) and a transient
+    // run. Refused here, before anything is solved, rather than ignored.
+    if progress {
+        if mode == "dc" {
+            return Err(UsageError::IncompatibleFlags {
+                flags: vec!["--progress".into(), "--mode dc".into()],
+                reason: "progress is simulated time against --tfinal, which only a transient \
+                         run has"
+                    .into(),
+            }
+            .into());
+        }
+        if diagnostic_target(&event_paths, netlist_path, !declared_rules.is_empty()).is_none() {
+            return Err(UsageError::IncompatibleFlags {
+                flags: vec!["--progress".into()],
+                reason: "--progress writes its records to the event stream; name one with \
+                         --events <path>"
+                    .into(),
+            }
+            .into());
+        }
+    }
+
     let (waveform, plot_name) = if mode == "dc" {
         let point = if ideal_switches.is_empty() {
             solve_dc(&netlist, dialect, &diodes)
@@ -1189,6 +1221,7 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
             clamped_watch,
             &event_paths,
             fail_on,
+            progress,
             CheckpointArgs {
                 out: checkpoint_out.as_deref().map(Path::new),
                 every: checkpoint_every,
@@ -1246,6 +1279,16 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
     }
 
     Ok(exit::OK)
+}
+
+/// One `--progress` record, into whichever handle holds the stream. Best effort: see
+/// `progress`'s module doc.
+fn write_progress(line: &str, reporter: Option<&mut rules::Reporter>, file: Option<&mut fs::File>) {
+    if let Some(reporter) = reporter {
+        reporter.progress(line);
+    } else if let Some(file) = file {
+        let _ = file.write_all(format!("{line}\n").as_bytes());
+    }
 }
 
 /// A file this binary could not create or write, as the CLI's `io` failure (#195).
@@ -1410,6 +1453,8 @@ fn run_transient_streamed(
     event_paths: &rules::EventPaths,
     // The lowest severity that makes this process exit `RULE_ERROR` (`--fail-on`).
     fail_on: gsim_rules::Severity,
+    // `--progress` (#114), already checked to have a stream to write into.
+    progress: bool,
     checkpoints: CheckpointArgs<'_>,
 ) -> Result<u8, Failure> {
     // Which solver drives the output below. The block-graph solver handles an empty
@@ -1530,6 +1575,19 @@ fn run_transient_streamed(
     // reporter above opened by the `<stem>` convention. Resolved once, after the reporter, so
     // "there is a stream" is a fact about this run rather than a guess from a file's existence.
     let diagnostics = diagnostic_target(event_paths, netlist_path, reporter.is_some());
+    // `--progress` (#114): the clock, and where its records go. Through the reporter when there
+    // is one, since it holds the stream open; otherwise appended to the stream `--events`
+    // named, which `run()` emptied at the start. Opened once here, not per record.
+    let mut progress =
+        progress.then(|| progress::Progress::new(t_final, std::time::Instant::now()));
+    let mut progress_file: Option<fs::File> = match (&progress, &reporter, &diagnostics) {
+        (Some(_), None, Some(path)) => fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok(),
+        _ => None,
+    };
     // A `cscript` block's own reports (#65), handed over immediately before `on_step` for the
     // step they belong to. A `RefCell` because two closures need them -- the one that receives
     // them and the one that records them -- and the run loop calls them in that order on the
@@ -1794,6 +1852,12 @@ fn run_transient_streamed(
         // this counter too, and a deck with no `kind=rule` card used to leave it at 0 for the
         // whole run, so a `NaN` at step 499 was reported at step 0.
         steps_seen += 1;
+        // The clock is read only with `--progress`; without it this is one branch per step.
+        if let Some(p) = &mut progress {
+            if let Some(line) = p.on_step(t, steps_seen - 1, std::time::Instant::now()) {
+                write_progress(&line, reporter.as_mut(), progress_file.as_mut());
+            }
+        }
         // Asked for here, acted on at the end of this closure: the step that tripped the
         // rule has already been solved, its state is what the checkpoint will carry, and a
         // resume continues from *after* it -- so its row belongs in the waveform. Returning
@@ -1878,8 +1942,15 @@ fn run_transient_streamed(
             |report| block_reports.borrow_mut().push(report),
             &mut on_step,
         )
+    };
+    // The last progress record, for a run that finished, stopped or failed alike: a caller
+    // learns where it ended before the summary or the failure's own record.
+    if let Some(line) = progress.as_ref().and_then(progress::Progress::finish) {
+        write_progress(&line, reporter.as_mut(), progress_file.as_mut());
     }
-    .map_err(|e| Failure::of(&e, diagnostics.clone()).with_notes(std::mem::take(&mut notes)))?;
+    drop(progress_file);
+    let completed = completed
+        .map_err(|e| Failure::of(&e, diagnostics.clone()).with_notes(std::mem::take(&mut notes)))?;
     let final_checkpoint = completed.final_checkpoint;
 
     // What the run loaded, before the rules table, because it says what *ran* and the table is
@@ -2292,6 +2363,11 @@ EVENTS
                               A path given to --events is emptied at the start of every
                               run. Otherwise both are written only for a netlist that
                               declares rules.
+    --progress                Write a record:\"progress\" line to the event stream every
+                              0.5 s of wall-clock time, and once when the run ends: the
+                              simulated time reached, --tfinal and the step. Needs a
+                              stream (--events, or a netlist that declares rules) and
+                              --mode transient.
     --fail-on <severity>      The lowest severity that makes this process exit 2:
                               info, warning, error or fatal. [default: error]
                               A rule that ends the run still exits 3, and a
@@ -2346,7 +2422,7 @@ fn usage() -> String {
     "usage: general-simulator <netlist> [--devices <file>] [--mode dc|transient] [--tfinal T] \
      [--dt DT | --dt-max T --dt-min T --dt-init T --reltol R --abstol A] [--max-steps N] \
      [--format csv|raw|samples] [--out <path>] [--out-every N]\n\
-     [--events <path>] [--events-text <path>] [--fail-on <severity>]\n\
+     [--events <path>] [--events-text <path>] [--progress] [--fail-on <severity>]\n\
      [--checkpoint-out <file>] [--checkpoint-every T] [--resume <file>]\n\
      \n\
      --checkpoint-out writes the run's complete state at --tfinal (and, with --checkpoint-every T, \
