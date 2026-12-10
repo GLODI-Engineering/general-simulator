@@ -14,8 +14,7 @@
 use std::collections::BTreeMap;
 
 use dae_runtime::{
-    simulate_transient_with_blocks, BlockInstance, BlockKind, PhysicalDomain, Signal, TimeStep,
-    TransientFunction,
+    BlockInstance, BlockKind, PhysicalDomain, Signal, TimeStep, TransientFunction, TransientRun,
 };
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
@@ -43,19 +42,12 @@ fn run_source(kind: BlockKind, t_final: f64, dt: f64) -> Vec<(f64, f64)> {
         },
     ];
 
-    let trace = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        t_final,
-        TimeStep::Fixed(dt),
-    )
-    .unwrap();
+    let trace = TransientRun::new(netlist, Dialect::Ngspice, t_final, TimeStep::Fixed(dt))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap();
 
     trace
         .iter()
@@ -263,7 +255,7 @@ fn waveform_sffm_matches_hand_computed_value_at_t_zero() {
         1e-6,
         1e-7,
     );
-    // simulate_transient_with_blocks's own trace starts at the first *resolved* step (t=dt),
+    // run_transient's own trace starts at the first *resolved* step (t=dt),
     // not t=0 itself, so check every point against the closed-form SFFM formula directly
     // rather than asserting the (never-observed) t=0 value.
     let two_pi = 2.0 * std::f64::consts::PI;

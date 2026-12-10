@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 use dae_runtime::checkpoint::Checkpoint;
 use dae_runtime::{
-    simulate_transient_with_blocks_checkpointed, AdaptiveConfig, CheckpointControl, DaeError,
-    OperatingPoint, SignalValue, TimeStep,
+    run_transient, AdaptiveConfig, CheckpointControl, DaeError, OperatingPoint, SignalValue,
+    TimeStep, TransientCallbacks, TransientRun,
 };
 use general_mna::{build_system, System};
 use general_spice_core::Dialect;
@@ -83,29 +83,25 @@ fn run(
         mid.borrow_mut().push(c.clone());
         Ok(())
     };
-    let last = simulate_transient_with_blocks_checkpointed(
-        DECK,
-        Dialect::Ngspice,
-        &ideal_diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        shared_r_on,
-        None,
-        t_final,
-        step,
-        1_000_000,
-        CheckpointControl {
-            resume,
-            every,
-            on_checkpoint: every.map(|_| &mut sink as &mut dae_runtime::CheckpointSink<'_>),
-            final_snapshot: true,
-        },
+    let last = run_transient(
+        TransientRun::new(DECK, Dialect::Ngspice, t_final, step)
+            .with_devices(&ideal_diodes, &ideal_switches)
+            .with_blocks(&blocks, &gates)
+            .shared_r_on(shared_r_on)
+            .max_adaptive_steps(1_000_000)
+            .checkpoints(CheckpointControl {
+                resume,
+                every,
+                on_checkpoint: every.map(|_| &mut sink as &mut dae_runtime::CheckpointSink<'_>),
+                final_snapshot: true,
+            }),
         // Reports are not this file's subject: these tests are about checkpoint and resume.
-        |_report| {},
-        |t, p, o| {
-            rows.push(row(t, p, o));
-            Ok(())
+        TransientCallbacks {
+            on_report: |_report| {},
+            on_step: |t, p, o| {
+                rows.push(row(t, p, o));
+                Ok(())
+            },
         },
     )?;
     Ok((
@@ -253,24 +249,20 @@ fn resuming_into_a_different_deck_is_refused() {
         shared_r_on,
         ..
     } = build_system(&edited, Dialect::Ngspice).unwrap();
-    let err = simulate_transient_with_blocks_checkpointed(
-        &edited,
-        Dialect::Ngspice,
-        &ideal_diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        shared_r_on,
-        None,
-        2e-5,
-        TimeStep::Fixed(2e-7),
-        1_000_000,
-        CheckpointControl {
-            resume: Some(&ckpt),
-            ..CheckpointControl::default()
+    let err = run_transient(
+        TransientRun::new(&edited, Dialect::Ngspice, 2e-5, TimeStep::Fixed(2e-7))
+            .with_devices(&ideal_diodes, &ideal_switches)
+            .with_blocks(&blocks, &gates)
+            .shared_r_on(shared_r_on)
+            .max_adaptive_steps(1_000_000)
+            .checkpoints(CheckpointControl {
+                resume: Some(&ckpt),
+                ..CheckpointControl::default()
+            }),
+        TransientCallbacks {
+            on_report: |_report| {},
+            on_step: |_, _, _| Ok(()),
         },
-        |_report| {},
-        |_, _, _| Ok(()),
     )
     .unwrap_err();
     assert!(
@@ -298,21 +290,16 @@ fn resuming_past_t_final_is_an_empty_run() {
         shared_r_on,
         ..
     } = build_system(DECK, Dialect::Ngspice).unwrap();
-    let none = simulate_transient_with_blocks_checkpointed(
-        DECK,
-        Dialect::Ngspice,
-        &ideal_diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        shared_r_on,
-        None,
-        1e-6,
-        TimeStep::Fixed(2e-7),
-        1_000_000,
-        CheckpointControl::default(),
-        |_report| {},
-        |_, _, _| Ok(()),
+    let none = run_transient(
+        TransientRun::new(DECK, Dialect::Ngspice, 1e-6, TimeStep::Fixed(2e-7))
+            .with_devices(&ideal_diodes, &ideal_switches)
+            .with_blocks(&blocks, &gates)
+            .shared_r_on(shared_r_on)
+            .max_adaptive_steps(1_000_000),
+        TransientCallbacks {
+            on_report: |_report| {},
+            on_step: |_, _, _| Ok(()),
+        },
     )
     .unwrap();
     assert!(none.final_checkpoint.is_none());
@@ -341,28 +328,24 @@ fn a_pyblock_state_round_trips_through_pickle() {
             ..
         } = build_system(&deck, Dialect::Ngspice).unwrap();
         let mut rows = Vec::new();
-        let last = simulate_transient_with_blocks_checkpointed(
-            &deck,
-            Dialect::Ngspice,
-            &ideal_diodes,
-            &ideal_switches,
-            &blocks,
-            &gates,
-            shared_r_on,
-            None,
-            t_final,
-            TimeStep::Fixed(1e-4),
-            1_000_000,
-            CheckpointControl {
-                resume,
-                final_snapshot: true,
-                ..CheckpointControl::default()
-            },
+        let last = run_transient(
+            TransientRun::new(&deck, Dialect::Ngspice, t_final, TimeStep::Fixed(1e-4))
+                .with_devices(&ideal_diodes, &ideal_switches)
+                .with_blocks(&blocks, &gates)
+                .shared_r_on(shared_r_on)
+                .max_adaptive_steps(1_000_000)
+                .checkpoints(CheckpointControl {
+                    resume,
+                    final_snapshot: true,
+                    ..CheckpointControl::default()
+                }),
             // Reports are not this file's subject: these tests are about checkpoint and resume.
-            |_report| {},
-            |t, p, o| {
-                rows.push(row(t, p, o));
-                Ok(())
+            TransientCallbacks {
+                on_report: |_report| {},
+                on_step: |t, p, o| {
+                    rows.push(row(t, p, o));
+                    Ok(())
+                },
             },
         )
         .unwrap()
@@ -431,28 +414,24 @@ fn run_deck(
         ..
     } = build_system(deck, Dialect::Ngspice).unwrap();
     let mut rows = Vec::new();
-    let last = simulate_transient_with_blocks_checkpointed(
-        deck,
-        Dialect::Ngspice,
-        &ideal_diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        shared_r_on,
-        None,
-        t_final,
-        TimeStep::Fixed(1e-4),
-        1_000_000,
-        CheckpointControl {
-            resume,
-            final_snapshot,
-            ..CheckpointControl::default()
-        },
+    let last = run_transient(
+        TransientRun::new(deck, Dialect::Ngspice, t_final, TimeStep::Fixed(1e-4))
+            .with_devices(&ideal_diodes, &ideal_switches)
+            .with_blocks(&blocks, &gates)
+            .shared_r_on(shared_r_on)
+            .max_adaptive_steps(1_000_000)
+            .checkpoints(CheckpointControl {
+                resume,
+                final_snapshot,
+                ..CheckpointControl::default()
+            }),
         // Reports are not this file's subject: these tests are about checkpoint and resume.
-        |_report| {},
-        |t, p, o| {
-            rows.push(row(t, p, o));
-            Ok(())
+        TransientCallbacks {
+            on_report: |_report| {},
+            on_step: |t, p, o| {
+                rows.push(row(t, p, o));
+                Ok(())
+            },
         },
     )?;
     Ok((rows, last.final_checkpoint))

@@ -27,7 +27,9 @@
 use std::collections::BTreeMap;
 
 use dae_runtime::diagnostic::Diagnostic;
-use dae_runtime::{simulate_transient_with_ideal_switches, solve_dc_with_ideal_switches, DaeError};
+use dae_runtime::{
+    simulate_transient_gated, solve_dc_with_ideal_switches, DaeError, TimeStep, TransientRun,
+};
 use general_spice_core::Dialect;
 
 const OVERFLOW: &str = "I1 0 a 1e308\nR1 a 0 1e10";
@@ -60,16 +62,16 @@ fn operating_point_error() -> DaeError {
 }
 
 fn transient_error() -> DaeError {
-    match simulate_transient_with_ideal_switches(
-        OVERFLOW_WITH_CAPACITOR,
-        Dialect::Ngspice,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
+    match simulate_transient_gated(
+        TransientRun::new(
+            OVERFLOW_WITH_CAPACITOR,
+            Dialect::Ngspice,
+            1e-3,
+            TimeStep::Fixed(DT),
+        )
+        .with_devices(&BTreeMap::new(), &BTreeMap::new())
+        .shared_r_on(0.0),
         |_name, _t| unreachable!("there are no switches to gate"),
-        0.0,
-        None,
-        1e-3,
-        DT,
     ) {
         Ok(trace) => {
             let (t, last) = trace.last().expect("a run has a last step");

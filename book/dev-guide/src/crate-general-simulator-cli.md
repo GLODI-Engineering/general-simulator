@@ -65,7 +65,7 @@ Everything below is the actual order of `crates/general-simulator-cli/src/main.r
      no block* uses the plain `dae_runtime::simulate_transient` (there is nothing for a
      block-graph step to resolve). Anything else — including a block-only netlist with
      nothing to gate — goes through `run_transient_streamed` and
-     `dae_runtime::simulate_transient_with_blocks_streamed`, which "tolerates an empty
+     `dae_runtime::run_transient`, which "tolerates an empty
      `ideal_switches`/`gates` map or an empty `blocks` slice equally well."
 6. **Serialization** — everything lands in a `Waveform` struct, `headers[0]` always the
    time/sweep column, `rows[point][column]` mirroring it. Its own doc comment makes the

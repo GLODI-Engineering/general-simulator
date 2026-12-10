@@ -36,7 +36,8 @@ use std::collections::BTreeMap;
 
 use dae_runtime::diagnostic::Diagnostic;
 use dae_runtime::{
-    simulate_transient_with_ideal_switches, solve_dc_with_ideal_switches, DaeError, GateState,
+    simulate_transient_gated, solve_dc_with_ideal_switches, DaeError, GateState, TimeStep,
+    TransientRun,
 };
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
@@ -86,11 +87,15 @@ fn transient_error() -> DaeError {
     let switch = IdealSwitch::new(0.0, IdealDiode::new(0.0, -1e4, 1e-9, 0.7, 1.0));
     let ideal_switches =
         BTreeMap::from([("DSW1".to_string(), switch), ("DSW2".to_string(), switch)]);
-    match simulate_transient_with_ideal_switches(
-        SERIES_WITH_LOAD,
-        Dialect::Ngspice,
-        &BTreeMap::new(),
-        &ideal_switches,
+    match simulate_transient_gated(
+        TransientRun::new(
+            SERIES_WITH_LOAD,
+            Dialect::Ngspice,
+            1e-3,
+            TimeStep::Fixed(DT),
+        )
+        .with_devices(&BTreeMap::new(), &ideal_switches)
+        .shared_r_on(0.0),
         |_name, t| {
             if t >= GATE_INSTANT {
                 GateState::On
@@ -98,10 +103,6 @@ fn transient_error() -> DaeError {
                 GateState::Off
             }
         },
-        0.0,
-        None,
-        1e-3,
-        DT,
     ) {
         Ok(trace) => {
             let (t, last) = trace.last().expect("a run of 10,000 steps has a last step");

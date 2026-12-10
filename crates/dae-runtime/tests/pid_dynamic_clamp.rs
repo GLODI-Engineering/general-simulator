@@ -14,9 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use dae_runtime::{
-    simulate_transient_with_blocks, BlockInstance, BlockKind, ConstValue, PidClamp, TimeStep,
-};
+use dae_runtime::{BlockInstance, BlockKind, ConstValue, PidClamp, TimeStep, TransientRun};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 
@@ -72,19 +70,12 @@ fn dynamic_clamp_matches_fixed_clamp_at_the_same_constant_bound() {
     };
 
     let run = |blocks: &[BlockInstance]| {
-        simulate_transient_with_blocks(
-            NETLIST,
-            Dialect::Ngspice,
-            &diodes,
-            &ideal_switches,
-            blocks,
-            &gates,
-            0.1,
-            None,
-            2e-3,
-            TimeStep::Fixed(1e-5),
-        )
-        .unwrap()
+        TransientRun::new(NETLIST, Dialect::Ngspice, 2e-3, TimeStep::Fixed(1e-5))
+            .with_devices(&diodes, &ideal_switches)
+            .with_blocks(blocks, &gates)
+            .shared_r_on(0.1)
+            .trace()
+            .unwrap()
     };
 
     let fixed_blocks = make_blocks(
@@ -161,19 +152,12 @@ fn dynamic_clamp_respects_a_bound_that_shrinks_mid_run() {
         },
     ];
 
-    let trace = simulate_transient_with_blocks(
-        NETLIST,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        2e-3,
-        TimeStep::Fixed(1e-5),
-    )
-    .unwrap();
+    let trace = TransientRun::new(NETLIST, Dialect::Ngspice, 2e-3, TimeStep::Fixed(1e-5))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap();
 
     // Just before the bound shrinks: output should have grown well past 5 (proving the wide
     // bound was genuinely in effect, not already saturated at the tighter one).

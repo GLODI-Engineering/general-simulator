@@ -672,7 +672,7 @@ unnecessary, and the record above changes neither a public signature nor the con
 
 1. The L4 record already carries a `warning` severity, which `stop-requested` used alone, and a
    new code is a `schema_version`-neutral change (rule 4: an unknown code renders).
-2. The entry point the CLI calls, `simulate_transient_with_blocks_checkpointed`, already has a
+2. The entry point the CLI calls, `run_transient`, already has a
    non-failure side channel: `on_report`, which a `cscript` block's own reports have travelled
    since #65, delivered only for an accepted step and just before `on_step`. The runtime's note is
    a `BlockReport` on that channel whose `name` is `dae_runtime::SAMPLE_PERIOD_BELOW_STEP` and
@@ -681,9 +681,8 @@ unnecessary, and the record above changes neither a public signature nor the con
    rather than out of the sentence, and writes the record with
    `Diagnostic::sample_period_below_step`.
 
-The three wrappers that predate `on_report` (`simulate_transient_with_blocks`, `_capped`,
-`_streamed`) still discard every report, this one included; a library caller that wants it calls
-the checkpointed entry point, as it already must for a block's own reports. No downstream
+A library caller that wants it sets `TransientCallbacks::on_report`, as it already must for a
+block's own reports; `TransientCallbacks::on_step` alone drops every report, this one included. No downstream
 repository calls any of these: `omni-schematics`, `gsim_py` and `gsim-tools` run the binary and
 read its stream.
 

@@ -108,7 +108,7 @@ own doc comment, without hedging:
 >
 > — `crates/dae-runtime/src/block_graph.rs:27-30`
 
-and `simulate_closed_loop`'s own doc comment is equally direct about this being a deliberate
+and `simulate_closed_loop_run`'s own doc comment is equally direct about this being a deliberate
 choice, not a stopgap: the controller "reads the previous step's measured output, steps its own
 RK4 integrator, decides this step's gate states ... rather than a fully implicit unified system
 — deliberately: this is how a real digital PID+PWM controller actually works, not an

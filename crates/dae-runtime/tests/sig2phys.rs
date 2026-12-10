@@ -16,8 +16,7 @@
 use std::collections::BTreeMap;
 
 use dae_runtime::{
-    simulate_transient_with_blocks, BlockInstance, BlockKind, ConstValue, DaeError, PhysicalDomain,
-    Signal, TimeStep,
+    BlockInstance, BlockKind, ConstValue, DaeError, PhysicalDomain, Signal, TimeStep, TransientRun,
 };
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
@@ -52,19 +51,12 @@ fn sig2phys_voltage_drives_a_voltage_source_exactly_through_a_pwl_ramp() {
     ];
 
     let dt = 1e-4;
-    let trace = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        1e-3,
-        TimeStep::Fixed(dt),
-    )
-    .unwrap();
+    let trace = TransientRun::new(netlist, Dialect::Ngspice, 1e-3, TimeStep::Fixed(dt))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap();
 
     // A pure resistive circuit with no storage element: V(a) must equal the source's own
     // commanded value at that exact step *exactly* (not approximately) -- a resistor divider
@@ -104,19 +96,12 @@ fn sig2phys_current_drives_a_current_source_matching_ohms_law_exactly() {
         },
     ];
 
-    let trace = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        1e-4,
-        TimeStep::Fixed(1e-5),
-    )
-    .unwrap();
+    let trace = TransientRun::new(netlist, Dialect::Ngspice, 1e-4, TimeStep::Fixed(1e-5))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap();
 
     // Ohm's law: V(a) = I * R = 0.01 * 1000 = 10V, exactly, every step.
     for (t, point, _) in &trace {
@@ -154,19 +139,12 @@ fn a_voltage_source_naming_a_domain_current_sig2phys_block_is_rejected() {
         },
     ];
 
-    let err = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &BTreeMap::new(),
-        0.1,
-        None,
-        1e-5,
-        TimeStep::Fixed(1e-6),
-    )
-    .unwrap_err();
+    let err = TransientRun::new(netlist, Dialect::Ngspice, 1e-5, TimeStep::Fixed(1e-6))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &BTreeMap::new())
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap_err();
 
     match err {
         DaeError::SourceNotSig2PhysicalConverter {
@@ -197,19 +175,12 @@ fn a_voltage_source_naming_a_plain_block_directly_is_rejected() {
         ic: None,
     }];
 
-    let err = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &BTreeMap::new(),
-        0.1,
-        None,
-        1e-5,
-        TimeStep::Fixed(1e-6),
-    )
-    .unwrap_err();
+    let err = TransientRun::new(netlist, Dialect::Ngspice, 1e-5, TimeStep::Fixed(1e-6))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &BTreeMap::new())
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap_err();
 
     match err {
         DaeError::SourceNotSig2PhysicalConverter {
@@ -256,19 +227,12 @@ fn wiring_a_converter_into_the_netlist_as_a_node_is_rejected_before_any_step_run
         },
     ];
 
-    let err = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &BTreeMap::new(),
-        0.1,
-        None,
-        1e-4,
-        TimeStep::Fixed(1e-5),
-    )
-    .unwrap_err();
+    let err = TransientRun::new(netlist, Dialect::Ngspice, 1e-4, TimeStep::Fixed(1e-5))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &BTreeMap::new())
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap_err();
 
     match err {
         DaeError::Sig2PhysUsedAsCircuitNode {
@@ -310,19 +274,12 @@ fn wiring_a_converter_as_a_node_is_rejected_case_insensitively() {
         },
     ];
 
-    let err = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &BTreeMap::new(),
-        0.1,
-        None,
-        1e-4,
-        TimeStep::Fixed(1e-5),
-    )
-    .unwrap_err();
+    let err = TransientRun::new(netlist, Dialect::Ngspice, 1e-4, TimeStep::Fixed(1e-5))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &BTreeMap::new())
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap_err();
 
     match err {
         DaeError::Sig2PhysUsedAsCircuitNode {
@@ -355,19 +312,12 @@ fn a_node_merely_named_like_a_non_converter_block_is_still_allowed() {
         ic: None,
     }];
 
-    let trace = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &BTreeMap::new(),
-        0.1,
-        None,
-        1e-4,
-        TimeStep::Fixed(1e-5),
-    )
-    .unwrap();
+    let trace = TransientRun::new(netlist, Dialect::Ngspice, 1e-4, TimeStep::Fixed(1e-5))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &BTreeMap::new())
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap();
 
     for (_, point, _) in &trace {
         assert!((point.value("V(PROBE)").unwrap() - 5.0).abs() < 1e-9);
@@ -410,19 +360,12 @@ fn sig2phys_voltage_driven_source_produces_correct_rc_charging_dynamics_under_tr
     let dt = tau / 200.0;
     let t_final = tau * 3.0;
 
-    let trace = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        t_final,
-        TimeStep::Fixed(dt),
-    )
-    .unwrap();
+    let trace = TransientRun::new(netlist, Dialect::Ngspice, t_final, TimeStep::Fixed(dt))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap();
 
     let mut max_err = 0.0_f64;
     for (t, point, _) in &trace {

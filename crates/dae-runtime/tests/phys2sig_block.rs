@@ -8,16 +8,14 @@
 
 use std::collections::BTreeMap;
 
-use dae_runtime::{
-    simulate_transient_with_blocks, BlockInstance, BlockKind, Phys2SigTarget, TimeStep,
-};
+use dae_runtime::{BlockInstance, BlockKind, Phys2SigTarget, TimeStep, TransientRun};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 
 #[test]
 fn phys2sig_voltage_and_current_match_hand_derived_rc_charging_curve() {
     // R1=1k, C1=1uF -> tau=1ms. No ideal switch needed at all -- calling
-    // simulate_transient_with_blocks directly (not through the CLI, which only invokes the
+    // run_transient directly (not through the CLI, which only invokes the
     // block graph when at least one ideal switch is declared) runs the block graph fine with an
     // empty ideal_switches map.
     let netlist = "V1 a 0 10\nR1 a vout 1000\nC1 vout 0 1e-6";
@@ -47,19 +45,12 @@ fn phys2sig_voltage_and_current_match_hand_derived_rc_charging_curve() {
     let dt = tau / 500.0;
     let t_final = tau * 8.0; // exp(-8) ~= 3e-4, comfortably decayed
 
-    let trace = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        t_final,
-        TimeStep::Fixed(dt),
-    )
-    .unwrap();
+    let trace = TransientRun::new(netlist, Dialect::Ngspice, t_final, TimeStep::Fixed(dt))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap();
 
     // A phys2sig block reads the circuit's *previous* step (the same sampled-data convention
     // every block-graph read of circuit state uses) -- step i's own output must equal step

@@ -316,9 +316,9 @@ use dae_runtime::checkpoint::Checkpoint;
 use dae_runtime::diagnostic;
 use dae_runtime::diagnostic::UsageError;
 use dae_runtime::{
-    simulate_transient_streamed, simulate_transient_with_blocks_indicated, solve_dc,
-    AdaptiveConfig, BlockInstance, BlockKind, CheckpointControl, CheckpointSink, DaeError,
-    GateBinding, TimeStep, ADAPTIVE_STEP_HARD_CAP,
+    run_transient, simulate_transient_streamed, solve_dc, AdaptiveConfig, BlockInstance, BlockKind,
+    CheckpointControl, CheckpointSink, DaeError, GateBinding, TimeStep, TransientCallbacks,
+    TransientRun, ADAPTIVE_STEP_HARD_CAP,
 };
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
@@ -1071,7 +1071,7 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
     // A `kind=sig2phys` converter has no terminals: it is consumed *by name* (a V/I source's own
     // value field, or an ideal switch's `gate=`/`ctrl=`), never by a wire. Catching a converter
     // wired into the netlist as an ordinary node here -- rather than only inside
-    // `simulate_transient_with_blocks_streamed` -- is what makes `--mode dc` fail on it too: that
+    // `run_transient` -- is what makes `--mode dc` fail on it too: that
     // path never enters the block-graph engine at all (`solve_dc` takes no blocks), so it would
     // otherwise still report the silent `V(<name>) = 0` this check exists to prevent.
     let statements =
@@ -1174,7 +1174,7 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
         // that the longest run you could do depended on whether your circuit happened to
         // contain a switch (#106).
         //
-        // `simulate_transient_with_blocks_streamed` tolerates empty `ideal_switches`, `gates`
+        // `run_transient` tolerates empty `ideal_switches`, `gates`
         // and `blocks` equally well (see its own doc comment), so the plain case is now the
         // streamed path with nothing for a block-graph step to resolve. Peak memory is one row.
         let checkpointing = checkpoint_out.is_some() || resume.is_some();
@@ -1397,7 +1397,7 @@ fn write_raw_file(
 /// that used to need a block. `--mode transient` with at least one ideal switch *or* at least one
 /// block declared (an ideal switch-free block-graph study is just as legitimate as a block-free
 /// ideal switch circuit — see this file's own `main` for the exact condition): resolves every gate
-/// (always block-driven) via [`dae_runtime::simulate_transient_with_blocks_streamed`], which
+/// (always block-driven) via [`run_transient`], which
 /// tolerates an empty `ideal_switches`/`gates` map or an empty `blocks` slice equally well — see
 /// this file's module doc comment for why there's no separate mode for the block-driven case.
 ///
@@ -1916,31 +1916,27 @@ fn run_transient_streamed(
         // predates both.
         .map(|()| dae_runtime::CompletedRun::default())
     } else {
-        simulate_transient_with_blocks_indicated(
-            netlist,
-            dialect,
-            diodes,
-            ideal_switches,
-            blocks,
-            gates,
-            shared_r_on,
-            None,
-            t_final,
-            step,
-            max_steps,
-            CheckpointControl {
-                resume: resume_from.as_ref(),
-                every: checkpoints.every,
-                on_checkpoint: checkpoints
-                    .every
-                    .map(|_| &mut write_checkpoint as &mut CheckpointSink<'_>),
-                final_snapshot: checkpoints.out.is_some(),
+        run_transient(
+            TransientRun::new(netlist, dialect, t_final, step)
+                .with_devices(diodes, ideal_switches)
+                .with_blocks(blocks, gates)
+                .shared_r_on(shared_r_on)
+                .max_adaptive_steps(max_steps)
+                .checkpoints(CheckpointControl {
+                    resume: resume_from.as_ref(),
+                    every: checkpoints.every,
+                    on_checkpoint: checkpoints
+                        .every
+                        .map(|_| &mut write_checkpoint as &mut CheckpointSink<'_>),
+                    final_snapshot: checkpoints.out.is_some(),
+                })
+                .indicators(&dae_runtime::Indicators {
+                    clamped: clamped_watch,
+                }),
+            TransientCallbacks {
+                on_report: |report| block_reports.borrow_mut().push(report),
+                on_step: &mut on_step,
             },
-            &dae_runtime::Indicators {
-                clamped: clamped_watch,
-            },
-            |report| block_reports.borrow_mut().push(report),
-            &mut on_step,
         )
     };
     // The last progress record, for a run that finished, stopped or failed alike: a caller

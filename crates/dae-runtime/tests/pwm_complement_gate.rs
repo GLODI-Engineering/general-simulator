@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use dae_runtime::{
-    simulate_transient_with_blocks, BlockInstance, BlockKind, ConstValue, GateBinding,
-    PhysicalDomain, Signal, TimeStep,
+    BlockInstance, BlockKind, ConstValue, GateBinding, PhysicalDomain, Signal, TimeStep,
+    TransientRun,
 };
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
@@ -93,18 +93,16 @@ fn pwm_complement_is_mutually_exclusive_with_pwm_at_zero_deadtime() {
         },
     );
 
-    let trace = simulate_transient_with_blocks(
+    let trace = TransientRun::new(
         netlist,
         Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
         20e-6, // two full 10us periods
         TimeStep::Fixed(1e-8),
     )
+    .with_devices(&diodes, &ideal_switches)
+    .with_blocks(&blocks, &gates)
+    .shared_r_on(0.1)
+    .trace()
     .unwrap();
 
     // D1 (main) on for carrier<0.3, i.e. the first 3us of each 10us period; D2 (complement) on
@@ -165,19 +163,12 @@ fn nonzero_deadtime_leaves_both_switches_off_during_each_gap() {
         },
     );
 
-    let trace = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        10e-6,
-        TimeStep::Fixed(1e-8),
-    )
-    .unwrap();
+    let trace = TransientRun::new(netlist, Dialect::Ngspice, 10e-6, TimeStep::Fixed(1e-8))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap();
 
     let mut both_on_count = 0;
     for (t, point, _) in &trace {

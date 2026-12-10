@@ -7,10 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use dae_runtime::{
-    simulate_transient_with_blocks, BlockInstance, BlockKind, ConstValue, DaeError, Signal,
-    TimeStep,
-};
+use dae_runtime::{BlockInstance, BlockKind, ConstValue, DaeError, Signal, TimeStep, TransientRun};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 
@@ -29,18 +26,11 @@ fn run(blocks: &[BlockInstance]) -> Result<Vec<dae_runtime::TransientWithBlocksS
     let ideal_switches = dummy_ideal_switches();
     let diodes = BTreeMap::new();
     let gates = BTreeMap::new();
-    simulate_transient_with_blocks(
-        NETLIST,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        blocks,
-        &gates,
-        0.1,
-        None,
-        1e-5,
-        TimeStep::Fixed(1e-6),
-    )
+    TransientRun::new(NETLIST, Dialect::Ngspice, 1e-5, TimeStep::Fixed(1e-6))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
 }
 
 #[test]

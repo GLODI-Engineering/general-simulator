@@ -6,7 +6,7 @@
 //! and before this nothing said so.
 //!
 //! The report travels on the channel a block's own reports already use -- the `on_report`
-//! argument of `simulate_transient_with_blocks_checkpointed` (#65) -- so no entry point changed
+//! argument of `run_transient` (#65) -- so no entry point changed
 //! shape to carry it. What is pinned here is the runtime's half: that the report exists, that it
 //! names the block, that it is made once per block rather than once per step, that the run still
 //! completes, and that under adaptive stepping it follows the step that was actually taken
@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 
 use continuous_blocks::TransferFunction;
 use dae_runtime::{
-    simulate_transient_with_blocks_checkpointed, AdaptiveConfig, BlockInstance, BlockKind,
-    BlockReport, CheckpointControl, ConstValue, SampleTimeSpec, Signal, TimeStep,
+    run_transient, AdaptiveConfig, BlockInstance, BlockKind, BlockReport, ConstValue,
+    SampleTimeSpec, Signal, TimeStep, TransientCallbacks, TransientRun,
 };
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
@@ -59,23 +59,18 @@ fn run(blocks: &[BlockInstance], t_final: f64, step: TimeStep) -> (Vec<BlockRepo
     let switches: BTreeMap<String, IdealSwitch> = BTreeMap::new();
     let mut reports = Vec::new();
     let mut steps = 0usize;
-    simulate_transient_with_blocks_checkpointed(
-        "V1 a 0 5\nR1 a 0 1k",
-        Dialect::Ngspice,
-        &diodes,
-        &switches,
-        blocks,
-        &BTreeMap::new(),
-        0.1,
-        None,
-        t_final,
-        step,
-        1_000_000,
-        CheckpointControl::default(),
-        |report| reports.push(report),
-        |_, _, _| {
-            steps += 1;
-            Ok(())
+    run_transient(
+        TransientRun::new("V1 a 0 5\nR1 a 0 1k", Dialect::Ngspice, t_final, step)
+            .with_devices(&diodes, &switches)
+            .with_blocks(blocks, &BTreeMap::new())
+            .shared_r_on(0.1)
+            .max_adaptive_steps(1_000_000),
+        TransientCallbacks {
+            on_report: |report| reports.push(report),
+            on_step: |_, _, _| {
+                steps += 1;
+                Ok(())
+            },
         },
     )
     .expect("a block clocked faster than the step is not a reason to refuse the run");

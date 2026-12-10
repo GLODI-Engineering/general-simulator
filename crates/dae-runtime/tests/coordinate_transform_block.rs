@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use dae_runtime::{simulate_transient_with_blocks, BlockInstance, BlockKind, ConstValue, TimeStep};
+use dae_runtime::{BlockInstance, BlockKind, ConstValue, TimeStep, TransientRun};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 
@@ -85,19 +85,12 @@ fn coordinate_transform_block_exposes_all_outputs_by_name() {
         },
     ];
 
-    let trace = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        1e-6,
-        TimeStep::Fixed(1e-7),
-    )
-    .unwrap();
+    let trace = TransientRun::new(netlist, Dialect::Ngspice, 1e-6, TimeStep::Fixed(1e-7))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap();
 
     let (_, _, outputs) = trace.last().unwrap();
 

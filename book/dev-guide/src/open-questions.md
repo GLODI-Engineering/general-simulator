@@ -36,7 +36,7 @@ task before any implementation, not a mechanical extension of existing code.
 
 Every ideal switch in one `dae-runtime` call still shares a single `shared_r_on: f64` — confirmed
 current: the parameter threads unchanged through `crates/dae-runtime/src/lib.rs`
-(`build_with_ideal_switches`, `simulate_transient_with_ideal_switches`, `simulate_closed_loop`)
+(`build_with_ideal_switches`, `simulate_transient_gated`, `simulate_closed_loop_run`)
 and `crates/dae-runtime/src/block_graph.rs`'s block-graph transient paths, with no per-instance
 override anywhere in the call chain as of this writing. A circuit modeling switches with
 genuinely different on-resistances (e.g. a high-side and low-side device from different part
@@ -128,7 +128,7 @@ cross-reference convention, not duplicated in full:
   elsewhere. Separately, `kind=octblock` is unconditionally rejected under
   `TimeStep::Adaptive` for unrelated state-rollback reasons; the event-clamp already has a
   (currently unreachable) arm ready for whenever that restriction is lifted.
-- **Streaming transient output** (`simulate_transient_with_blocks_streamed`) was applied to the
+- **Streaming transient output** (`run_transient`) was applied to the
   block-graph/ideal-switch transient paths, which cover every real netlist in this project that
   could plausibly grow large enough to need it. The no-switch path (`simulate_transient`,
   `lib.rs`) was deliberately not touched and would need the same treatment if a large no-switch

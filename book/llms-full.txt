@@ -9836,7 +9836,7 @@ own doc comment, without hedging:
 >
 > — `crates/dae-runtime/src/block_graph.rs:27-30`
 
-and `simulate_closed_loop`'s own doc comment is equally direct about this being a deliberate
+and `simulate_closed_loop_run`'s own doc comment is equally direct about this being a deliberate
 choice, not a stopgap: the controller "reads the previous step's measured output, steps its own
 RK4 integrator, decides this step's gate states ... rather than a fully implicit unified system
 — deliberately: this is how a real digital PID+PWM controller actually works, not an
@@ -10770,7 +10770,7 @@ numerically risky part of this project small enough to verify against hand-deriv
   wins; otherwise the netlist's own `ic=` values are honored via
   `general_mna::MnaSystem::initial_state`, which *assigns* them rather than solving a
   constrained operating point around them — see the 2026-09-11 journal entry),
-  `solve_dc_with_ideal_switches`/`simulate_transient_with_ideal_switches` (gated-on switch
+  `solve_dc_with_ideal_switches`/`simulate_transient_gated` (gated-on switch
   stamped as a plain `r_on` switch reusing `general-mna`'s switch mechanism; gated-off switch
   folded into the LCP exactly like a diode, via
   `IdealSwitch::body_diode_for_drain_source_stamping` — `crate-pwl-devices.md` has the
@@ -10785,8 +10785,9 @@ numerically risky part of this project small enough to verify against hand-deriv
   reasons known *before* solving (first step, a just-changed gate state, an active cooldown)
   force backward Euler up front; a diode-segment change or ringing, only detectable *after*
   trying trapezoidal, redoes the step with backward Euler.
-- **`block_graph.rs`** — the block-graph transient loop (`simulate_transient_with_blocks`,
-  plus its `_capped` and `_streamed` variants), and the evaluator for the
+- **`block_graph.rs`** — the block-graph transient loop (`run_transient`, which takes a
+  `TransientRun` and a `TransientCallbacks`; see [below](#one-request-object)), and the
+  evaluator for the
   `general_mna::block_graph` types. Its module doc states the ownership split: `general-mna`
   owns *what these types are* and *parsing them out of source text*
   (`general_mna::build_system`); this module owns *evaluating the graph over time*
@@ -10806,7 +10807,7 @@ numerically risky part of this project small enough to verify against hand-deriv
   `abstol + reltol * max(|x_trap|, |x_be|)` — the module doc notes, rather than hides, the
   simplification of one scalar `abstol` for voltages and currents alike where SPICE has
   `VNTOL`/`ABSTOL`. The user-facing half is `book/user-guide/src/time-stepping.md`.
-- **`closed_loop.rs`** — `simulate_closed_loop` and `sawtooth_carrier`: a lighter
+- **`closed_loop.rs`** — `simulate_closed_loop_run` and `sawtooth_carrier`: a lighter
   fixed-topology convenience (a `Sum`-then-`Pid`-then-duty-comparator controller wired around
   a circuit's ideal switches, the one case it was first built for), kept for simple direct
   callers. Its module doc is explicit that this is *not* a closed-loop "mode": it is a
@@ -10862,10 +10863,38 @@ numerically risky part of this project small enough to verify against hand-deriv
   fold reports `DaeError::NonFiniteMatrix`, naming the unknown of the column it was met in
   (#220).
 
+## One request object
+
+A transient run is described once, as a `TransientRun`, and run by `run_transient`
+([#189](https://github.com/GLODI-Engineering/general-simulator/issues/189)). Before, the
+description was a parameter list repeated by six `simulate_transient_with_blocks*` functions,
+each forwarding it positionally to the next, with a new function for every new option. The
+owner's decision was one request object:
+
+- **`TransientRun`** holds what the run is: the source, the dialect, the diodes and switches,
+  the blocks and gates, `shared_r_on`, the initial state, `t_final` and the step. The optional
+  behaviours are fields with defaults: `max_adaptive_steps` (`ADAPTIVE_STEP_HARD_CAP`),
+  `checkpoints` (none) and `indicators` (none). `TransientRun::new(source, dialect, t_final,
+  step)` starts with no devices and no blocks, and builder methods set the rest.
+- **`TransientCallbacks`** holds what the caller does with it: `on_step` for each accepted step
+  and `on_report` for a block's reports. Both are generic, not boxed, so a closure is inlined
+  into the step loop as it was when it was a parameter.
+- **`TransientRun::trace`** runs it and keeps every step, for a caller that wants the whole run
+  back. It is the only caller that buffers.
+- The two fixed-step engines whose gates come from closures share the request:
+  `simulate_transient_gated(run, gate_signal)` and
+  `simulate_closed_loop_run(run, ClosedLoopController, ClosedLoopCallbacks)`. Each panics on an
+  adaptive step, or on blocks, gates, checkpoints or indicators, which it would otherwise
+  ignore.
+
+The old functions stay for one release as `#[deprecated]` wrappers that build a `TransientRun`
+and call the new API. `tests/transient_run_request.rs` holds each wrapper to a bit-identical run.
+They are removed in the release after. The public API changed, so the next crates.io release is a
+minor bump.
+
 ## Indicators: values a run computes only when asked
 
-`simulate_transient_with_blocks_indicated` is `simulate_transient_with_blocks_checkpointed` plus
-an `Indicators` argument: per-step values that are not any block's output, published into each
+`TransientRun::indicators` names per-step values that are not any block's output, published into each
 accepted step's output map beside the blocks' own, under a name no block can have. The one
 indicator so far is `clamped(NAME)` (#63), which the CLI's rule engine reads as an ordinary
 quantity. It is $1$ on a step where the block's output differs from its unclamped value, else $0$:
@@ -10916,7 +10945,7 @@ of this crate).
   `simulate_transient`, `resolve_initial_state`, `Segment`/`classify_segments`, `is_ringing`,
   `RINGING_COOLDOWN_STEPS`, `step_with_fallback`, the ideal-switch entry points.
 - `crates/dae-runtime/src/block_graph.rs` — module doc, `reject_sig2phys_wired_into_circuit`,
-  `resolve_gates`, the three `simulate_transient_with_blocks*` entry points,
+  `resolve_gates`, `run_transient` and its request and callbacks structs,
   `ADAPTIVE_STEP_HARD_CAP`.
 - `crates/dae-runtime/src/step_control.rs`, `closed_loop.rs`, `topology.rs`, `linsolve.rs`,
   `diagnostic.rs`, `solve_location.rs` — module docs.
@@ -10925,11 +10954,9 @@ of this crate).
 
 ## Checkpoint and resume (`checkpoint.rs`)
 
-`simulate_transient_with_blocks_checkpointed` is the streamed transient loop with three
-additions, all driven by a `CheckpointControl`: it can *start from* a `Checkpoint`, hand one to
-a callback every so much simulated time, and return the final state as one. The plain
-`simulate_transient_with_blocks_streamed` is now a thin wrapper passing the default (no
-resume, no periodic hand-out, no final snapshot), so no existing caller changed behaviour.
+`TransientRun::checkpoints` takes a `CheckpointControl` with three things in it: the run can
+*start from* a `Checkpoint`, hand one to a callback every so much simulated time, and return the
+final state as one. Its default is none of the three, so a run that does not ask is unchanged.
 
 The design rule is that a snapshot is exactly the loop-carried state and nothing else — the
 `snapshot` closure inside the loop and `restore_block_states` are the two places to read, and
@@ -11619,7 +11646,7 @@ directly, on this machine (`octave-cli` 11.1.0):
   (~158 ms), then roughly **0.044 ms per call** afterward — a genuine three-orders-of-magnitude
   difference once a run has more than a handful of steps, which any real transient does.
 
-`dae-runtime`'s own `simulate_transient_with_blocks` spawns this shared session **lazily** — the
+`dae-runtime`'s own `run_transient` spawns this shared session **lazily** — the
 first time it actually encounters a `BlockKind::OctFunc` block while building `block_states`, not
 eagerly for every run — so a netlist that never uses `kind=octfunc` at all never pays Octave's
 own startup cost. The session lives behind `Rc<RefCell<octave_ffi::OctaveSession>>`, cloned
@@ -11937,7 +11964,7 @@ Everything below is the actual order of `crates/general-simulator-cli/src/main.r
      no block* uses the plain `dae_runtime::simulate_transient` (there is nothing for a
      block-graph step to resolve). Anything else — including a block-only netlist with
      nothing to gate — goes through `run_transient_streamed` and
-     `dae_runtime::simulate_transient_with_blocks_streamed`, which "tolerates an empty
+     `dae_runtime::run_transient`, which "tolerates an empty
      `ideal_switches`/`gates` map or an empty `blocks` slice equally well."
 6. **Serialization** — everything lands in a `Waveform` struct, `headers[0]` always the
    time/sweep column, `rows[point][column]` mirroring it. Its own doc comment makes the
@@ -12879,7 +12906,7 @@ unnecessary, and the record above changes neither a public signature nor the con
 
 1. The L4 record already carries a `warning` severity, which `stop-requested` used alone, and a
    new code is a `schema_version`-neutral change (rule 4: an unknown code renders).
-2. The entry point the CLI calls, `simulate_transient_with_blocks_checkpointed`, already has a
+2. The entry point the CLI calls, `run_transient`, already has a
    non-failure side channel: `on_report`, which a `cscript` block's own reports have travelled
    since #65, delivered only for an accepted step and just before `on_step`. The runtime's note is
    a `BlockReport` on that channel whose `name` is `dae_runtime::SAMPLE_PERIOD_BELOW_STEP` and
@@ -12888,9 +12915,8 @@ unnecessary, and the record above changes neither a public signature nor the con
    rather than out of the sentence, and writes the record with
    `Diagnostic::sample_period_below_step`.
 
-The three wrappers that predate `on_report` (`simulate_transient_with_blocks`, `_capped`,
-`_streamed`) still discard every report, this one included; a library caller that wants it calls
-the checkpointed entry point, as it already must for a block's own reports. No downstream
+A library caller that wants it sets `TransientCallbacks::on_report`, as it already must for a
+block's own reports; `TransientCallbacks::on_step` alone drops every report, this one included. No downstream
 repository calls any of these: `omni-schematics`, `gsim_py` and `gsim-tools` run the binary and
 read its stream.
 
@@ -13942,7 +13968,7 @@ task before any implementation, not a mechanical extension of existing code.
 
 Every ideal switch in one `dae-runtime` call still shares a single `shared_r_on: f64` — confirmed
 current: the parameter threads unchanged through `crates/dae-runtime/src/lib.rs`
-(`build_with_ideal_switches`, `simulate_transient_with_ideal_switches`, `simulate_closed_loop`)
+(`build_with_ideal_switches`, `simulate_transient_gated`, `simulate_closed_loop_run`)
 and `crates/dae-runtime/src/block_graph.rs`'s block-graph transient paths, with no per-instance
 override anywhere in the call chain as of this writing. A circuit modeling switches with
 genuinely different on-resistances (e.g. a high-side and low-side device from different part
@@ -14034,7 +14060,7 @@ cross-reference convention, not duplicated in full:
   elsewhere. Separately, `kind=octblock` is unconditionally rejected under
   `TimeStep::Adaptive` for unrelated state-rollback reasons; the event-clamp already has a
   (currently unreachable) arm ready for whenever that restriction is lifted.
-- **Streaming transient output** (`simulate_transient_with_blocks_streamed`) was applied to the
+- **Streaming transient output** (`run_transient`) was applied to the
   block-graph/ideal-switch transient paths, which cover every real netlist in this project that
   could plausibly grow large enough to need it. The no-switch path (`simulate_transient`,
   `lib.rs`) was deliberately not touched and would need the same treatment if a large no-switch

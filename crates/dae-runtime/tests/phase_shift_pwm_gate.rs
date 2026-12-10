@@ -20,8 +20,8 @@
 use std::collections::BTreeMap;
 
 use dae_runtime::{
-    simulate_transient_with_blocks, BlockInstance, BlockKind, ConstValue, GateBinding,
-    PhysicalDomain, Signal, TimeStep,
+    BlockInstance, BlockKind, ConstValue, GateBinding, PhysicalDomain, Signal, TimeStep,
+    TransientRun,
 };
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
@@ -89,19 +89,12 @@ fn phase_shift_pwm_gate_matches_hand_computed_switching_instants() {
         },
     );
 
-    let trace = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        10e-6,
-        TimeStep::Fixed(1e-8),
-    )
-    .unwrap();
+    let trace = TransientRun::new(netlist, Dialect::Ngspice, 10e-6, TimeStep::Fixed(1e-8))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap();
 
     let v_at = |target_t: f64| -> f64 {
         let (_, point, _) = trace

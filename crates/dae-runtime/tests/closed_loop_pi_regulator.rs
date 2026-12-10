@@ -1,6 +1,6 @@
 //! A real closed-loop example: a PI controller (compiled via `continuous_blocks::Pid`)
 //! regulates a chopper-fed RC circuit's output voltage to a reference via PWM, using
-//! `dae_runtime::simulate_closed_loop`. This is the payoff described in this project's
+//! `dae_runtime::simulate_closed_loop_run`. This is the payoff described in this project's
 //! original plan — a PID controller driving a switching ideal switch gate with no Xyce-style
 //! `tanh`-smoothed comparator needed, since gate switching here is just another LCP-resolved
 //! mode, never a Newton-Raphson convergence hazard.
@@ -29,7 +29,10 @@
 //! millivolt-level settling.
 
 use continuous_blocks::Pid;
-use dae_runtime::{sawtooth_carrier, simulate_closed_loop, GateState};
+use dae_runtime::{
+    sawtooth_carrier, simulate_closed_loop_run, ClosedLoopCallbacks, ClosedLoopController,
+    GateState, TimeStep, TransientRun,
+};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 use std::collections::BTreeMap;
@@ -66,20 +69,19 @@ fn pi_controller_regulates_output_to_reference_at_steady_state() {
     let dt = 1.0 / switching_freq / 20.0; // 20 samples per switching period
     let t_final = 0.02; // 200 switching periods
 
-    let trace = simulate_closed_loop(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &controller,
-        move |_| reference,
-        measure,
-        pwm,
-        (0.0, 1.0),
-        0.1,
-        None,
-        t_final,
-        dt,
+    let trace = simulate_closed_loop_run(
+        TransientRun::new(netlist, Dialect::Ngspice, t_final, TimeStep::Fixed(dt))
+            .with_devices(&diodes, &ideal_switches)
+            .shared_r_on(0.1),
+        ClosedLoopController {
+            controller: &controller,
+            output_clamp: (0.0, 1.0),
+        },
+        ClosedLoopCallbacks {
+            reference: move |_| reference,
+            measure,
+            pwm,
+        },
     )
     .unwrap();
 

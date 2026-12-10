@@ -39,16 +39,26 @@ mod step_control;
 mod topology;
 
 pub use block_graph::{
-    block_sample_period, clamped_indicator, reject_sig2phys_wired_into_circuit,
+    block_sample_period, clamped_indicator, reject_sig2phys_wired_into_circuit, run_transient,
+    BlockInstance, BlockKind, BlockReport, CheckpointControl, CheckpointSink, CompletedRun,
+    ConstValue, GainValue, GateBinding, Indicators, Phys2SigTarget, PhysicalDomain, PidClamp,
+    SampleTimeSpec, Signal, SignalValue, TransientCallbacks, TransientRun, TransientWithBlocksStep,
+    WaveAfter, WaveInterp, ADAPTIVE_STEP_HARD_CAP, SAMPLE_PERIOD_BELOW_STEP,
+};
+// The entry points #189 replaced with `run_transient`, kept one release so a caller has time to
+// move. Re-exported under `allow(deprecated)` so the re-export itself does not warn; a use of
+// any of them still does.
+#[allow(deprecated)]
+pub use block_graph::{
     simulate_transient_with_blocks, simulate_transient_with_blocks_capped,
     simulate_transient_with_blocks_checkpointed, simulate_transient_with_blocks_indicated,
-    simulate_transient_with_blocks_streamed, BlockInstance, BlockKind, BlockReport,
-    CheckpointControl, CheckpointSink, CompletedRun, ConstValue, GainValue, GateBinding,
-    Indicators, Phys2SigTarget, PhysicalDomain, PidClamp, SampleTimeSpec, Signal, SignalValue,
-    TransientWithBlocksStep, WaveAfter, WaveInterp, ADAPTIVE_STEP_HARD_CAP,
-    SAMPLE_PERIOD_BELOW_STEP,
+    simulate_transient_with_blocks_streamed,
 };
-pub use closed_loop::{sawtooth_carrier, simulate_closed_loop};
+#[allow(deprecated)]
+pub use closed_loop::simulate_closed_loop;
+pub use closed_loop::{
+    sawtooth_carrier, simulate_closed_loop_run, ClosedLoopCallbacks, ClosedLoopController,
+};
 pub use solve_location::{DeviceState, SolveLocation, SwitchConfiguration};
 pub use step_control::{AdaptiveConfig, TimeStep};
 
@@ -100,7 +110,7 @@ pub enum DaeError {
     /// stamp" class of error.
     Parse(String),
     /// A streaming `on_step` callback's own I/O failed (writing a CSV/raw row straight to a
-    /// file/stream as it's produced — see [`block_graph::simulate_transient_with_blocks_streamed`]).
+    /// file/stream as it's produced — see [`run_transient`]).
     /// Carries the formatted underlying `std::io::Error` as a string rather than the error type
     /// itself, since `DaeError` derives `PartialEq` and `io::Error` doesn't implement it.
     Io(String),
@@ -1484,7 +1494,7 @@ pub(crate) fn next_ringing_cooldown(
 }
 
 /// Solves one timestep, choosing between [`Scheme::Trapezoidal`] and [`Scheme::BackwardEuler`]
-/// the same lagging way [`simulate_transient`] and [`simulate_transient_with_ideal_switches`] both
+/// the same lagging way [`simulate_transient`] and [`simulate_transient_gated`] both
 /// need: `force_backward_euler` covers reasons known *before* solving (the very first step, a
 /// gate state that just changed, or an active [`RINGING_COOLDOWN_STEPS`] cooldown); a diode
 /// segment change and trapezoidal ringing (see [`is_ringing`]) are only detectable *after*
@@ -1570,18 +1580,31 @@ pub fn solve_dc_with_ideal_switches(
 /// the architecture's "backward Euler after a mode change" policy exists for, arguably more so
 /// than a diode's segment change, since it's a real switching event a PWM converter circuit
 /// will trigger constantly.
-#[allow(clippy::too_many_arguments)]
-pub fn simulate_transient_with_ideal_switches(
-    source: &str,
-    dialect: Dialect,
-    diodes: &BTreeMap<String, IdealDiode>,
-    ideal_switches: &BTreeMap<String, IdealSwitch>,
+///
+/// The run is a [`TransientRun`] (#189), as for [`run_transient`]; its blocks, gates and
+/// optional behaviours do not apply here, since `gate_signal` is what drives the switches.
+///
+/// # Panics
+///
+/// If `run.step` is not [`TimeStep::Fixed`], or `run` names blocks, gates, checkpoints or
+/// indicators. This engine steps at one fixed `dt` and its gates come from `gate_signal`, so
+/// either would be silently ignored, and a run that ignores what its caller asked for is worse
+/// than one that refuses it.
+pub fn simulate_transient_gated(
+    run: TransientRun<'_>,
     gate_signal: impl Fn(&str, f64) -> GateState,
-    shared_r_on: f64,
-    x_initial: Option<&[f64]>,
-    t_final: f64,
-    dt: f64,
 ) -> Result<Vec<(f64, OperatingPoint)>, DaeError> {
+    let dt = fixed_step_only(&run, "simulate_transient_gated");
+    let TransientRun {
+        source,
+        dialect,
+        diodes,
+        ideal_switches,
+        shared_r_on,
+        x_initial,
+        t_final,
+        ..
+    } = run;
     let states_at = |t: f64| -> BTreeMap<String, (IdealSwitch, GateState)> {
         ideal_switches
             .iter()
@@ -1693,6 +1716,55 @@ pub fn simulate_transient_with_ideal_switches(
         trace.push((t, point));
     }
     Ok(trace)
+}
+
+/// [`simulate_transient_gated`] with the run as a parameter list.
+#[deprecated(
+    since = "0.18.0",
+    note = "use `simulate_transient_gated(TransientRun::new(..).with_devices(..), gate_signal)` \
+            (#189)"
+)]
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_transient_with_ideal_switches(
+    source: &str,
+    dialect: Dialect,
+    diodes: &BTreeMap<String, IdealDiode>,
+    ideal_switches: &BTreeMap<String, IdealSwitch>,
+    gate_signal: impl Fn(&str, f64) -> GateState,
+    shared_r_on: f64,
+    x_initial: Option<&[f64]>,
+    t_final: f64,
+    dt: f64,
+) -> Result<Vec<(f64, OperatingPoint)>, DaeError> {
+    simulate_transient_gated(
+        TransientRun::new(source, dialect, t_final, TimeStep::Fixed(dt))
+            .with_devices(diodes, ideal_switches)
+            .shared_r_on(shared_r_on)
+            .x_initial(x_initial),
+        gate_signal,
+    )
+}
+
+/// The fixed `dt` of a run handed to one of the two fixed-step engines whose gates come from a
+/// closure, [`simulate_transient_gated`] and [`simulate_closed_loop_run`]. Panics, naming
+/// `engine`, on anything in `run` that engine would otherwise ignore.
+pub(crate) fn fixed_step_only(run: &TransientRun<'_>, engine: &str) -> f64 {
+    let TimeStep::Fixed(dt) = run.step else {
+        panic!("{engine} steps at a fixed dt; it was given {:?}", run.step);
+    };
+    assert!(
+        run.blocks.is_empty() && run.gates.is_empty(),
+        "{engine} drives its switches from a closure; it was given blocks or gates, which only \
+         `run_transient` reads"
+    );
+    assert!(
+        run.checkpoints.resume.is_none()
+            && run.checkpoints.every.is_none()
+            && !run.checkpoints.final_snapshot
+            && run.indicators.clamped.is_empty(),
+        "{engine} has no checkpoints and no indicators; only `run_transient` does"
+    );
+    dt
 }
 
 fn build_with_ideal_switches(
@@ -1859,7 +1931,7 @@ fn fold_and_solve_unlocated(
     // all) -- `system.evaluate` only ever substitutes a symbol actually present in an
     // expression tree, so passing every block's output here unconditionally is harmless; the
     // *only* symbols that can legitimately appear this way are a `BlockKind::Sig2Phys`
-    // converter's own name, since `simulate_transient_with_blocks` already
+    // converter's own name, since `run_transient` already
     // rejects any other block name appearing as a bare V/I source literal before any step runs
     // (see `DaeError::SourceNotSig2PhysicalConverter`).
     let mut base_values = BTreeMap::new();

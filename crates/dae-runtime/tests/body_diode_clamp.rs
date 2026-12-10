@@ -52,7 +52,7 @@
 //! bound as the step shrinks (81 kA at 0.05 ns here), which is a property of the model, not a
 //! defect, and says nothing about whether a node is clamped.
 
-use dae_runtime::{simulate_transient_with_ideal_switches, GateState, OperatingPoint};
+use dae_runtime::{simulate_transient_gated, GateState, OperatingPoint, TimeStep, TransientRun};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 use std::collections::BTreeMap;
@@ -111,16 +111,11 @@ fn run(dt: f64) -> Vec<(f64, OperatingPoint)> {
         .iter()
         .map(|name| (name.to_string(), switch))
         .collect();
-    simulate_transient_with_ideal_switches(
-        NETLIST,
-        Dialect::Ngspice,
-        &BTreeMap::new(),
-        &ideal_switches,
+    simulate_transient_gated(
+        TransientRun::new(NETLIST, Dialect::Ngspice, T_FINAL, TimeStep::Fixed(dt))
+            .with_devices(&BTreeMap::new(), &ideal_switches)
+            .shared_r_on(R_ON),
         gate_state,
-        R_ON,
-        None,
-        T_FINAL,
-        dt,
     )
     .expect("the three-leg bridge solves at every step size")
 }

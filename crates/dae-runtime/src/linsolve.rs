@@ -303,7 +303,7 @@ impl FactorCache {
 /// and an index that is merely stale still indexes: it would read some other unknown's voltage
 /// as a device's own terminal and report numbers for a device nobody drew. Rather than trust
 /// this struct's own rule, it validates against the orders it was derived from and rebuilds on
-/// a mismatch — which is what keeps [`crate::simulate_closed_loop`], the one caller that holds
+/// a mismatch — which is what keeps [`crate::simulate_closed_loop_run`], the one caller that holds
 /// its caches across a rebuilt system, correct rather than lucky.
 pub struct SystemCaches {
     /// Factorisations of `a_eff`, keyed on the matrix itself.

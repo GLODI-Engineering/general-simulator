@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 
 use dae_runtime::{
-    simulate_transient_with_blocks, BlockInstance, BlockKind, ConstValue, DaeError, GateBinding,
-    PhysicalDomain, Signal, TimeStep,
+    BlockInstance, BlockKind, ConstValue, DaeError, GateBinding, PhysicalDomain, Signal, TimeStep,
+    TransientRun,
 };
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
@@ -47,19 +47,12 @@ fn naming_a_raw_block_directly_is_rejected_before_any_step_runs() {
         },
     );
 
-    let err = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        1e-5,
-        TimeStep::Fixed(1e-6),
-    )
-    .unwrap_err();
+    let err = TransientRun::new(netlist, Dialect::Ngspice, 1e-5, TimeStep::Fixed(1e-6))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap_err();
 
     match err {
         DaeError::GateTargetNotSig2Voltage {
@@ -108,19 +101,12 @@ fn naming_a_domain_current_sig2phys_block_is_also_rejected() {
         },
     );
 
-    let err = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        1e-5,
-        TimeStep::Fixed(1e-6),
-    )
-    .unwrap_err();
+    let err = TransientRun::new(netlist, Dialect::Ngspice, 1e-5, TimeStep::Fixed(1e-6))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap_err();
 
     match err {
         DaeError::GateTargetNotSig2Voltage {
@@ -169,18 +155,11 @@ fn wrapping_the_same_block_in_a_domain_voltage_sig2phys_makes_it_work() {
 
     // Should simply succeed -- correctness of the resulting switching is already covered by
     // pwm_complement_gate.rs; this test is specifically about the enforcement gate passing.
-    let trace = simulate_transient_with_blocks(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &blocks,
-        &gates,
-        0.1,
-        None,
-        1e-5,
-        TimeStep::Fixed(1e-6),
-    )
-    .unwrap();
+    let trace = TransientRun::new(netlist, Dialect::Ngspice, 1e-5, TimeStep::Fixed(1e-6))
+        .with_devices(&diodes, &ideal_switches)
+        .with_blocks(&blocks, &gates)
+        .shared_r_on(0.1)
+        .trace()
+        .unwrap();
     assert!(!trace.is_empty());
 }

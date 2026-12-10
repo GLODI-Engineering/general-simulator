@@ -8,14 +8,17 @@
 //! discharging through the load, not real control (see that experiment's Conclusion and
 //! `gotchas/xyce-boost-pi-nonlinear-failure-integrator-windup.md` in that repo).
 //!
-//! This test checks that `simulate_closed_loop`'s two-sided conditional-integration
+//! This test checks that `simulate_closed_loop_run`'s two-sided conditional-integration
 //! anti-windup avoids that specific failure mode: unlike the documented case, gate switching
 //! must still be active near the end of the run, and the duty command must settle near the
 //! theoretical ideal continuous-conduction-mode value `D = 1 - Vin/Vref = 1 - 12/24 = 0.5`
 //! (not pinned at 0 or 1).
 
 use continuous_blocks::Pid;
-use dae_runtime::{sawtooth_carrier, simulate_closed_loop, GateState};
+use dae_runtime::{
+    sawtooth_carrier, simulate_closed_loop_run, ClosedLoopCallbacks, ClosedLoopController,
+    GateState, TimeStep, TransientRun,
+};
 use general_spice_core::Dialect;
 use pwl_devices::{IdealDiode, IdealSwitch};
 use std::collections::BTreeMap;
@@ -58,20 +61,19 @@ fn boost_pid_regulates_without_windup_collapse() {
     let dt = 1e-7;
     let t_final = 0.010; // 5 RC time constants (R*C = 50 * 100uF = 5ms), well past startup
 
-    let trace = simulate_closed_loop(
-        netlist,
-        Dialect::Ngspice,
-        &diodes,
-        &ideal_switches,
-        &controller,
-        move |_| reference,
-        measure,
-        pwm,
-        (0.0, 1.0),
-        0.01,
-        None,
-        t_final,
-        dt,
+    let trace = simulate_closed_loop_run(
+        TransientRun::new(netlist, Dialect::Ngspice, t_final, TimeStep::Fixed(dt))
+            .with_devices(&diodes, &ideal_switches)
+            .shared_r_on(0.01),
+        ClosedLoopController {
+            controller: &controller,
+            output_clamp: (0.0, 1.0),
+        },
+        ClosedLoopCallbacks {
+            reference: move |_| reference,
+            measure,
+            pwm,
+        },
     )
     .unwrap();
 
