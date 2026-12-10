@@ -167,6 +167,53 @@ fn checkpoint_every_without_an_output_path_is_rejected() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--checkpoint-every needs"));
 }
 
+/// `--mode dc` with a checkpoint flag is refused, not ignored (#229). The check used to sit
+/// inside the transient branch, so a DC run exited 0 with no checkpoint and no word.
+#[test]
+fn a_checkpoint_flag_in_dc_mode_is_refused_not_ignored() {
+    let dir = tempdir("dc");
+    let deck = dir.join("divider.cir");
+    std::fs::write(&deck, "V1 a 0 5\nR1 a b 1\nR2 b 0 1\n").unwrap();
+    let checkpoint = dir.join("ck.bin");
+    let events = dir.join("run.events.jsonl");
+    for flags in [
+        vec!["--checkpoint-out", checkpoint.to_str().unwrap()],
+        vec!["--resume", checkpoint.to_str().unwrap()],
+        vec![
+            "--checkpoint-out",
+            checkpoint.to_str().unwrap(),
+            "--checkpoint-every",
+            "1e-6",
+        ],
+    ] {
+        let mut args = vec![
+            deck.to_str().unwrap(),
+            "--mode",
+            "dc",
+            "--events",
+            events.to_str().unwrap(),
+        ];
+        args.extend_from_slice(&flags);
+        let output = run(&args);
+        assert!(!output.status.success(), "{flags:?} must be refused");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("a checkpoint only applies to --mode transient"),
+            "{flags:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let record: serde_json::Value =
+            serde_json::from_str(std::fs::read_to_string(&events).unwrap().trim()).unwrap();
+        assert_eq!(record["code"], "incompatible-flags", "{flags:?}");
+        assert!(!checkpoint.exists(), "{flags:?} wrote a checkpoint");
+    }
+    // The same deck without the flag still runs: the refusal is about the flag, not the deck.
+    assert!(run(&[deck.to_str().unwrap(), "--mode", "dc"])
+        .status
+        .success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn tempdir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "general-simulator-checkpoint-{tag}-{}",
