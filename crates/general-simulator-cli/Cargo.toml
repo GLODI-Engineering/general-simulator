@@ -32,7 +32,7 @@ cscript-ffi = { path = "../cscript-ffi", version = "0.17.0" }
 dae-runtime = { path = "../dae-runtime", version = "0.17.0" }
 pwl-devices = { path = "../pwl-devices", version = "0.17.0" }
 general-spice-core = { path = "../../../spice-lsp/servers/core", version = "0.1.0" }
-general-mna = { path = "../../../general-mna", version = "0.18.0" }
+general-mna = { path = "../../../general-mna", version = "0.19.0" }
 gsim-samples = { path = "../gsim-samples", version = "0.1.1" }
 gs-waveform-measurements = { path = "../../../gs-waveform-measurements", version = "0.1.0" }
 gsim-rules = { path = "../gsim-rules", version = "0.17.0" }
