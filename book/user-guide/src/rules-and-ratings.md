@@ -381,7 +381,11 @@ abandoned at step 0 (t = 1e-7 s): 'BAD' is not a finite number.
 It covers both the solved state and the block outputs. A non-finite **solved state** is caught
 one step earlier, by the engine itself: the run fails with `error: NonFiniteState: ...`, names
 the unknowns that went non-finite and the step, instant and switch configuration it happened
-in, leaves a `non-finite-state` record on the event stream, and still exits **4**. The
+in, leaves a `non-finite-state` record on the event stream, and still exits **4**. A circuit
+matrix that holds a non-finite entry — almost always a conducting ideal switch with `r_on = 0`,
+whose conductance $1/R_{on}$ is infinite — is refused before it is solved, as
+`error: NonFiniteMatrix: ...` with a `non-finite-matrix` record naming the unknown, and exits
+**4** too. The
 `FATAL ... .finite` line above is then what you see for a non-finite **block output**. A block output is the worse case: it is
 not part of the solution, so nothing else examines it, and next step it reaches the circuit
 through a gate or a source value. `sqrt` of a negative, `inv` of zero and `ln` of zero all

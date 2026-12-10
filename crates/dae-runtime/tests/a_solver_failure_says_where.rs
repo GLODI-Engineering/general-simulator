@@ -19,11 +19,19 @@
 //! DSW2 a 0 sw     the same
 //! ```
 //!
-//! With `r_on = 0` — *ideal* switches — a conducting switch is a zero-ohm branch, so closing
-//! both of them puts a short across `V1`. The node equation at `a` then determines nothing: the
-//! matrix is singular, which is one of the three causes the engine's own sentence already names.
-//! Before that instant both switches are their body diodes, blocking, and the circuit is an RC
-//! across a source, which solves.
+//! With $R_{on} = 10^{-15}\,\Omega$ a conducting switch is a short as far as the factorisation
+//! can tell, so closing both of them shorts `V1`. In the unknowns $(V(a), I(V1))$ the matrix is
+//! $\begin{pmatrix} 2/R_{on} + \ldots & 1 \\ 1 & 0 \end{pmatrix}$; eliminating the first column
+//! leaves the pivot $-R_{on}/2 \approx -5 \times 10^{-16}$, below the $10^{-12}$ pivot
+//! tolerance, so the matrix is singular at column 1 — one of the three causes the engine's own
+//! sentence already names. Before that instant both switches are their body diodes, blocking,
+//! and the circuit is an RC across a source, which solves.
+//!
+//! The on-resistance is tiny rather than zero on purpose. At $R_{on} = 0$ the stamp is
+//! $1/R_{on} = +\infty$, and since general-mna#110 the factorisation refuses that entry as
+//! non-finite before it can find the matrix singular, so the zero-ohm deck now fails as
+//! `non-finite-matrix` (#220, `a_non_finite_matrix_entry_is_its_own_failure.rs`) and is no
+//! longer a fixture for a *singular* matrix.
 //!
 //! The gate instant, $4.9995 \times 10^{-4}\,\text{s}$, is deliberately **between** two steps
 //! of the $\Delta t = 10^{-7}\,\text{s}$ grid rather than on one: a loop's accumulated `t`
@@ -42,12 +50,15 @@ use pwl_devices::{IdealDiode, IdealSwitch};
 const NETLIST: &str = "V1 a 0 5\nR1 a 0 10\nC1 a 0 1u\nDSW1 a 0 sw\nDSW2 a 0 sw";
 const DT: f64 = 1e-7;
 const GATE_INSTANT: f64 = 4.9995e-4;
+/// Small enough that the closed pair is a short to the factorisation, finite so that it is a
+/// *singular* matrix rather than an infinite entry; see the module doc.
+const R_ON: f64 = 1e-15;
 
 /// The run: both switches close at `GATE_INSTANT` and the source is shorted from there on.
 fn shorted_run() -> DaeError {
-    // `r_on = 0`: an ideal switch, which is what makes a closed one a short rather than a very
-    // small resistor. A body diode with `g_off = 0` blocks completely while the gate is off.
-    let switch = IdealSwitch::new(0.0, IdealDiode::new(0.0, -1e4, 0.0, 0.7, 1.0));
+    // `R_ON`: small enough to be a short to the factorisation (see the module doc). A body diode
+    // with `g_off = 0` blocks completely while the gate is off.
+    let switch = IdealSwitch::new(R_ON, IdealDiode::new(0.0, -1e4, 0.0, 0.7, 1.0));
     let ideal_switches =
         BTreeMap::from([("DSW1".to_string(), switch), ("DSW2".to_string(), switch)]);
     simulate_transient_with_ideal_switches(
@@ -62,7 +73,7 @@ fn shorted_run() -> DaeError {
                 GateState::Off
             }
         },
-        0.0,
+        R_ON,
         None,
         1e-3,
         DT,
@@ -168,7 +179,7 @@ fn the_record_carries_the_instant_a_consumer_branches_on() {
 /// report for one.
 #[test]
 fn an_operating_point_has_no_step_to_report() {
-    let switch = IdealSwitch::new(0.0, IdealDiode::new(0.0, -1e4, 0.0, 0.7, 1.0));
+    let switch = IdealSwitch::new(R_ON, IdealDiode::new(0.0, -1e4, 0.0, 0.7, 1.0));
     let error = dae_runtime::solve_dc_with_ideal_switches(
         NETLIST,
         Dialect::Ngspice,
@@ -177,7 +188,7 @@ fn an_operating_point_has_no_step_to_report() {
             ("DSW1".to_string(), (switch, GateState::On)),
             ("DSW2".to_string(), (switch, GateState::On)),
         ]),
-        0.0,
+        R_ON,
     )
     .expect_err("the same short, with no transient around it");
     assert!(error.location().is_none(), "{error}");

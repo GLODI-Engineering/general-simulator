@@ -11,7 +11,7 @@ reproducibility: full
 tags: [ideal-switch, pivoting, non-finite, mna]
 ---
 
-# GOTCHA-007 — `r_on = 0` stamps an infinite conductance, and whether you are told depends on the topology
+# GOTCHA-007 — `r_on = 0` stamps an infinite conductance, and whether you are told depended on the topology
 
 ## Symptom
 
@@ -70,8 +70,10 @@ Give an ideal switch a small but finite on-resistance — $R_{on} = 10^{-6}\,\Om
 $0$ — unless the deck is *deliberately* probing the singular case. The series deck above then
 solves, with a very large current, which is the physically honest answer to shorting a source.
 
-`r_on = 0` is still useful on purpose: `crates/dae-runtime/tests/a_solver_failure_says_where.rs`
-uses the parallel form precisely because it is the one deliberate singular circuit in the suite.
+`r_on = 0` is no longer a way to build a deliberately *singular* circuit: since #220 it fails as
+`non-finite-matrix` in both topologies (see Prevention). `crates/dae-runtime/tests/
+a_solver_failure_says_where.rs` uses $R_{on} = 10^{-15}\,\Omega$ instead, which leaves the
+elimination a pivot of about $-R_{on}/2$, below the $10^{-12}$ tolerance.
 
 ## Prevention
 
@@ -83,18 +85,22 @@ exits `4` for it and writes no row for that step. Pinned by
 `crates/dae-runtime/tests/a_non_finite_state_is_a_failure.rs` and, through the real binary, by
 `diagnostics_cli.rs`'s `a_run_whose_state_went_non_finite_fails_and_says_which_unknowns`.
 
-The series and parallel decks still fail with **different codes** — `non-finite-state` and
-`linear` — but both now fail, and both are located. That is the honest outcome: the elimination
-really does reach the two states by different arithmetic.
+[general-mna#110](https://github.com/GLODI-Engineering/general-mna/issues/110) then fixed the
+pivot search itself: `general_mna::factor` refuses a `NaN` or infinite candidate as
+`FactorError::NonFinite { column, row }` instead of ranking it. This repository reports that as
+`DaeError::NonFiniteMatrix`, code `non-finite-matrix`
+([#220](https://github.com/GLODI-Engineering/general-simulator/issues/220)), located like the
+others and naming the unknown of the column the entry was met in. The infinity is a pivot
+candidate in **both** decks, so the series and parallel forms of the mistake now fail with the
+same code — they used to be `non-finite-state` and `linear` — before any `NaN` or exact zero is
+computed. Pinned by `crates/dae-runtime/tests/a_non_finite_matrix_entry_is_its_own_failure.rs`
+and `diagnostics_cli.rs`'s `a_run_whose_matrix_met_an_infinite_entry_fails_and_says_which_unknown`.
 
-What is **not** fixed here is the pivot search itself, because it lives in `general-mna`
-(`factor.rs`'s `max_by(total_cmp)`), a read-only sibling repository from this one; that is
-[general-mna#110](https://github.com/GLODI-Engineering/general-mna/issues/110). The state
-check is a sound backstop for it in the `NaN` case: a `NaN` pivot makes its own unknown
-$x_k = (y_k - \ldots)/\text{NaN}$ non-finite, so a factorisation that chose one can never return
-an all-finite state. This repository's own elimination, `continuous-blocks`'
-`state_space::dense_solve`, had the same search and now refuses a non-finite candidate before
-ranking one.
+The state check stays as the backstop for what a factorisation cannot see: a matrix it accepted
+whose solve still overflowed (`a_non_finite_state_is_a_failure.rs` pins it with a
+$10^{308}\,\text{A}$ source into $10^{10}\,\Omega$). This repository's own elimination,
+`continuous-blocks`' `state_space::dense_solve`, had the same search and refuses a non-finite
+candidate before ranking one since #199.
 
 ## References
 
@@ -105,6 +111,9 @@ ranking one.
 - general-simulator#187 (a solve failure says where) and #199 (the missing non-finite check).
 
 ## History
+
+- 2026-12-10: general-mna#110 refuses a non-finite pivot candidate; #220 reports it as
+  `non-finite-matrix`, so both decks now fail with one code at the factorisation.
 
 - 2026-12-09: The `NaN` half made a located failure (#199); `dense_solve` in
   `continuous-blocks` no longer chooses a non-finite pivot.

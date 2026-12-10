@@ -449,6 +449,7 @@ pub fn variant_path(error: &DaeError) -> &'static str {
         DaeError::InitialCondition(_) => "InitialCondition",
         DaeError::Evaluate(_) => "Evaluate",
         DaeError::Linear(_) => "Linear",
+        DaeError::NonFiniteMatrix { .. } => "NonFiniteMatrix",
         DaeError::Lcp(inner) => match inner {
             LcpError::RayTermination { .. } => "Lcp(RayTermination)",
             LcpError::MaxIterationsExceeded { .. } => "Lcp(MaxIterationsExceeded)",
@@ -655,6 +656,25 @@ fn dae_known(error: &DaeError) -> Known {
             "linear",
             nowhere(),
             fields([("pivot_column", json!(inner.pivot_column))]),
+        ),
+        // Its own code rather than `linear` (#220): the matrix is not singular, and a consumer
+        // branching on `linear` would point the user at a floating node. The column is the
+        // same coordinate `linear`'s `pivot_column` is, and `unknown` is its name in the deck;
+        // `row` is the working matrix's, after earlier row swaps, so it is kept for whoever
+        // debugs the factorisation rather than for a reader of the deck. Step, instant and
+        // switch set arrive through `AtStep`.
+        DaeError::NonFiniteMatrix {
+            column,
+            row,
+            unknown,
+        } => known(
+            "non-finite-matrix",
+            nowhere(),
+            fields([
+                ("column", json!(column)),
+                ("row", json!(row)),
+                ("unknown", json!(unknown)),
+            ]),
         ),
         // One code, three reasons. The reason is a field rather than a code of its own because
         // the three share one fix: look at the switch configuration at that instant. Which
@@ -1394,6 +1414,24 @@ mod tests {
             d.when.is_none(),
             "no step was attached, so there is no instant to report"
         );
+    }
+
+    #[test]
+    fn a_non_finite_matrix_entry_is_its_own_code_and_names_its_unknown() {
+        // Not `linear` (#220): a consumer branching on that code would send the user looking
+        // for a floating node in a circuit whose matrix holds an infinite conductance.
+        let error = DaeError::NonFiniteMatrix {
+            column: 2,
+            row: 3,
+            unknown: "V(m)".to_string(),
+        };
+        let d = Diagnostic::from_dae_error(&error);
+        assert_eq!(d.code, "non-finite-matrix");
+        assert_eq!(d.fields["column"], json!(2));
+        assert_eq!(d.fields["row"], json!(3));
+        assert_eq!(d.fields["unknown"], json!("V(m)"));
+        assert_eq!(variant_path(&error), "NonFiniteMatrix");
+        assert!(d.when.is_none());
     }
 
     #[test]

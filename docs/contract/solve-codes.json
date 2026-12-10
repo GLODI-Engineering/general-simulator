@@ -49,6 +49,7 @@
         "lcp",
         "linear",
         "non-finite-block-output",
+        "non-finite-matrix",
         "non-finite-state",
         "oct-block-does-not-support-adaptive-step",
         "oct-block-missing-required-file",
