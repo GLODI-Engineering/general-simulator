@@ -202,11 +202,13 @@ fn an_unreadable_netlist_is_a_parse_record_not_a_solve_one() {
 /// A short that appears in the middle of a run, through the real binary: the record carries the
 /// step, the instant and the two switches that were conducting (#187).
 ///
-/// Two ideal switches (`r_on = 0`) across one ideal source, both gated from the same
+/// Two ideal switches (`r_on=1e-15`) across one ideal source, both gated from the same
 /// `kind=filewave` card whose capture steps from $0$ to $1$ at
 /// $4.995 \times 10^{-4}\,\text{s}$ with `interp=hold`. Before that the switches are their
 /// body diodes, blocking, and the deck is an RC across a source; from the first step at or past
-/// it they are two zero-ohm branches across `V1`, and the node equation determines nothing.
+/// it they short `V1`, and the elimination is left a pivot of about $-R_{on}/2$, below the
+/// $10^{-12}$ tolerance: a singular matrix. Not `r_on=0`, which stamps $+\infty$ and has failed
+/// as `non-finite-matrix` since general-mna#110 (#220).
 ///
 /// With $\Delta t = 10^{-6}\,\text{s}$ the first such step is
 /// $\lceil 4.995 \times 10^{-4} / 10^{-6} \rceil = 500$ counting from one, index 499 counting
@@ -217,7 +219,7 @@ fn an_unreadable_netlist_is_a_parse_record_not_a_solve_one() {
 fn a_run_that_died_in_the_solver_records_which_step_and_which_switches() {
     let capture = scratch("gate_edge.csv");
     fs::write(&capture, "t,g\n0,0\n4.995e-4,1\n").expect("writing the gate capture");
-    let switch = "r_on=0 body_g_breakdown=0 body_v_breakdown=-100 body_g_off=0 body_v_f=0.7 \
+    let switch = "r_on=1e-15 body_g_breakdown=0 body_v_breakdown=-100 body_g_off=0 body_v_f=0.7 \
                   body_g_on=1 gate=block ctrl=ONGATE";
     let netlist = write(
         "shorted_source.cir",
@@ -286,15 +288,17 @@ fn a_run_that_died_in_the_solver_records_which_step_and_which_switches() {
 }
 
 /// The *series* form of the same mistake, through the real binary: two ideal switches in series
-/// across an ideal source give $\infty - \infty = \text{NaN}$ rather than a zero pivot, and
-/// before #199 the run wrote a `NaN` column and exited zero (GOTCHA-007).
+/// across an ideal source. Before #199 the elimination computed $\infty - \infty = \text{NaN}$,
+/// and the run wrote a `NaN` column and exited zero (GOTCHA-007); from #199 the state check
+/// caught it. Since general-mna#110 the factorisation refuses the infinite entry itself, and
+/// the run fails as `non-finite-matrix`, with the exit code the deck already had (#220).
 ///
 /// Same gate edge and grid as the parallel case above, so the first failing step is again index
 /// 499 at $t = 5 \times 10^{-4}\,\text{s}$. The body diodes leak, `body_g_off=1e-9`, because
 /// with $g_{off} = 0$ the node between two *open* switches floats and the run would fail as a
 /// singular matrix on its first step instead.
 #[test]
-fn a_run_whose_state_went_non_finite_fails_and_says_which_unknowns() {
+fn a_run_whose_matrix_met_an_infinite_entry_fails_and_says_which_unknown() {
     let capture = scratch("series_gate_edge.csv");
     fs::write(&capture, "t,g\n0,0\n4.995e-4,1\n").expect("writing the gate capture");
     let switch = "r_on=0 body_g_breakdown=0 body_v_breakdown=-100 body_g_off=1e-9 body_v_f=0.7 \
@@ -328,7 +332,7 @@ fn a_run_whose_state_went_non_finite_fails_and_says_which_unknowns() {
         out.status.code(),
         Some(4),
         "a NaN waveform is not a successful run; 4 is the documented code for a run abandoned \
-         because its state went non-finite\n{stderr}"
+         for a non-finite value\n{stderr}"
     );
     // The NaN row is not written: the step that went non-finite is the failure, not a sample.
     assert!(
@@ -336,13 +340,13 @@ fn a_run_whose_state_went_non_finite_fails_and_says_which_unknowns() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    assert!(stderr.contains("error: NonFiniteState: "), "{stderr}");
+    assert!(stderr.contains("error: NonFiniteMatrix: "), "{stderr}");
 
     let records = diagnostics(&events);
     assert_eq!(records.len(), 1, "{records:?}");
     let record = &records[0];
     assert_eq!(record["stage"], "solve");
-    assert_eq!(record["code"], "non-finite-state");
+    assert_eq!(record["code"], "non-finite-matrix");
     assert_eq!(record["when"]["step"], 499);
     assert!(
         (record["when"]["time"].as_f64().unwrap() - 5e-4).abs() < 1e-12,
@@ -352,12 +356,50 @@ fn a_run_whose_state_went_non_finite_fails_and_says_which_unknowns() {
         record["fields"]["conducting"],
         serde_json::json!(["DSW1", "DSW2"])
     );
+    assert_eq!(record["fields"]["column"], 0, "{record}");
+    assert_eq!(record["fields"]["unknown"], "V(a)", "{record}");
     assert!(
-        record["fields"]["unknowns"]
-            .as_array()
-            .is_some_and(|names| names.contains(&serde_json::json!("V(m)"))),
-        "{record}"
+        stderr.contains(record["message"].as_str().expect("a message is a string")),
+        "{stderr}\n{record}"
     );
+}
+
+/// What the state check still catches through the real binary, now that the zero-ohm decks fail
+/// at the factorisation (#220): a matrix it accepted whose solve overflowed. With
+/// $C/\Delta t = 10\,\text{S}$ the backward-Euler first step gives $V_0 \approx 10^{307}$, and
+/// the first trapezoidal step's right-hand side, $(I_n + I_{n+1})/2$ with $I = 10^{308}$, is
+/// already past the largest `f64` -- so step 1, at $t = 2 \times 10^{-7}\,\text{s}$.
+#[test]
+fn a_run_whose_state_went_non_finite_fails_and_says_which_unknowns() {
+    let netlist = write("overflow.cir", "I1 0 a 1e308\nR1 a 0 1e10\nC1 a 0 1u\n");
+    let events = scratch("overflow.events.jsonl");
+    let _ = fs::remove_file(&events);
+    let out = run(&[
+        netlist.to_str().unwrap(),
+        "--mode",
+        "transient",
+        "--tfinal",
+        "1e-5",
+        "--dt",
+        "1e-7",
+        "--events",
+        events.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "{stderr}");
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("inf"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(stderr.contains("error: NonFiniteState: "), "{stderr}");
+
+    let records = diagnostics(&events);
+    assert_eq!(records.len(), 1, "{records:?}");
+    let record = &records[0];
+    assert_eq!(record["code"], "non-finite-state");
+    assert_eq!(record["when"]["step"], 1, "{record}");
+    assert_eq!(record["fields"]["unknowns"], serde_json::json!(["V(a)"]));
     assert!(
         stderr.contains(record["message"].as_str().expect("a message is a string")),
         "{stderr}\n{record}"

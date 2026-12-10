@@ -19,6 +19,28 @@ pub struct SingularMatrix {
     pub pivot_column: usize,
 }
 
+/// A pivot search met a `NaN` or infinite entry, so the matrix was refused rather than factored.
+///
+/// Not a [`SingularMatrix`]: nothing here says a node is undetermined. The matrix holds an
+/// entry that is not a number at all, almost always an infinite admittance -- a closed ideal
+/// switch stamped as $1/R_{on}$ at $R_{on} = 0$ (GOTCHA-007). Before `general-mna` refused it
+/// (general-mna#110), a `NaN` candidate *won* the pivot search, passed the tolerance test, and
+/// the elimination completed with every unknown `NaN`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NonFiniteEntry {
+    /// The column whose pivot search met the entry: the index of the unknown it belongs to.
+    pub column: usize,
+    /// The row of the working matrix, after any earlier row swaps, the entry sat in.
+    pub row: usize,
+}
+
+/// Why the fold's matrix could not be factored: the two ways `general-mna` refuses one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactorFailure {
+    Singular(SingularMatrix),
+    NonFinite(NonFiniteEntry),
+}
+
 /// Solves `a * x = b` for `x`. `a` must be square.
 /// The pivot magnitude below which a column is treated as having no pivot.
 ///
@@ -32,15 +54,23 @@ pub const PIVOT_TOLERANCE: f64 = 1e-12;
 /// `dense_solve` eliminates per right-hand side and keeps nothing, which is the wrong shape for
 /// `fold_and_solve`: it holds one matrix and `d + 1` columns. This returns the factorisation, so
 /// the elimination happens once and each column costs two triangular sweeps.
-pub fn factor_once(a: &Matrix<f64>) -> Result<general_mna::Factored, SingularMatrix> {
+///
+/// The match below has no wildcard on purpose: a new way for `general-mna` to refuse a matrix
+/// is a compile error here until someone decides what it means to a user (#220).
+pub fn factor_once(a: &Matrix<f64>) -> Result<general_mna::Factored, FactorFailure> {
     general_mna::factor(a, PIVOT_TOLERANCE).map_err(|e| match e {
-        general_mna::FactorError::Singular { column } => SingularMatrix {
+        general_mna::FactorError::Singular { column } => FactorFailure::Singular(SingularMatrix {
             pivot_column: column,
-        },
+        }),
+        general_mna::FactorError::NonFinite { column, row } => {
+            FactorFailure::NonFinite(NonFiniteEntry { column, row })
+        }
         // `fold_and_solve` builds `a_eff` square by construction, so this cannot arise there;
         // reported as column 0 rather than panicking, because a target that grows a new caller
         // should get an error it can handle rather than an abort.
-        general_mna::FactorError::NotSquare { .. } => SingularMatrix { pivot_column: 0 },
+        general_mna::FactorError::NotSquare { .. } => {
+            FactorFailure::Singular(SingularMatrix { pivot_column: 0 })
+        }
     })
 }
 
@@ -60,7 +90,35 @@ mod tests {
     #[test]
     fn reports_singular_matrix() {
         let a = Matrix::from_vec(2, 2, vec![1.0, 1.0, 2.0, 2.0]).unwrap();
-        assert!(factor_once(&a).is_err());
+        assert!(matches!(
+            factor_once(&a),
+            Err(FactorFailure::Singular(SingularMatrix { .. }))
+        ));
+    }
+
+    #[test]
+    fn an_infinite_entry_is_refused_as_non_finite_not_as_singular() {
+        // The series half of GOTCHA-007 in two unknowns: an infinite conductance in the first
+        // column. A magnitude search would choose it, and dividing by it makes every multiplier
+        // exactly zero; `general-mna` now refuses it instead (general-mna#110), and the refusal
+        // must reach the caller as its own kind, not as a singular matrix.
+        let a = Matrix::from_vec(2, 2, vec![f64::INFINITY, 1.0, 1.0, 3.0]).unwrap();
+        assert_eq!(
+            factor_once(&a).err(),
+            Some(FactorFailure::NonFinite(NonFiniteEntry {
+                column: 0,
+                row: 0
+            }))
+        );
+    }
+
+    #[test]
+    fn a_nan_entry_is_refused_as_non_finite() {
+        let a = Matrix::from_vec(2, 2, vec![2.0, 1.0, 1.0, f64::NAN]).unwrap();
+        assert!(matches!(
+            factor_once(&a),
+            Err(FactorFailure::NonFinite(NonFiniteEntry { column: 1, .. }))
+        ));
     }
 
     fn m3(values: &[f64]) -> Matrix<f64> {
@@ -188,7 +246,7 @@ impl FactorCache {
     const CAPACITY: usize = 2;
 
     /// The factorisation of `a`, reusing a held one when `a` is the matrix it came from.
-    pub fn factor(&mut self, a: &Matrix<f64>) -> Result<&general_mna::Factored, SingularMatrix> {
+    pub fn factor(&mut self, a: &Matrix<f64>) -> Result<&general_mna::Factored, FactorFailure> {
         if let Some(hit) = self.entries.iter().position(|(held, _)| held == a) {
             // Most-recently-used last, so the eviction below drops the colder of the two.
             let entry = self.entries.remove(hit);

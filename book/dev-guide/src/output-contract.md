@@ -97,7 +97,7 @@ An exit code, and stderr for the human-readable part.
 | `1` | the run failed — bad arguments, an unreadable netlist, a solver error | no |
 | `2` | finished, and a rule of severity `error` or `fatal` fired | **yes** |
 | `3` | a rule ended the run early, cleanly: the current step finished, every file was flushed | **yes, up to the stop** |
-| `4` | the solved state went non-finite and the run was abandoned | no |
+| `4` | the solved state, or the circuit matrix it is solved from, went non-finite and the run was abandoned | no |
 
 The three distinctions that matter to a consumer:
 
@@ -430,6 +430,12 @@ and a displayer has an instant to mark. `code` is unchanged, `where` is unchange
 consumer that never reads `when` is unaffected — which is why this was an optional-field
 addition rather than a `schema_version` bump.
 
+That example was built with $R_{on} = 0$. Since
+[#220](https://github.com/GLODI-Engineering/general-simulator/issues/220) the same deck fails
+earlier, as [`non-finite-matrix`](#a-non-finite-matrix-entry-is-its-own-code); the record above
+is what a short with a tiny but finite on-resistance gives, and the location fields are the same
+for either code.
+
 ### A non-finite state is a located failure, not a result
 
 [#199](https://github.com/GLODI-Engineering/general-simulator/issues/199). The linear solve does
@@ -460,6 +466,13 @@ it, the code a run abandoned for a non-finite value already had, and writes no r
 that went non-finite. Its own per-row check stays, and is now what catches a non-finite **block
 output**, which is not part of the solved state.
 
+Since [#220](https://github.com/GLODI-Engineering/general-simulator/issues/220) the zero-ohm
+decks above no longer reach this check: the factorisation refuses their infinite entry first,
+as [`non-finite-matrix`](#a-non-finite-matrix-entry-is-its-own-code). The check stays as the
+backstop for a matrix the factorisation *accepted* whose solve still overflowed — a
+$10^{308}\,\text{A}$ source into $10^{10}\,\Omega$ gives $V = 10^{318}$, past the largest
+`f64` — so its sentence now names an overflow as the usual cause.
+
 The check is one pass of `order` comparisons per fold. Measured with `--features probe_phases`
 inside the changed region, on `benches/three_leg_bridge.cir` (order 12, six devices, $2 \times
 10^{5}$ steps): `finite` $\approx 5\,\text{ms}$ beside an unchanged `x0` — one triangular
@@ -470,6 +483,36 @@ Two limits, stated rather than implied. A device in no known state is **omitted*
 step of a run has no previous segments to read, and a gate edge rebuilds the device set, so
 there are failures whose `conducting` list is shorter than the deck. And a failure raised
 outside any step carries no `when` at all — an operating point is not step zero of anything.
+
+### A non-finite matrix entry is its own code
+
+[#220](https://github.com/GLODI-Engineering/general-simulator/issues/220), the consumer half of
+[general-mna#110](https://github.com/GLODI-Engineering/general-mna/issues/110). `general-mna`'s
+pivot search used to rank a `NaN` or infinite candidate like any other — and since
+`f64::total_cmp` orders `NaN` above infinity, it chose it. It now refuses one, as
+`FactorError::NonFinite { column, row }`, before the elimination can turn an infinity into a
+`NaN` or into exact zeros. This engine reports that refusal as `DaeError::NonFiniteMatrix`, code
+`non-finite-matrix`, raised inside the fold and so located exactly as above:
+
+```json
+{"record":"diagnostic","stage":"solve","code":"non-finite-matrix","severity":"error",
+ "when":{"time":5.0e-4,"step":4999},
+ "fields":{"column":0,"row":0,"unknown":"V(a)","conducting":["DSW1","DSW2"],
+           "blocking":[],"gated_on":["DSW1","DSW2"]},
+ "message":"the circuit matrix holds a non-finite entry (NaN or infinity) at column 0, the unknown `V(a)`: an infinite conductance reached it, usually a conducting zero-valued resistance (an ideal switch with `r_on = 0`, or a zero-ohm resistor); give it a small finite value instead -- at t = 5.000000e-4 s, step 4999, DSW1 and DSW2 were conducting and nothing was blocking"}
+```
+
+Its own code rather than `linear`, because the matrix is not singular and `linear`'s sentence
+sends the reader looking for a floating node or a shorted source; and rather than
+`non-finite-state`, because no state was solved. `fields.column` is the same coordinate as
+`linear`'s `pivot_column`, the index of an unknown — partial pivoting swaps rows, never columns
+— and `fields.unknown` is that unknown's name in the deck. `fields.row` is the working matrix's
+row after earlier swaps, kept for whoever debugs the factorisation rather than for a reader of
+the deck.
+
+Both forms of GOTCHA-007 now fail with this one code: two zero-ohm switches in series, which used
+to reach `non-finite-state`, and two in parallel, which used to be `linear`. The infinity is a
+pivot candidate in both. The CLI exits `4`, the code the series deck already had.
 
 ### A non-finite block output is its own code
 

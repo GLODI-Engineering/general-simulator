@@ -59,7 +59,7 @@ use general_mna::{
 use general_spice_core::ast::Statement;
 use general_spice_core::Dialect;
 use lcp_solver::LcpError;
-use linsolve::{SingularMatrix, SystemCaches};
+use linsolve::{FactorFailure, NonFiniteEntry, SingularMatrix, SystemCaches};
 use pwl_devices::{IdealDiode, IdealSwitch};
 use step_context::{StepContext, NO_BLOCK_OUTPUTS, NO_GATES};
 
@@ -123,6 +123,25 @@ pub enum DaeError {
     InitialCondition(InitialStateError),
     Evaluate(EvaluationError),
     Linear(SingularMatrix),
+    /// The circuit matrix holds a `NaN` or infinite entry, met by the pivot search in
+    /// `column`, so it was refused rather than factored (#220, general-mna#110).
+    ///
+    /// Not [`DaeError::Linear`], because the matrix is not singular and none of that sentence's
+    /// causes apply: an entry is not a number. The usual source is an infinite admittance, a
+    /// conducting zero-valued resistance stamped as $1/R = +\infty$ -- an ideal switch with
+    /// `r_on = 0`, or a zero-ohm resistor (GOTCHA-007). This is the factorisation catching
+    /// what [`DaeError::NonFiniteState`] otherwise caught after the fact: before
+    /// `general-mna` refused such a pivot, the series form of that mistake completed the
+    /// elimination on a `NaN` pivot and returned a `NaN` state.
+    ///
+    /// `unknown` is the deck's own name for the unknown `column` belongs to; `row` is the row
+    /// of the working matrix, after the elimination's earlier row swaps, the entry sat in.
+    /// Located by [`DaeError::AtStep`] like every other solve failure.
+    NonFiniteMatrix {
+        column: usize,
+        row: usize,
+        unknown: String,
+    },
     Lcp(LcpError),
     UnknownDiodeInput(String),
     /// A [`block_graph::BlockInstance`]'s input, or a [`block_graph::GateBinding`], names a
@@ -429,6 +448,11 @@ pub enum DaeError {
     /// Raised at the end of the fold, so it is located by [`DaeError::AtStep`] like every other
     /// solve failure: the step, the instant and the switch configuration come with it
     /// (general-simulator#199).
+    ///
+    /// Since `general-mna` refuses a non-finite pivot (general-mna#110), the zero-ohm decks
+    /// above fail earlier, as [`DaeError::NonFiniteMatrix`] (#220). This check stays as the
+    /// backstop for what the factorisation cannot see: a matrix it accepted whose solve still
+    /// overflowed, such as a large source across a large resistance.
     NonFiniteState {
         unknowns: Vec<String>,
     },
@@ -621,6 +645,15 @@ impl std::fmt::Display for DaeError {
                 "the circuit matrix is singular at column {pivot_column}: some node or branch \
                  is not determined by the netlist (a floating node, a shorted voltage source, \
                  or two inductors in series with no path to ground)"
+            ),
+            DaeError::NonFiniteMatrix {
+                column, unknown, ..
+            } => write!(
+                f,
+                "the circuit matrix holds a non-finite entry (NaN or infinity) at column \
+                 {column}, the unknown `{unknown}`: an infinite conductance reached it, usually \
+                 a conducting zero-valued resistance (an ideal switch with `r_on = 0`, or a \
+                 zero-ohm resistor); give it a small finite value instead"
             ),
             // The three sentences differ in what a reader should do next, which is why the
             // pivot count and the before/after of a ray termination are in the sentence and
@@ -874,10 +907,9 @@ impl std::fmt::Display for DaeError {
                 let names: Vec<&str> = unknowns.iter().map(String::as_str).collect();
                 write!(
                     f,
-                    "the solved state is not finite: {} -- usually a zero-valued resistance (an \
-                     ideal switch with `r_on = 0`, or a zero-ohm resistor) in series with \
-                     another one, which stamps an infinite conductance; give it a small \
-                     finite value instead",
+                    "the solved state is not finite: {} -- the circuit matrix was accepted, \
+                     so the solve itself overflowed, usually because a source or a gain is \
+                     large enough that an unknown exceeds the floating-point range",
                     were(&names, "NaN or infinite")
                 )
             }
@@ -1969,7 +2001,24 @@ fn fold_and_solve_unlocated(
     probe::add(&probe::AEFF, _aeff_start.elapsed());
     #[cfg(feature = "probe_phases")]
     let _factor_start = std::time::Instant::now();
-    let factored = caches.factors.factor(&a_eff).map_err(DaeError::Linear)?;
+    let factored = caches
+        .factors
+        .factor(&a_eff)
+        .map_err(|failure| match failure {
+            FactorFailure::Singular(singular) => DaeError::Linear(singular),
+            // `a_eff`'s columns are the system's unknowns, in order -- partial pivoting swaps rows,
+            // never columns -- so the column names the unknown. The fallback cannot be reached for
+            // that reason, and is a name rather than a panic so a failure stays a failure.
+            FactorFailure::NonFinite(NonFiniteEntry { column, row }) => DaeError::NonFiniteMatrix {
+                column,
+                row,
+                unknown: system
+                    .unknowns
+                    .get(column)
+                    .cloned()
+                    .unwrap_or_else(|| format!("column {column}")),
+            },
+        })?;
     #[cfg(feature = "probe_phases")]
     probe::add(&probe::FACTOR, _factor_start.elapsed());
     #[cfg(feature = "probe_phases")]

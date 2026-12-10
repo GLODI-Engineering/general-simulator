@@ -397,10 +397,12 @@ struct Failure {
     /// record so the stream reads in the order things happened.
     notes: Vec<diagnostic::Diagnostic>,
     events: Option<PathBuf>,
-    /// The process status. `1` for every failure but one: a solved state that went non-finite
+    /// The process status. `1` for every failure but two: a solved state that went non-finite
     /// keeps `exit::NOT_FINITE`, the code a run abandoned for a non-finite value has always
     /// returned, now that the engine raises it as a failure rather than this binary noticing
-    /// it in a row (#199).
+    /// it in a row (#199); and so does a circuit matrix the factorisation refused for a
+    /// non-finite entry (#220), which is the same deck that used to reach the state check, now
+    /// caught one stage earlier.
     code: u8,
 }
 
@@ -431,7 +433,9 @@ impl Failure {
             notes: Vec::new(),
             events,
             code: match error.unlocated() {
-                DaeError::NonFiniteState { .. } => exit::NOT_FINITE,
+                DaeError::NonFiniteState { .. } | DaeError::NonFiniteMatrix { .. } => {
+                    exit::NOT_FINITE
+                }
                 _ => 1,
             },
         }
@@ -549,7 +553,8 @@ mod exit {
     pub const RULE_ERROR: u8 = 2;
     /// A rule ended the run.
     pub const STOPPED_BY_RULE: u8 = 3;
-    /// The solved state went non-finite and the run was abandoned.
+    /// The solved state, or the circuit matrix it is solved from, went non-finite and the run
+    /// was abandoned.
     ///
     /// Its own code rather than `STOPPED_BY_RULE`, because the two mean opposite things to
     /// whatever reads them: 3 is a rule doing its job on a run that behaved as the deck said
