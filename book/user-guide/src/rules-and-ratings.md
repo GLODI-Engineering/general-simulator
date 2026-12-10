@@ -103,6 +103,10 @@ R_path  kind=rule type=required_path switches=DSH,DSL current=I(L1) i_min=1
 `switch_timing`, `rate_of_change`, `body_diode`, `commutation_order` or `per_period`.
 The first four take a `target=` naming any column the CSV has — a node voltage `V(node)`, a
 branch current `I(element)`, a voltage across a pair `V(p,n)`, or a block output by its own name.
+Two quantities are computed rather than read from a column, and any rule that takes a
+`target=` accepts them: a switch's or diode's conduction loss `P_cond(NAME)` (see
+[Losses](losses.md)), and whether a block is clamping, `clamped(NAME)` (see
+[below](#clampedname-a-controller-held-on-its-limit)).
 
 `forbidden_state` and `required_path` are the multi-component rules: they are about a
 *relationship* between switches rather than a quantity.
@@ -282,6 +286,64 @@ One number worth expecting: on a sampled square wave the transition between two 
 interpolates linearly through zero, and its contribution is exactly nothing — so a 60/40
 asymmetric square wave of ±10 V integrates to $1.9\,T$ rather than $2\,T$ volt-seconds. That
 is a property of the samples, not of the accumulator.
+
+### `clamped(NAME)`: a controller held on its limit
+
+```text
+PI    kind=pid in=ERR kp=10 ki=10000 kd=0 n=100 clamp_lo=0 clamp_hi=5
+CLAMP kind=rule type=per_period target=clamped(PI) measure=mean period=5m max=0.8 \
+      severity=error
+```
+
+A saturation touched at a peak each cycle is normal. A controller sitting on its limit for most
+of the run is not controlling anything, and its waveform looks stable precisely because the loop
+is open in effect. Nothing about a single sample says which of the two a run is, so the check
+is about *how long*, over a window you choose.
+
+`clamped(NAME)` is a quantity, $c_k \in \{0, 1\}$ on step $k$:
+
+$$c_k = \begin{cases} 1 & \text{if the block's output differs from its unclamped value} \\ 0 & \text{otherwise} \end{cases}$$
+
+| `NAME` is a | $c_k = 1$ when |
+|---|---|
+| `kind=saturation` | the input is past $\pm$`limit` |
+| `kind=limit` | `in1` is outside the span of `in2` and `in3` |
+| `kind=pid` | the anti-windup clamp acted: the step that would have pushed the output further past `clamp_lo`/`clamp_hi` was refused and the output clamped |
+| `kind=discretepid` | the same, decided at each sample and held with the output until the next |
+
+For a vector input to a `saturation` or `limit`, $c_k = 1$ when any element is clamped.
+
+The mean of a 0/1 quantity over a window is the fraction of that window it spent at 1:
+
+$$\frac{1}{T} \int_{t}^{t+T} c \, \mathrm{d}t$$
+
+So `measure=mean max=0.8` is "clamped for more than 80% of any period", with the period stated
+(`period=`) or synchronised to a switch (`sync=`), exactly as for any other `per_period` card. For
+a control loop the right window is a few loop time constants, not a switching period: a PI
+output can rail for a whole switching period during every normal transient.
+
+Run on the deck above (a PI around a plant $1 / (10^{-3} s + 1)$), with a reference of 10 the
+plant can never get there, because its output is at most the clamp's 5, and every window
+reports:
+
+```text
+[5.0010 ms] ERROR clamped(PI).CLAMP  at     1.0000  limit 0.8000  [mean of clamped(PI) over the period 1e-6 s .. 5.001e-3 s]
+```
+
+With a reference of 2 the PI is clamped only at start-up, for 7.1% of the first 5 ms, and the
+rule passes. `type=above target=clamped(PI) max=0.5` on the same deck reports the start-up
+clamp itself, if an instant is what you want to see.
+
+`NAME` has to be one of those four kinds. Anything else is refused before the run starts, with
+the card's line:
+
+```text
+error: line 7: rule 'CLAMP': clamped(REF) names a kind=const block, which has no clamp -- clamped() reads a kind=saturation, kind=limit, kind=pid or kind=discretepid block
+```
+
+Nothing is judged unless a card asks: there is no built-in "clamped too long" warning, because
+every threshold and window would be somebody's false positive, a deliberately rail-to-rail
+design included. A deck with no `clamped(...)` quantity pays nothing for it.
 
 ### Qualifiers
 

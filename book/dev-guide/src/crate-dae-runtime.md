@@ -133,6 +133,43 @@ numerically risky part of this project small enough to verify against hand-deriv
   fold reports `DaeError::NonFiniteMatrix`, naming the unknown of the column it was met in
   (#220).
 
+## Indicators: values a run computes only when asked
+
+`simulate_transient_with_blocks_indicated` is `simulate_transient_with_blocks_checkpointed` plus
+an `Indicators` argument: per-step values that are not any block's output, published into each
+accepted step's output map beside the blocks' own, under a name no block can have. The one
+indicator so far is `clamped(NAME)` (#63), which the CLI's rule engine reads as an ordinary
+quantity. It is $1$ on a step where the block's output differs from its unclamped value, else $0$:
+
+- `kind=saturation`, `kind=limit`: the input is past a bound, compared directly rather than as
+  output $\ne$ input, which a `NaN` input would make true.
+- `kind=pid`, `kind=discretepid`: the anti-windup branch was taken -- `saturating_further` in
+  `evaluate_blocks`, the condition the clamp already computes. A discrete PID keeps the flag in
+  its `BlockState` and holds it between samples with its output. The flag is not in a
+  checkpoint, so after a resume it reads $0$ until the next sample.
+
+It is a separate entry point rather than a new parameter for the reason `_capped` is: no
+existing caller changes. `evaluate_blocks` writes each flag into a per-block slice, which is
+empty when nothing was asked, so a run that asked for nothing does one failed bounds check per
+clamping block per step and nothing else. The flags reach the output map only after the step is
+accepted and after `prev_outputs` is taken (`publish_indicators`). The first version inserted
+them inside `evaluate_blocks`, and four indicators then cost about $1.4\,\mu\text{s}$ per step
+in the fold alone: every output-map entry is copied into the symbol environment the MNA system is
+evaluated against, twice per step, and an indicator is none of the circuit's business.
+
+Measured with `probe_phases` on a buck with a `pid`, a `saturation`, a `limit` and a
+`discretepid`, at $\Delta t = 10\,\text{ns}$ for 200,000 steps, six runs per build. The
+changed region is the block-graph evaluation (`blocks=`), timed against the fold in the same
+run. With no `clamped(...)` in the deck it was 29.2% of the fold before the change (runs
+28.7-29.7%) and 29.8% after (29.2-30.1%), about 2 ms of a 275 ms region, at the size of the
+run-to-run spread. Asking for all four indicators leaves the fold unchanged. The whole run then
+takes about $0.85\,\mu\text{s}$ per step longer than the same deck with four `per_period` rules
+on `I(L1)` instead (2.06 s against 1.89 s, four runs each, same build). That cost is the four
+map insertions and the CLI's per-step passes over a map four entries longer.
+
+The runtime publishes nothing for a name that is not a clamping block. Refusing such a name is
+the CLI's job (`rules::check_clamped`), because the CLI has the line the card was written on.
+
 ## Where the rest of the story lives
 
 This chapter is orientation. The depth is elsewhere: `lcp-formulation.md` (the fold into

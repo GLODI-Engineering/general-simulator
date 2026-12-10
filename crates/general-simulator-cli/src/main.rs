@@ -314,7 +314,7 @@ use std::process::ExitCode;
 use dae_runtime::checkpoint::Checkpoint;
 use dae_runtime::diagnostic;
 use dae_runtime::{
-    simulate_transient_streamed, simulate_transient_with_blocks_checkpointed, solve_dc,
+    simulate_transient_streamed, simulate_transient_with_blocks_indicated, solve_dc,
     AdaptiveConfig, BlockInstance, BlockKind, CheckpointControl, CheckpointSink, DaeError,
     GateBinding, TimeStep, ADAPTIVE_STEP_HARD_CAP,
 };
@@ -903,6 +903,8 @@ fn run() -> Result<u8, Failure> {
         ports: device_ports,
         switches: device_switch_channels,
         diodes: device_diode_curves,
+        block_kinds: device_block_kinds,
+        clamped: device_clamped,
     } = rules::extract(&devices_for_build, dialect).map_err(|e| {
         format!("parsing kind=rule cards, kind=port declarations and device ratings: {e}")
     })?;
@@ -917,6 +919,9 @@ fn run() -> Result<u8, Failure> {
         ports: netlist_ports,
         switches: netlist_switch_channels,
         diodes: netlist_diode_curves,
+        clamped: netlist_clamped,
+        // The netlist file's blocks are not the run's when `--devices` is given; see below.
+        ..
     } = rules::extract(&netlist, dialect).map_err(|e| {
         format!("parsing kind=rule cards, kind=port declarations and device ratings: {e}")
     })?;
@@ -956,6 +961,19 @@ fn run() -> Result<u8, Failure> {
         all
     } else {
         device_diode_curves
+    };
+    // `clamped(NAME)` (#63): a card in either file is checked against the blocks of the file
+    // `build_system` reads below, which are the blocks the run has. With `--devices` that is the
+    // devices file, and a card in the netlist may name one of its blocks.
+    let clamped_watch = {
+        let refs = if devices_path.is_some() {
+            let mut all = netlist_clamped;
+            all.extend(device_clamped);
+            all
+        } else {
+            device_clamped
+        };
+        rules::check_clamped(&refs, &device_block_kinds)?
     };
     let general_mna::System {
         ideal_diodes: diodes,
@@ -1086,6 +1104,7 @@ fn run() -> Result<u8, Failure> {
             &declared_ports,
             &switch_channels,
             &diode_curves,
+            clamped_watch,
             &event_paths,
             fail_on,
             CheckpointArgs {
@@ -1289,6 +1308,9 @@ fn run_transient_streamed(
     declared_ports: &BTreeMap<String, rules::Port>,
     switch_channels: &BTreeMap<String, rules::SwitchChannel>,
     diode_curves: &BTreeMap<String, rules::DiodeCurve>,
+    // The blocks a rule reads `clamped(NAME)` of (#63), already checked to be clamping blocks.
+    // Empty for a deck that reads none, which asks the runtime for nothing.
+    clamped_watch: std::collections::BTreeSet<String>,
     event_paths: &rules::EventPaths,
     // The lowest severity that makes this process exit `RULE_ERROR` (`--fail-on`).
     fail_on: gsim_rules::Severity,
@@ -1723,7 +1745,7 @@ fn run_transient_streamed(
         // predates both.
         .map(|()| dae_runtime::CompletedRun::default())
     } else {
-        simulate_transient_with_blocks_checkpointed(
+        simulate_transient_with_blocks_indicated(
             netlist,
             dialect,
             diodes,
@@ -1742,6 +1764,9 @@ fn run_transient_streamed(
                     .every
                     .map(|_| &mut write_checkpoint as &mut CheckpointSink<'_>),
                 final_snapshot: checkpoints.out.is_some(),
+            },
+            &dae_runtime::Indicators {
+                clamped: clamped_watch,
             },
             |report| block_reports.borrow_mut().push(report),
             &mut on_step,

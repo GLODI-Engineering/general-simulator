@@ -34,7 +34,7 @@
 //! Rust-level convenience for simple direct callers; this module is the general one, used by
 //! `general-simulator-cli` unconditionally for every ideal switch-containing transient run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use continuous_blocks::logic::{as_bool, from_bool, rising_edge, srlatch_next};
 use continuous_blocks::{math_ops, DiscretePidState, Hysteresis, Pmsm, StateSpace, Vco};
@@ -214,6 +214,12 @@ enum BlockState {
         state: continuous_blocks::DiscretePidState,
         time_since_sample: f64,
         last_output: f64,
+        /// Whether the anti-windup clamp acted at the last sample, and so whether the
+        /// `last_output` every step until the next sample holds is a clamped one. What
+        /// `clamped(NAME)` reads for this block (#63). Not part of a checkpoint: a resumed run
+        /// starts it at `false`, so the indicator can read 0 for at most one sample period after
+        /// a resume, until the next sample decides it again.
+        clamped: bool,
     },
     Vco {
         vco: Vco,
@@ -1170,6 +1176,12 @@ struct StepInputs<'a> {
     /// block's own call, which is what attributes a value to the block that published it: the
     /// engine calls one block at a time, so whatever is in the sink after a call came from it.
     cscript_registry: &'a CScriptRegistry,
+    /// Where each clamping block's `clamped(NAME)` flag is written, by block index (#63). One
+    /// entry per block when a caller asked for any indicator, and empty when it asked for none,
+    /// so such a run does nothing more than a bounds check that fails, and only in the four
+    /// arms that can clamp. Written here and published into the outputs only once a step is
+    /// accepted -- see [`publish_indicators`] for why not straight into the map.
+    clamp_flags: &'a mut [bool],
 }
 
 fn evaluate_blocks(
@@ -1184,6 +1196,7 @@ fn evaluate_blocks(
         t,
         dt,
         cscript_registry,
+        clamp_flags,
     } = step;
     let mut outputs: BTreeMap<String, SignalValue> = BTreeMap::new();
     // Carried out beside the outputs rather than through a channel of their own, so a report
@@ -1349,14 +1362,27 @@ fn evaluate_blocks(
                     complement,
                 ))
             }
-            (BlockKind::Saturation(limit), _) => match &input_vals[0] {
-                SignalValue::Scalar(x) => SignalValue::Scalar(math_ops::saturation(*x, *limit)),
-                SignalValue::Vector(xs) => SignalValue::Vector(
-                    xs.iter()
-                        .map(|&x| math_ops::saturation(x, *limit))
-                        .collect(),
-                ),
-            },
+            (BlockKind::Saturation(limit), _) => {
+                if let Some(flag) = clamp_flags.get_mut(i) {
+                    // `saturation` is `limit(x, -limit, limit)`: the output differs from the
+                    // input exactly when the input is past either bound. Compared rather than
+                    // read off `output != input`, which a `NaN` input would make true.
+                    let past = |x: f64| x < -*limit || x > *limit;
+                    let clamped = match &input_vals[0] {
+                        SignalValue::Scalar(x) => past(*x),
+                        SignalValue::Vector(xs) => xs.iter().any(|&x| past(x)),
+                    };
+                    *flag = clamped;
+                }
+                match &input_vals[0] {
+                    SignalValue::Scalar(x) => SignalValue::Scalar(math_ops::saturation(*x, *limit)),
+                    SignalValue::Vector(xs) => SignalValue::Vector(
+                        xs.iter()
+                            .map(|&x| math_ops::saturation(x, *limit))
+                            .collect(),
+                    ),
+                }
+            }
             (BlockKind::Table(points), _) => match &input_vals[0] {
                 SignalValue::Scalar(x) => {
                     SignalValue::Scalar(continuous_blocks::waveform_arithmetic::table(*x, points))
@@ -1392,6 +1418,29 @@ fn evaluate_blocks(
                 }
             }
             (BlockKind::MathFn3(f), _) => {
+                if let (continuous_blocks::MathFn3::Limit, Some(flag)) = (f, clamp_flags.get_mut(i))
+                {
+                    // `limit(x, y, z)` clamps `x` to the span of `y` and `z`, in either order.
+                    let past = |x: f64, y: f64, z: f64| x < y.min(z) || x > y.max(z);
+                    let clamped = match common_vector_len(
+                        &block.name,
+                        &[&input_vals[0], &input_vals[1], &input_vals[2]],
+                    )? {
+                        None => past(
+                            input_vals[0].as_scalar().expect("checked Scalar above"),
+                            input_vals[1].as_scalar().expect("checked Scalar above"),
+                            input_vals[2].as_scalar().expect("checked Scalar above"),
+                        ),
+                        Some(n) => (0..n).any(|k| {
+                            past(
+                                broadcast_at(&input_vals[0], k),
+                                broadcast_at(&input_vals[1], k),
+                                broadcast_at(&input_vals[2], k),
+                            )
+                        }),
+                    };
+                    *flag = clamped;
+                }
                 match common_vector_len(
                     &block.name,
                     &[&input_vals[0], &input_vals[1], &input_vals[2]],
@@ -1437,6 +1486,12 @@ fn evaluate_blocks(
                 let tentative_output = state_space.output(&tentative_x, &error)[0];
                 let saturating_further = (tentative_output >= hi && error[0] > 0.0)
                     || (tentative_output <= lo && error[0] < 0.0);
+                // The anti-windup clamp acting is exactly when the output is not the
+                // unclamped controller's: the tentative step is refused and the held state's
+                // output is clamped instead.
+                if let Some(flag) = clamp_flags.get_mut(i) {
+                    *flag = saturating_further;
+                }
                 SignalValue::Scalar(if saturating_further {
                     state_space.output(x, &error)[0].clamp(lo, hi)
                 } else {
@@ -1552,6 +1607,7 @@ fn evaluate_blocks(
                     state,
                     time_since_sample,
                     last_output,
+                    clamped,
                 },
             ) => {
                 let period = match sample_time {
@@ -1578,12 +1634,19 @@ fn evaluate_blocks(
                     let tentative_output = pid.step(&mut tentative_state, error);
                     let saturating_further = (tentative_output >= hi && error > 0.0)
                         || (tentative_output <= lo && error < 0.0);
+                    *clamped = saturating_further;
                     *last_output = if saturating_further {
                         tentative_output.clamp(lo, hi)
                     } else {
                         *state = tentative_state;
                         tentative_output
                     };
+                }
+                // Held between samples, like the output: a step that holds a clamped sample's
+                // output is still answering with something other than the unclamped
+                // controller's.
+                if let Some(flag) = clamp_flags.get_mut(i) {
+                    *flag = *clamped;
                 }
                 SignalValue::Scalar(*last_output)
             }
@@ -2314,7 +2377,101 @@ pub fn simulate_transient_with_blocks_checkpointed(
     t_final: f64,
     step: TimeStep,
     max_adaptive_steps: usize,
+    checkpoints: CheckpointControl<'_>,
+    on_report: impl FnMut(BlockReport),
+    on_step: impl FnMut(f64, OperatingPoint, BTreeMap<String, SignalValue>) -> Result<(), DaeError>,
+) -> Result<CompletedRun, DaeError> {
+    simulate_transient_with_blocks_indicated(
+        source,
+        dialect,
+        diodes,
+        ideal_switches,
+        blocks,
+        gates,
+        shared_r_on,
+        x_initial,
+        t_final,
+        step,
+        max_adaptive_steps,
+        checkpoints,
+        // This entry point predates the indicators, and its callers asked for none.
+        &Indicators::default(),
+        on_report,
+        on_step,
+    )
+}
+
+/// Per-step values a run computes only for a caller that asked for them.
+///
+/// Each one is published into the accepted step's output map, under a name no block can have,
+/// beside the blocks' own outputs -- the same map, and so the same accepted-step-only guarantee,
+/// as a `cscript` block's published values (#65). Opt-in because each costs a map insertion per
+/// step, and a run whose caller reads none of them should not pay for any.
+#[derive(Debug, Default, Clone)]
+pub struct Indicators {
+    /// Blocks whose `clamped(NAME)` indicator to publish, under [`clamped_indicator`]`(NAME)`
+    /// (#63): `1.0` on a step where the block's output differs from its unclamped value, else
+    /// `0.0`.
+    ///
+    /// - `kind=saturation` and `kind=limit`: the input is past a bound. For a vector input, any
+    ///   element is.
+    /// - `kind=pid` and `kind=discretepid`: the anti-windup clamp acted -- the step that would
+    ///   have pushed the output further past a bound was refused and the output clamped. A
+    ///   discrete PID's indicator is decided at each sample and held with its output between
+    ///   samples.
+    ///
+    /// A name that is none of these, or no block at all, publishes nothing: refusing it is the
+    /// caller's business, since the caller has the line it was written on.
+    pub clamped: BTreeSet<String>,
+}
+
+/// The output-map key [`Indicators::clamped`] publishes `block`'s indicator under, spelled
+/// exactly as the rule quantity a deck writes: `clamped(NAME)`.
+pub fn clamped_indicator(block: &str) -> String {
+    format!("clamped({block})")
+}
+
+/// Adds an accepted step's indicators to the outputs `on_step` receives.
+///
+/// After the step is accepted and after `prev_outputs` is taken, not inside `evaluate_blocks`:
+/// every entry of the output map is also copied, twice per step, into the symbol environment
+/// the MNA system is evaluated against (`scalar_only`), and kept as the next step's
+/// `prev_outputs` and in a checkpoint. An indicator is none of the circuit's business, so it
+/// reaches the caller and nothing else. Measured, publishing four indicators from inside
+/// `evaluate_blocks` cost about $1.4\,\mu\text{s}$ per step in the fold alone.
+fn publish_indicators(
+    outputs: &mut BTreeMap<String, SignalValue>,
+    keys: &[Option<String>],
+    flags: &[bool],
+) {
+    for (key, &on) in keys.iter().zip(flags) {
+        if let Some(key) = key {
+            outputs.insert(key.clone(), SignalValue::Scalar(if on { 1.0 } else { 0.0 }));
+        }
+    }
+}
+
+/// [`simulate_transient_with_blocks_checkpointed`] plus [`Indicators`]: the same run, which also
+/// publishes the per-step values `indicators` asks for into each accepted step's outputs.
+///
+/// A separate entry point rather than a new parameter, for the reason
+/// [`simulate_transient_with_blocks_capped`] gives: every existing caller keeps compiling, and
+/// keeps paying nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_transient_with_blocks_indicated(
+    source: &str,
+    dialect: Dialect,
+    diodes: &BTreeMap<String, IdealDiode>,
+    ideal_switches: &BTreeMap<String, IdealSwitch>,
+    blocks: &[BlockInstance],
+    gates: &BTreeMap<String, GateBinding>,
+    shared_r_on: f64,
+    x_initial: Option<&[f64]>,
+    t_final: f64,
+    step: TimeStep,
+    max_adaptive_steps: usize,
     mut checkpoints: CheckpointControl<'_>,
+    indicators: &Indicators,
     // What a `cscript` block said during this step (#65), delivered **only for a step that is
     // accepted** and immediately before `on_step` for it. A rejected adaptive step re-runs the
     // whole block graph, so a report delivered as it happened would describe a step that never
@@ -2461,6 +2618,29 @@ pub fn simulate_transient_with_blocks_checkpointed(
     let mut x_prev3: Option<Vec<f64>> = None;
 
     let mut cscript_registry = CScriptRegistry::new();
+    // Resolved to block indices once, so a step looks a block's key up by position. Left empty
+    // when nothing was asked for, which is what makes the indicators free for such a run.
+    let clamp_keys: Vec<Option<String>> = if indicators.clamped.is_empty() {
+        Vec::new()
+    } else {
+        blocks
+            .iter()
+            .map(|b| {
+                // Only a block that can clamp: any other has no flag to publish, and a key
+                // for it would read as "never clamped" rather than as a question with no answer.
+                let can_clamp = matches!(
+                    b.kind,
+                    BlockKind::Saturation(_)
+                        | BlockKind::MathFn3(continuous_blocks::MathFn3::Limit)
+                        | BlockKind::Pid { .. }
+                        | BlockKind::DiscretePid { .. }
+                );
+                (can_clamp && indicators.clamped.contains(&b.name))
+                    .then(|| clamped_indicator(&b.name))
+            })
+            .collect()
+    };
+    let mut clamp_flags: Vec<bool> = vec![false; clamp_keys.len()];
     #[cfg(feature = "python")]
     let mut pyblock_registry = pyblock_ffi::PyBlockRegistry::new();
     #[cfg(feature = "python")]
@@ -2560,6 +2740,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
                     time_since_sample: period - offset,
                     // The integrator's own contribution at zero error -- see DiscreteDynamic above.
                     last_output: pid.ki * int_state,
+                    clamped: false,
                 }
             }
             BlockKind::Vco(vco) => BlockState::Vco {
@@ -3141,7 +3322,9 @@ pub fn simulate_transient_with_blocks_checkpointed(
                 // configuration: the gates are resolved from these very outputs, two lines
                 // below, so at this point this step's configuration is the thing that could
                 // not be computed.
-                let (outputs, reports) = evaluate_blocks(
+                #[cfg(feature = "probe_phases")]
+                let _blocks_start = std::time::Instant::now();
+                let (mut outputs, reports) = evaluate_blocks(
                     blocks,
                     &order,
                     &mut block_states,
@@ -3151,9 +3334,12 @@ pub fn simulate_transient_with_blocks_checkpointed(
                         t,
                         dt,
                         cscript_registry: &cscript_registry,
+                        clamp_flags: &mut clamp_flags,
                     },
                 )
                 .map_err(|error| error.at_step(SolveLocation::at(step_index, t)))?;
+                #[cfg(feature = "probe_phases")]
+                crate::probe::add(&crate::probe::BLOCKS, _blocks_start.elapsed());
                 let gate_states = resolve_gates(gates, &outputs);
                 let states: BTreeMap<String, (IdealSwitch, GateState)> = ideal_switches
                     .iter()
@@ -3237,6 +3423,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
                 x_prev3 = x_prev_prev.replace(std::mem::replace(&mut x_prev, point.x.clone()));
                 point_prev = point.clone();
                 prev_outputs = outputs.clone();
+                publish_indicators(&mut outputs, &clamp_keys, &clamp_flags);
                 #[cfg(feature = "probe_phases")]
                 let _period_start = std::time::Instant::now();
                 too_fast.check(blocks, dt, step_index, t, &mut on_report);
@@ -3304,7 +3491,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
                 loop {
                     let mut trial_block_states = block_states.clone();
                     let t_candidate = t + dt;
-                    let (outputs, reports) = evaluate_blocks(
+                    let (mut outputs, reports) = evaluate_blocks(
                         blocks,
                         &order,
                         &mut trial_block_states,
@@ -3317,6 +3504,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
                             // exact case that makes the host, and not the block, the right
                             // place to hold a published value until a step is accepted.
                             cscript_registry: &cscript_registry,
+                            clamp_flags: &mut clamp_flags,
                         },
                     )
                     .map_err(|error| error.at_step(SolveLocation::at(step_index, t_candidate)))?;
@@ -3405,6 +3593,7 @@ pub fn simulate_transient_with_blocks_checkpointed(
                     t = t_candidate;
                     dt_next = attempt.suggested_dt_next;
                     prev_outputs = outputs.clone();
+                    publish_indicators(&mut outputs, &clamp_keys, &clamp_flags);
                     prev_segments = Some(classify_segments(&attempt.point));
                     prev_gate_states = Some(gate_states);
                     prev_diode_raw_ioff = attempt
@@ -3537,6 +3726,7 @@ fn snapshot_block_states(
                     state,
                     time_since_sample,
                     last_output,
+                    ..
                 } => BlockSnapshot::DiscretePid {
                     int_state: state.int_state,
                     int_prev_e: state.int_prev_e,
@@ -3691,6 +3881,7 @@ fn restore_block_states(
                     state,
                     time_since_sample,
                     last_output,
+                    ..
                 },
                 BlockSnapshot::DiscretePid {
                     int_state,

@@ -33,7 +33,7 @@
 //! builder -- can keep them instead of being refused the deck. This crate strips them anyway,
 //! because the hash is what makes stop-adjust-resume work.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -167,6 +167,68 @@ pub struct Extracted {
     pub switches: BTreeMap<String, SwitchChannel>,
     /// Every `kind=ideal_diode`'s curve, for the same reason.
     pub diodes: BTreeMap<String, DiodeCurve>,
+    /// Every block's `kind=`, by name, so a `clamped(NAME)` can be checked against it.
+    pub block_kinds: BTreeMap<String, String>,
+    /// Every `clamped(NAME)` a rule in this file reads, with where it was written. Checked by
+    /// [`check_clamped`] once the blocks of every file are known, because with `--devices` a
+    /// card in one file may name a block in the other.
+    pub clamped: Vec<ClampedRef>,
+}
+
+/// One `clamped(NAME)` a rule reads, located for its refusal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClampedRef {
+    pub rule: String,
+    pub line: usize,
+    pub block: String,
+}
+
+/// The block kinds `clamped(NAME)` is defined for (#63): the two that exist to clamp, and the
+/// anti-windup clamp of the two PIDs.
+const CLAMPING_KINDS: [&str; 4] = ["saturation", "limit", "pid", "discretepid"];
+
+/// The block a quantity `clamped(NAME)` names, or `None` for any other quantity.
+fn clamped_block(quantity: &str) -> Option<&str> {
+    quantity
+        .strip_prefix("clamped(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .map(str::trim)
+}
+
+/// Refuses a `clamped(NAME)` that does not name a clamping block, and returns the blocks the
+/// run has to publish an indicator for.
+///
+/// A refusal rather than a rule left `NOT EVALUATED`, which is what any other unknown quantity
+/// gets: a name that is not a clamping block can never be read, on any step of any run of this
+/// deck, so the deck is wrong as written and says so before a transient that may take minutes.
+pub fn check_clamped(
+    refs: &[ClampedRef],
+    block_kinds: &BTreeMap<String, String>,
+) -> Result<BTreeSet<String>, String> {
+    let accepted = "clamped() reads a kind=saturation, kind=limit, kind=pid or kind=discretepid \
+                    block";
+    let mut watch = BTreeSet::new();
+    for r in refs {
+        let ctx = |msg: String| format!("line {}: rule '{}': {msg} -- {accepted}", r.line, r.rule);
+        match block_kinds.get(&r.block) {
+            None => {
+                return Err(ctx(format!(
+                    "clamped({}) names no block in this deck",
+                    r.block
+                )))
+            }
+            Some(kind) if !CLAMPING_KINDS.contains(&kind.as_str()) => {
+                return Err(ctx(format!(
+                    "clamped({}) names a kind={kind} block, which has no clamp",
+                    r.block
+                )))
+            }
+            Some(_) => {
+                watch.insert(r.block.clone());
+            }
+        }
+    }
+    Ok(watch)
 }
 
 /// Parses one `kind=port` declaration.
@@ -241,7 +303,8 @@ pub fn extract(source: &str, dialect: Dialect) -> Result<Extracted, String> {
     // card may name a switch whose own lines come later in the file -- and `type=zvs` fills in
     // each switch's voltage from its declared node pair rather than making the deck repeat it.
     let mut pending: Vec<(String, usize, BTreeMap<&str, &str>)> = Vec::new();
-    let mut blank_lines: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let mut blank_lines: BTreeSet<usize> = BTreeSet::new();
+    let mut block_kinds: BTreeMap<String, String> = BTreeMap::new();
     // Rating tokens to cut, keyed by the line they sit on. A device card may span continuation
     // lines, so the token's own line is what matters, not the element's first.
     let mut cut_tokens: BTreeMap<usize, Vec<String>> = BTreeMap::new();
@@ -276,6 +339,11 @@ pub fn extract(source: &str, dialect: Dialect) -> Result<Extracted, String> {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
+        if let Some(kind) = fields.get("kind").copied() {
+            if kind != "rule" && kind != "port" {
+                block_kinds.insert(bi.name.clone(), kind.to_string());
+            }
+        }
         match fields.get("kind").copied() {
             // A port is stripped for the same two reasons a rule card is: the solver would
             // reject it as an unknown device kind, and it must not reach the parsed statements
@@ -356,8 +424,22 @@ pub fn extract(source: &str, dialect: Dialect) -> Result<Extracted, String> {
         })
         .collect();
 
+    let mut clamped = Vec::new();
     for (name, line, fields) in &pending {
-        rules.push(parse_rule(name, *line, fields, &switches, &diodes)?);
+        let rule = parse_rule(name, *line, fields, &switches, &diodes)?;
+        for block in rule
+            .watch
+            .components()
+            .into_iter()
+            .filter_map(clamped_block)
+        {
+            clamped.push(ClampedRef {
+                rule: name.clone(),
+                line: *line,
+                block: block.to_string(),
+            });
+        }
+        rules.push(rule);
     }
 
     if blank_lines.is_empty() && cut_tokens.is_empty() {
@@ -367,6 +449,8 @@ pub fn extract(source: &str, dialect: Dialect) -> Result<Extracted, String> {
             ports,
             switches,
             diodes,
+            block_kinds,
+            clamped,
         });
     }
     let mut out = String::with_capacity(source.len());
@@ -386,6 +470,8 @@ pub fn extract(source: &str, dialect: Dialect) -> Result<Extracted, String> {
         ports,
         switches,
         diodes,
+        block_kinds,
+        clamped,
     })
 }
 
@@ -1239,6 +1325,16 @@ impl Sample for StepSample<'_> {
             .and_then(|rest| rest.strip_suffix(')'))
         {
             return self.conduction_power(switch.trim());
+        }
+        // `clamped(NAME)`: 1 on a step where a clamping block's output differs from its
+        // unclamped value (#63). The runtime publishes it into the step's outputs, only for the
+        // blocks a rule names, so it is read from there like any block output -- and, like
+        // `P_cond`, is an ordinary quantity every rule type and per-period measure applies to.
+        if let Some(block) = clamped_block(quantity) {
+            return match self.outputs.get(&dae_runtime::clamped_indicator(block)) {
+                Some(SignalValue::Scalar(v)) => Some(*v),
+                _ => None,
+            };
         }
         // The same names the waveform's own header carries, so a rule is written against what
         // the user already sees in the CSV rather than a second naming scheme.
