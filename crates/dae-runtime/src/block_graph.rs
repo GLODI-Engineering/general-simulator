@@ -2571,11 +2571,11 @@ pub fn simulate_transient_with_blocks_indicated(
     // names are always their own SPICE device letter (`V`/`I`) by construction, which is what
     // picks the expected domain below. V/I source stamps never depend on switch state, so
     // checking `system0` once here is representative of every later per-step rebuild.
-    for (name, expr) in system0.inputs.iter().zip(&system0.input_values) {
+    for (name, expr) in system0.inputs().iter().zip(system0.input_values()) {
         let general_mna::Expression::Symbol(sym) = expr else {
             continue;
         };
-        if sym == name || system0.transient_sources.contains_key(name) {
+        if sym == name || system0.transient_sources().contains_key(name) {
             continue;
         }
         let Some(&idx) = block_names.get(sym.as_str()) else {
@@ -2608,7 +2608,7 @@ pub fn simulate_transient_with_blocks_indicated(
 
     let mut x_prev = crate::resolve_initial_state(&system0, &all_diodes0, x_initial)?;
     let mut point_prev = OperatingPoint {
-        unknowns: system0.unknowns.clone(),
+        unknowns: system0.unknowns().to_vec(),
         x: x_prev.clone(),
         diode_names: Vec::new(),
         diode_z: Vec::new(),
@@ -3193,10 +3193,10 @@ pub fn simulate_transient_with_blocks_indicated(
     let mut dt_next_final: Option<f64> = None;
 
     if let Some(ckpt) = checkpoints.resume {
-        if ckpt.deck_hash != deck_hash || ckpt.unknowns != system0.unknowns {
+        if ckpt.deck_hash != deck_hash || ckpt.unknowns != system0.unknowns() {
             return Err(DaeError::CheckpointDeckMismatch {
                 unknowns_in_checkpoint: ckpt.unknowns.clone(),
-                unknowns_in_deck: system0.unknowns.clone(),
+                unknowns_in_deck: system0.unknowns().to_vec(),
             });
         }
         restore_block_states(blocks, &mut block_states, ckpt)?;
@@ -3204,7 +3204,7 @@ pub fn simulate_transient_with_blocks_indicated(
         x_prev_prev = ckpt.x_prev_prev.clone();
         x_prev3 = ckpt.x_prev3.clone();
         point_prev = OperatingPoint {
-            unknowns: system0.unknowns.clone(),
+            unknowns: system0.unknowns().to_vec(),
             x: ckpt.point_prev.x.clone(),
             diode_names: ckpt.point_prev.diode_names.clone(),
             diode_z: ckpt.point_prev.diode_z.clone(),
@@ -3264,7 +3264,7 @@ pub fn simulate_transient_with_blocks_indicated(
      -> Result<Checkpoint, DaeError> {
         Ok(Checkpoint {
             deck_hash,
-            unknowns: system0.unknowns.clone(),
+            unknowns: system0.unknowns().to_vec(),
             t,
             accepted_steps,
             step_index,

@@ -1160,7 +1160,7 @@ pub(crate) fn resolve_initial_state(
         values.insert(format!("{name}_G"), diode.g_off);
         values.insert(format!("{name}_Ioff"), 0.0);
     }
-    for (name, transient_fn) in &system.transient_sources {
+    for (name, transient_fn) in system.transient_sources() {
         values.insert(name.clone(), transient_fn.value_at(0.0));
     }
     match system
@@ -1867,7 +1867,7 @@ fn fold_and_solve_unlocated(
         base_values.insert(format!("{name}_G"), diode.g_off);
         base_values.insert(format!("{name}_Ioff"), 0.0);
     }
-    for (name, transient_fn) in &system.transient_sources {
+    for (name, transient_fn) in system.transient_sources() {
         base_values.insert(name.clone(), transient_fn.value_at(t));
     }
     for (name, value) in extra_values {
@@ -1948,11 +1948,11 @@ fn fold_and_solve_unlocated(
                 // since u_n == u_{n+1} trivially and a second `evaluate` call would be pure
                 // overhead.
                 let u_prev: Vec<f64> =
-                    if system.transient_sources.is_empty() && extra_values_prev.is_empty() {
+                    if system.transient_sources().is_empty() && extra_values_prev.is_empty() {
                         numeric0.u.clone()
                     } else {
                         let mut base_values_prev = base_values.clone();
-                        for (name, transient_fn) in &system.transient_sources {
+                        for (name, transient_fn) in system.transient_sources() {
                             base_values_prev.insert(name.clone(), transient_fn.value_at(t - dt));
                         }
                         for (name, value) in extra_values_prev {
@@ -2019,7 +2019,7 @@ fn fold_and_solve_unlocated(
                 column,
                 row,
                 unknown: system
-                    .unknowns
+                    .unknowns()
                     .get(column)
                     .cloned()
                     .unwrap_or_else(|| format!("column {column}")),
@@ -2179,7 +2179,7 @@ fn fold_and_solve_unlocated(
     if !all_finite {
         return Err(DaeError::NonFiniteState {
             unknowns: system
-                .unknowns
+                .unknowns()
                 .iter()
                 .zip(&x)
                 .filter(|(_, value)| !value.is_finite())
@@ -2191,7 +2191,7 @@ fn fold_and_solve_unlocated(
     #[cfg(feature = "probe_phases")]
     probe::add(&probe::TOTAL, _fold_start.elapsed());
     Ok(OperatingPoint {
-        unknowns: system.unknowns.clone(),
+        unknowns: system.unknowns().to_vec(),
         x,
         // The table's own names, in its own order — which is `infos`' order, both being
         // `diodes`' order. Read from here rather than carried through `infos` so the loop above
@@ -2247,7 +2247,7 @@ mod scheme_tests {
             x = point.x;
         }
 
-        let vb_index = system.unknowns.iter().position(|u| u == "V(b)").unwrap();
+        let vb_index = system.unknowns().iter().position(|u| u == "V(b)").unwrap();
         let expected = 5.0 * (1.0 - (-t_final).exp());
         (x[vb_index] - expected).abs()
     }
