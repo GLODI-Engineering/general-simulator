@@ -106,6 +106,20 @@ the run to 1.999e-3 s, capture more data, or choose `after=hold`/`repeat`/`zero`
 repeated or zero tail is what you meant
 ```
 
+### Where the capture ends is in the result
+
+A run that is allowed past its capture still records where the capture ended. With
+`--format samples`, the container's footer lists every file source and the span its capture
+covers, after `tshift`, in seconds:
+
+```json
+"sources": [{"block": "SCOPE", "covered": [0.0, 0.001999]}]
+```
+
+It is there for every file source, whether or not the run outlasts it, and the list is empty for
+a run with none. The editor uses it to draw the measurement up to `covered[1]` and stop there,
+instead of drawing the held, repeated or zero tail as if an instrument had recorded it.
+
 ## Grading the run: `type=error`
 
 [`kind=measure`](measurements.md) has had `err1`, `err2` and `error` all along, and until a

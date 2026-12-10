@@ -1704,10 +1704,21 @@ fn run_transient_streamed(
                     blocks,
                     signal_meta::Analysis::Transient,
                 );
-                samples_writer = Some(
-                    gsim_samples::Writer::new(BufWriter::new(file), sweep, signals)
-                        .map_err(|e| DaeError::Io(e.to_string()))?,
+                let mut writer = gsim_samples::Writer::new(BufWriter::new(file), sweep, signals)
+                    .map_err(|e| DaeError::Io(e.to_string()))?;
+                // Where each file source's capture ends (#233), so a viewer can stop drawing
+                // a measurement where the measuring stopped. Every file source, always: an
+                // empty list says the run had none.
+                writer.set_sources(
+                    dae_runtime::file_source_windows(blocks)
+                        .into_iter()
+                        .map(|w| gsim_samples::SourceWindow {
+                            block: w.block,
+                            covered: [w.start, w.end],
+                        })
+                        .collect(),
                 );
+                samples_writer = Some(writer);
             }
             headers = Some(h);
         }

@@ -212,6 +212,27 @@ pub struct Index {
     pub summary_offset: u64,
     pub sweep: VectorMeta,
     pub signals: Vec<VectorMeta>,
+    /// Every file source in the run and the span of time its capture covers (#233).
+    ///
+    /// Always written, empty for a run with no file source, so a reader never infers "the
+    /// capture covers the whole run" from a missing key. A file written before this field
+    /// existed reads as empty.
+    #[serde(default)]
+    pub sources: Vec<SourceWindow>,
+}
+
+/// The span of time a file source's capture covers, after its `tshift` (#233).
+///
+/// A file source past the end of its capture still drives the circuit: it holds its last
+/// value, repeats, or drops to zero, as `after=` says. That is right for the solver and wrong
+/// to draw as a measurement. This says where the measured span ends, so a viewer can stop the
+/// measurement there. `covered` is `[t_start, t_end]` in seconds: the earliest first sample and
+/// the latest last sample over the capture's columns.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceWindow {
+    /// The file source's block name, as the netlist declares it.
+    pub block: String,
+    pub covered: [f64; 2],
 }
 
 impl Index {

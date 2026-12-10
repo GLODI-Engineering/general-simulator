@@ -3,8 +3,8 @@
 use std::io::Write;
 
 use crate::format::{
-    blocks_at, levels_for, Index, VectorMeta, HEADER_BYTES, LEVEL_FACTOR, MAGIC, STRIPE_ROWS,
-    VERSION,
+    blocks_at, levels_for, Index, SourceWindow, VectorMeta, HEADER_BYTES, LEVEL_FACTOR, MAGIC,
+    STRIPE_ROWS, VERSION,
 };
 use crate::{Error, Result};
 
@@ -53,6 +53,8 @@ pub struct Writer<W: Write> {
     directory: Vec<[f64; 2]>,
     /// Each signal's extremes over each stripe, stripe-major.
     summary: Vec<[f32; 2]>,
+    /// The file sources' covered spans, for the footer. See [`Writer::set_sources`].
+    sources: Vec<SourceWindow>,
 }
 
 impl<W: Write> Writer<W> {
@@ -83,7 +85,14 @@ impl<W: Write> Writer<W> {
             last_stripe_rows: 0,
             directory: Vec::new(),
             summary: Vec::new(),
+            sources: Vec::new(),
         })
+    }
+
+    /// The span each file source's capture covers, written to the footer (#233). A run with no
+    /// file source leaves this empty, and the footer still says so.
+    pub fn set_sources(&mut self, sources: Vec<SourceWindow>) {
+        self.sources = sources;
     }
 
     /// One row: the sweep value and every signal at it.
@@ -143,6 +152,7 @@ impl<W: Write> Writer<W> {
             summary_offset,
             sweep: self.sweep_meta.clone(),
             signals: self.signals_meta.clone(),
+            sources: std::mem::take(&mut self.sources),
         };
         // Checks the arithmetic the reader will rely on against the bytes
         // actually emitted. If these ever disagree the file is unreadable in

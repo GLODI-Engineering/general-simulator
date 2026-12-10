@@ -176,6 +176,15 @@ derived from the same classification, with `signal` flattened onto `voltage` bec
 has no other type. No writer fills `block`/`port`. The GUI's `.gsim_sim_result` v2 document has
 all four fields (`signals[].unit`, `.quantity`, `.block`, `.port`) and is where they belong.
 
+**A file source's covered span.** The container's footer also carries `sources`: one
+`{"block": ..., "covered": [t_start, t_end]}` per `kind=filewave` block, in declaration order,
+giving the span its capture covers after `tshift`, in seconds
+([#233](https://github.com/GLODI-Engineering/general-simulator/issues/233)). Past `t_end` the
+source is driven by its `after=` rule, which the solver needs and no instrument measured. The
+key is always written, as `[]` for a run with no file source, so a reader never infers "the
+capture covers the whole run" from a missing entry. A footer from before the field existed reads
+as `[]`. CSV and the rawfile have nowhere to put it.
+
 ---
 
 ## L3 — Events

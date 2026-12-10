@@ -39,11 +39,12 @@ mod step_control;
 mod topology;
 
 pub use block_graph::{
-    block_sample_period, clamped_indicator, reject_sig2phys_wired_into_circuit, run_transient,
-    BlockInstance, BlockKind, BlockReport, CheckpointControl, CheckpointSink, CompletedRun,
-    ConstValue, GainValue, GateBinding, Indicators, Phys2SigTarget, PhysicalDomain, PidClamp,
-    SampleTimeSpec, Signal, SignalValue, TransientCallbacks, TransientRun, TransientWithBlocksStep,
-    WaveAfter, WaveInterp, ADAPTIVE_STEP_HARD_CAP, SAMPLE_PERIOD_BELOW_STEP,
+    block_sample_period, clamped_indicator, file_source_windows,
+    reject_sig2phys_wired_into_circuit, run_transient, BlockInstance, BlockKind, BlockReport,
+    CheckpointControl, CheckpointSink, CompletedRun, ConstValue, FileSourceWindow, GainValue,
+    GateBinding, Indicators, Phys2SigTarget, PhysicalDomain, PidClamp, SampleTimeSpec, Signal,
+    SignalValue, TransientCallbacks, TransientRun, TransientWithBlocksStep, WaveAfter, WaveInterp,
+    ADAPTIVE_STEP_HARD_CAP, SAMPLE_PERIOD_BELOW_STEP,
 };
 // The entry points #189 replaced with `run_transient`, kept one release so a caller has time to
 // move. Re-exported under `allow(deprecated)` so the re-export itself does not warn; a use of
