@@ -1096,6 +1096,35 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
         return Err(Failure::of(&e, diagnostics.clone()));
     }
 
+    // A checkpoint is the state of a transient run, so the three checkpoint flags need one (#229).
+    // Checked here, before the mode is dispatched: these checks used to sit inside the transient
+    // branch, where `mode != "transient"` could never hold, so `--mode dc --checkpoint-out f`
+    // exited 0 with no file and no word.
+    if checkpoint_every.is_some() && checkpoint_out.is_none() {
+        return Err(UsageError::IncompatibleFlags {
+            flags: vec!["--checkpoint-every".into()],
+            reason: "--checkpoint-every needs --checkpoint-out <file>".into(),
+        }
+        .into());
+    }
+    if mode == "dc" && (checkpoint_out.is_some() || resume.is_some()) {
+        let given: Vec<String> = [
+            checkpoint_out.as_ref().map(|_| "--checkpoint-out"),
+            checkpoint_every.map(|_| "--checkpoint-every"),
+            resume.as_ref().map(|_| "--resume"),
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::from)
+        .chain(["--mode dc".to_string()])
+        .collect();
+        return Err(UsageError::IncompatibleFlags {
+            flags: given,
+            reason: "a checkpoint only applies to --mode transient".into(),
+        }
+        .into());
+    }
+
     // `--progress` writes into the run's event stream and reports simulated time, so it needs
     // both: a stream (one `--events` names, or the one a `kind=rule` card opens) and a transient
     // run. Refused here, before anything is solved, rather than ignored.
@@ -1177,21 +1206,6 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
         // `run_transient` tolerates empty `ideal_switches`, `gates`
         // and `blocks` equally well (see its own doc comment), so the plain case is now the
         // streamed path with nothing for a block-graph step to resolve. Peak memory is one row.
-        let checkpointing = checkpoint_out.is_some() || resume.is_some();
-        if checkpoint_every.is_some() && checkpoint_out.is_none() {
-            return Err(UsageError::IncompatibleFlags {
-                flags: vec!["--checkpoint-every".into()],
-                reason: "--checkpoint-every needs --checkpoint-out <file>".into(),
-            }
-            .into());
-        }
-        if checkpointing && mode != "transient" {
-            return Err(UsageError::IncompatibleFlags {
-                flags: vec!["--checkpoint-out/--resume".into(), format!("--mode {mode}")],
-                reason: "a checkpoint only applies to --mode transient".into(),
-            }
-            .into());
-        }
         // Streams CSV/raw/samples output directly and writes its own measurement log, rather
         // than building the shared (waveform, plot_name) tuple this match falls through to
         // below -- see run_transient_streamed's own doc comment for why. Returns from `run`
