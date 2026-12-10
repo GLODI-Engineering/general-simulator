@@ -323,6 +323,14 @@ pub struct SystemCaches {
     /// system, and is also exactly when the active set genuinely changes, so starting the next
     /// step cold there costs nothing and keeps this from outliving what it describes.
     pub previous_z: Option<Vec<f64>>,
+    /// The evaluated system the fold reads, written in place on every step by
+    /// `evaluate_cached_into` (#223). Returning a fresh `NumericMnaSystem` allocated its
+    /// matrices and vectors on every step, cache hit or not; this holds them for the life of the
+    /// system, so a step whose `A` and `K` are unchanged allocates nothing for them.
+    pub numeric: general_mna::NumericMnaSystem,
+    /// The trapezoidal step's source vector at `t - dt`, written in place by
+    /// `evaluate_u_cached_into` for the same reason.
+    pub u_prev: Vec<f64>,
 }
 
 impl SystemCaches {
@@ -335,6 +343,8 @@ impl SystemCaches {
             devices: crate::topology::DeviceTable::default(),
             evaluations: general_mna::EvaluationCache::new(system),
             previous_z: None,
+            numeric: general_mna::NumericMnaSystem::default(),
+            u_prev: Vec::new(),
         }
     }
 }
