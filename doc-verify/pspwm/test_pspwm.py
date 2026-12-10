@@ -86,5 +86,26 @@ def test_phase_input_is_a_lead_not_a_lag():
     assert t_ref - t_lead == 0.25
 
 
+def test_duty_out_of_range_is_a_warning_once_and_changes_nothing():
+    """## Errors: a duty input outside [0,1] raises the same once-per-block `duty-out-of-range`
+    warning as kind=pwm; --fail-on does not count it; the output is the clamped duty's."""
+    import _range_warning as rw
+    warned, _ = rw.assert_one_warning(HERE / "warn_duty_out_of_range.cir", "duty-out-of-range",
+                                      "PSPWM1", {"duty": -0.2, "bound": 0.0})
+    rc, at_zero, _, diags = rw.run_with_events(HERE / "warn_duty_at_zero.cir")
+    assert rc == 0 and diags == [], diags
+    for name in ("PSPWM1", "PSPWM1_comp"):
+        assert rw.column(warned, name) == rw.column(at_zero, name)
+
+
+def test_freq_out_of_range_is_clamped_without_a_warning():
+    """## Errors: only the duty input is watched -- a freq above f_max raises nothing."""
+    import _range_warning as rw
+    rc, _, stderr, diags = rw.run_with_events(HERE / "freq_out_of_range_is_silent.cir")
+    assert rc == 0, stderr
+    assert diags == [], diags
+    assert "warning: " not in stderr, stderr
+
+
 if __name__ == "__main__":
     _lib.run_all(sys.modules[__name__])

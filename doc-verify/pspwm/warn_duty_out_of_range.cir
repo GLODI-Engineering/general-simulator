@@ -1,0 +1,6 @@
+* PWM Modulator 2 -- the "## Errors" claim that a duty input outside [0,1] raises the same
+* once-per-block `duty-out-of-range` warning as kind=pwm. DUTY = -0.2, clamped to 0.
+DUTY kind=const value=-0.2
+FREQ kind=const value=10000
+PHASE kind=const value=0
+PSPWM1 kind=pspwm f_min=1000 f_max=50000 inputs=FREQ,PHASE,DUTY

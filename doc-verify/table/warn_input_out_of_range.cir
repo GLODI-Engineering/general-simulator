@@ -1,0 +1,7 @@
+* Table -- the "## Errors" claim that a read outside the points is not an error but the first
+* one per block is reported once as a `table-input-out-of-range` warning (general-simulator#63).
+* X = 1e5 * t; at dt = 1e-5 the reads are x = 1, 2, 3, 4, ... so the first read past the last
+* point x = 3.5 is x = 4 at step 3. T holds the last point's y = 0 from there on.
+X0 kind=time
+X kind=gain in=X0 k=1e5
+T kind=table in=X points=[[0,0],[1,10],[3.5,0]]

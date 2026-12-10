@@ -5,5 +5,10 @@
 * time ramp X: T = 5 at x = 0.5 (mid-ramp), 10 across the flat [1,2] segment, 5 at x = 2.5
 * (mid-fall), and held at the nearest endpoint's value (0) past the last point, at x = 3.5
 * (see test_table.py::test_example_interpolates_and_holds_ends).
+*
+* Run to t = 4 at dt = 0.5, the read at x = 3.5 (step 6) is past the last point, so the run
+* also prints one `table-input-out-of-range` warning and still exits 0. That is deliberate:
+* the hold past the end is what this example shows, and the warning is the documented
+* behaviour of such a read (see warn_input_out_of_range.cir for the warning's own claims).
 X kind=time
 T kind=table in=X points=[[0,0],[1,10],[2,10],[3,0]]

@@ -1,0 +1,6 @@
+* PWM Modulator 2 -- the reference for warn_duty_out_of_range.cir: the same block at a duty of
+* exactly 0, the bound -0.2 is clamped to. In range, so no warning.
+DUTY kind=const value=0
+FREQ kind=const value=10000
+PHASE kind=const value=0
+PSPWM1 kind=pspwm f_min=1000 f_max=50000 inputs=FREQ,PHASE,DUTY

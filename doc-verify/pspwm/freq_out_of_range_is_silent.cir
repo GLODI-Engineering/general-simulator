@@ -1,0 +1,6 @@
+* PWM Modulator 2 -- the "## Errors" claim that only the duty input is watched: FREQ = 100 kHz
+* is above f_max = 50 kHz and is clamped to it, but no warning is raised for it.
+DUTY kind=const value=0.4
+FREQ kind=const value=100000
+PHASE kind=const value=0
+PSPWM1 kind=pspwm f_min=1000 f_max=50000 inputs=FREQ,PHASE,DUTY
