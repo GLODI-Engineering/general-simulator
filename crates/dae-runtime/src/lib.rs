@@ -1952,9 +1952,13 @@ fn fold_and_solve_unlocated(
     // them walked two `order x order` fields of expression trees per step to reproduce exactly
     // what the step before produced. The cache validates against the symbols those two matrices
     // actually read rather than assuming which inputs vary.
-    let numeric0 = system
-        .evaluate_cached(&base_values, &mut caches.evaluations)
+    //
+    // Written into `caches.numeric` rather than returned (#223), so its matrices and vectors are
+    // reused from one step to the next instead of allocated on every step.
+    system
+        .evaluate_cached_into(&base_values, &mut caches.evaluations, &mut caches.numeric)
         .map_err(DaeError::Evaluate)?;
+    let numeric0 = &caches.numeric;
     #[cfg(feature = "probe_phases")]
     probe::add(&probe::EVAL, _eval_start.elapsed());
     #[cfg(feature = "probe_phases")]
@@ -2016,12 +2020,12 @@ fn fold_and_solve_unlocated(
                 // re-evaluate, only the discrete sample already used last step, zero-order-held
                 // for that step, exactly the sampled-data convention this whole block graph
                 // uses) for a `Sig2Phys`-driven one. Skipped (and `numeric0.u`
-                // cloned directly, exactly the previous behavior) only when there are neither,
+                // borrowed directly, exactly the previous behavior) only when there are neither,
                 // since u_n == u_{n+1} trivially and a second `evaluate` call would be pure
                 // overhead.
-                let u_prev: Vec<f64> =
+                let u_prev: &[f64] =
                     if system.transient_sources().is_empty() && extra_values_prev.is_empty() {
-                        numeric0.u.clone()
+                        &numeric0.u
                     } else {
                         let mut base_values_prev = base_values.clone();
                         for (name, transient_fn) in system.transient_sources() {
@@ -2034,9 +2038,16 @@ fn fold_and_solve_unlocated(
                         // would also walk both `order x order` expression matrices to build an
                         // `A` and a `K` that are discarded on the next line. That second full
                         // evaluation measured as the largest single phase of a transient run.
+                        //
+                        // Into `caches.u_prev`, reused across steps like `caches.numeric` (#223).
                         system
-                            .evaluate_u(&base_values_prev)
-                            .map_err(DaeError::Evaluate)?
+                            .evaluate_u_cached_into(
+                                &base_values_prev,
+                                &mut caches.evaluations,
+                                &mut caches.u_prev,
+                            )
+                            .map_err(DaeError::Evaluate)?;
+                        &caches.u_prev
                     };
                 // Row slices rather than `[(row, col)]`, as in the backward-Euler arm: two
                 // `order x order` passes per step, each a dot product against `x_prev`.
