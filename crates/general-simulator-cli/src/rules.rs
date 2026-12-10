@@ -1649,6 +1649,15 @@ impl Reporter {
     /// The console is the caller's, not this method's: a deck with no `kind=rule` card has no
     /// reporter at all, and the run log is the one surface every caller has, so printing it
     /// here would make it depend on whether the deck happened to declare a rule.
+    /// A `--progress` record (#114), flushed so a reader of the stream sees it now rather than
+    /// when the buffer fills. Best effort, like every other progress write.
+    pub fn progress(&mut self, line: &str) {
+        if let Some(writer) = &mut self.jsonl {
+            let _ = writeln!(writer, "{line}");
+            let _ = writer.flush();
+        }
+    }
+
     pub fn record_libraries(&mut self, loaded: &[LoadedLibrary]) -> Result<(), UsageError> {
         if loaded.is_empty() {
             return Ok(());

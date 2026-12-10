@@ -5,7 +5,7 @@ general-simulator <netlist> [--devices <file>] [--mode dc|transient] [--tfinal T
                    [--dt DT | --dt-max T --dt-min T --dt-init T --reltol R --abstol A]
                    [--max-steps N]
                    [--format csv|raw|samples] [--out <path>] [--out-every N]
-                   [--events <path>] [--events-text <path>]
+                   [--events <path>] [--events-text <path>] [--progress]
                    [--checkpoint-out <file>] [--checkpoint-every T] [--resume <file>]
 general-simulator (--help | -h)
 general-simulator (--version | -V)
@@ -29,6 +29,7 @@ is optional.
 | `--out-every N` | Write only every Nth resolved point. Thins the output, never the computation — see below. Default: `1`. |
 | `--events <path>` | Where the JSONL event stream goes, including the diagnostic record a failed run writes. Emptied at the start of every run, so it only ever holds this run's records. Default: `<netlist stem>.events.jsonl`, beside the netlist. |
 | `--events-text <path>` | Where its human-readable twin goes, independently of `--events`. Default: `<netlist stem>.events.txt`. Both files are written only for a netlist that declares rules, and a path that cannot be created is an error — see below. |
+| `--progress` | Write a `"record": "progress"` line to the event stream every 0.5 s of wall-clock time, and once when the run ends: the simulated time reached, `--tfinal` and the step. Needs a stream (`--events`, or a deck that declares rules) and `--mode transient`. See below. |
 | `--checkpoint-out <file>` | Write the run's complete state at `--tfinal` so a later run can `--resume` it. See [Checkpoint and resume](checkpoint-resume.md). |
 | `--checkpoint-every T` | With `--checkpoint-out`: also rewrite that file every `T` seconds of simulated time, so a killed run loses at most `T`. |
 | `--resume <file>` | Continue from a checkpoint instead of from $t = 0$; `--tfinal` stays absolute. Only loads into the deck it was written from. |
@@ -189,6 +190,22 @@ The path given to `--events` is emptied as soon as the run starts, whatever the 
 running the same deck twice into one path leaves only the second run's records. A run that ends
 with nothing to report leaves the file there, empty: an empty stream means "this run said
 nothing", never "an earlier run's records".
+
+### `--progress`: how far a long run has got
+
+Under `--format raw` and `--format samples` stdout carries nothing until the run ends. With
+`--progress`, the event stream gets a line every half second of wall-clock time, and one more when
+the run ends:
+
+```json
+{"record":"progress","time":0.25980,"t_final":1.0,"step":25979}
+```
+
+`time / t_final` is the fraction of the run done. The final record carries where the run ended,
+whether it finished, stopped or failed, and comes before the summary and any diagnostic. Without
+the flag nothing changes. It needs a stream to write into, so give it `--events <path>` (or run a
+deck that declares rules), and it only applies to `--mode transient`. Either mistake is refused
+before the run as `incompatible-flags`.
 
 ### A failure goes into the stream too
 

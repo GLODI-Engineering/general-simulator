@@ -70,6 +70,7 @@ fn help_succeeds_on_stdout_and_covers_every_flag_the_parser_accepts() {
             "--checkpoint-out",
             "--checkpoint-every",
             "--resume",
+            "--progress",
             "--help",
             "--version",
         ] {
