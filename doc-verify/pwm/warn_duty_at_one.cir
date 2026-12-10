@@ -1,0 +1,5 @@
+* PWM Modulator 1 -- the reference for warn_duty_out_of_range.cir: the same block at a duty of
+* exactly 1, the bound the out-of-range duty is clamped to. In range, so no warning; its PWM1
+* column is what "the output is unchanged" is compared against.
+DUTY kind=const value=1
+PWM1 kind=pwm freq=10000 in=DUTY

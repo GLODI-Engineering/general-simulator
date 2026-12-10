@@ -19,8 +19,16 @@ def _row_at(rows, t):
 
 def test_example_interpolates_and_holds_ends():
     """## Example: linear interpolation through [[0,0],[1,10],[2,10],[3,0]] -- 5 at x=0.5,
-    10 on the flat [1,2] segment, 5 at x=2.5, held at the last point's 0 past x=3."""
-    _, stdout, _ = _lib.run_transient(HERE / "example.cir", tfinal=4, dt=0.5)
+    10 on the flat [1,2] segment, 5 at x=2.5, held at the last point's 0 past x=3.
+
+    Reading past x=3 is what shows the hold, so the run also reports it, once, as a
+    `table-input-out-of-range` warning at x=3.5 -- expected, and asserted here so the example
+    and its warning cannot drift apart unnoticed."""
+    _, stdout, stderr = _lib.run_transient(HERE / "example.cir", tfinal=4, dt=0.5)
+    warnings = [line for line in stderr.splitlines() if line.startswith("warning: ")]
+    assert len(warnings) == 1, stderr
+    assert "block 'T' was read at x = 3.5" in warnings[0], stderr
+    assert "above its last point x = 3:" in warnings[0], stderr
     rows = _lib.parse_csv(stdout)
     assert _row_at(rows, 0.5)["T"] == 5.0
     for t in (1.0, 1.5, 2.0):
@@ -59,6 +67,28 @@ def test_points_sorted_ascending_at_parse_time():
     assert _row_at(rows, 1.5)["A"] == 10.0
     assert _row_at(rows, 2.5)["A"] == 5.0
     assert _row_at(rows, 3.5)["A"] == 0.0
+
+
+def test_input_out_of_range_is_a_warning_once_and_changes_nothing():
+    """## Errors: a read past the last point is not an error. The first one per block is
+    reported once as `table-input-out-of-range` with fields.x and fields.bound; --fail-on does
+    not count it; T keeps answering the endpoint's y."""
+    import _range_warning as rw
+    stdout, record = rw.assert_one_warning(HERE / "warn_input_out_of_range.cir",
+                                           "table-input-out-of-range", "T", {"bound": 3.5})
+    assert abs(record["fields"]["x"] - 4.0) < 1e-9, record
+    assert record["when"]["step"] == 3, record
+    assert "index" not in record["fields"], record
+    rows = _lib.parse_csv(stdout)
+    assert all(r["T"] == 0.0 for r in rows if r["t"] >= 4e-5 - 1e-12), rows
+
+
+def test_vector_input_out_of_range_names_the_element():
+    """## Errors: for a Vector input the record also carries fields.index, the element."""
+    import _range_warning as rw
+    _, record = rw.assert_one_warning(HERE / "warn_vector_input_out_of_range.cir",
+                                      "table-input-out-of-range", "T",
+                                      {"x": 5.0, "bound": 3.0, "index": 1})
 
 
 if __name__ == "__main__":

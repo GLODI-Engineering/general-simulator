@@ -1,0 +1,4 @@
+* Table -- the "## Errors" claim that, for a Vector input, the warning also names the element
+* that went out of range as fields.index. Element 1 (x = 5) is past the last point x = 3.
+X kind=const value=[1,5,2]
+T kind=table in=X points=[[0,0],[1,10],[3,0]]

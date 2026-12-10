@@ -1436,7 +1436,7 @@ step, no internal oscillator.
 **Parameters**
 - `freq=<f64>` — fixed carrier frequency, Hz.
 - `in=<signal>` — the duty command, `[0,1]` (clamped internally; no error for a value
-  outside that range).
+  outside that range, but the first one is reported as a warning — see Errors).
 - `red=<f64>`, `fed=<f64>` — optional, default `0.0`; rising/falling-edge dead time,
   seconds.
 - `outputs=<main,complement>` — optional; defaults to `<name>,<name>_comp`. Exactly 2
@@ -1447,6 +1447,14 @@ step, no internal oscillator.
   exactly 2 entries (main, complement; got <n>)`.
 - `red=`/`fed=` present but not a number — the generic `field '<key>' is not a number`
   error.
+- Not an error: a duty outside `[0,1]` is clamped and the run goes on, but
+  general-simulator's CLI reports the **first** such duty per block, once, as a warning
+  with code `duty-out-of-range` (general-simulator#63): one `warning:` line on stderr
+  naming the block, the duty it was asked for and the bound it used, and, when the run
+  writes an event stream (`--events`), one L4 record of severity `warning` carrying the
+  same two numbers as `fields.duty` and `fields.bound`. The block's output is unchanged —
+  it is the output at the clamped duty — and `--fail-on` does not count the warning, so
+  the exit code is the one the run would have had without it.
 
 **Netlist form**
 ```text
@@ -1489,7 +1497,8 @@ resonant converter's own ZVS margin, not just bookkeeping.
   thing; applied as a **lead**: conduction begins at $(1 - \text{phase})$ of the
   carrier period, so `0.25` starts the pulse three quarters of the way through the
   period, not one quarter — see the user guide's gate-bindings chapter for the run that
-  shows it), `duty` (`[0,1]`, clamped).
+  shows it), `duty` (`[0,1]`, clamped; the first value outside it is reported as a
+  warning — see Errors).
 - `red=<f64>`, `fed=<f64>` — optional, default `0.0`; seconds, converted internally to a
   phase fraction using the current resolved frequency.
 - `outputs=<main,complement>` — optional; defaults to `<name>,<name>_comp`.
@@ -1505,6 +1514,12 @@ resonant converter's own ZVS margin, not just bookkeeping.
 - `outputs=` with a count other than 2 — same error as [`BlockKind::Pwm`]'s own.
 - `ic=` outside $0 \le \text{ic} < 1$ — rejected at parse time: `field 'ic' is the initial
   phase in cycles and must satisfy 0 <= ic < 1 (got <value>)`.
+- Not an error: a `duty` input outside `[0,1]` is clamped and the run goes on, with the
+  same once-per-block `duty-out-of-range` warning as [`BlockKind::Pwm`]'s own — one
+  `warning:` line on stderr and, with `--events`, one L4 `warning` record with
+  `fields.duty` and `fields.bound`. Only the third input is watched: a `freq` outside
+  `[f_min, f_max]` is clamped without a warning. The output is unchanged and `--fail-on`
+  does not count the warning.
 
 **Netlist form**
 ```text
@@ -1592,7 +1607,11 @@ first channel) and `CH2` (the second), each nameable anywhere a signal is.
 That makes a header-derived name a claim on the signal namespace, so a capture whose
 second column is headed `OUT` claims `OUT`. A clash with a block that already has that
 name is a hard error (`DuplicateBlockName`) rather than one silently winning, and
-`outputs=` is how it is resolved.
+`outputs=` is how it is resolved. Two columns of one capture claiming the *same* name —
+what a units row above the data does, since `second,Volt,Volt` is a preamble line of the
+data's own width — is refused the same way, by
+[`crate::wave_file::WaveFileError::DuplicateOutputName`]: a `ref=` naming the pair could
+not say which channel it meant.
 
 **Parameters**
 - `path=<file>` — required. A relative path resolves against the **process's working
@@ -1610,6 +1629,13 @@ name is a hard error (`DuplicateBlockName`) rather than one silently winning, an
   sample's time so the capture starts at `t = 0`). A scope export is centred on its
   trigger and starts negative; a capture that silently began at `t = -5 ms` would put a
   whole comparison half a window out of phase.
+- `tstep=<seconds>` / `tstart=<seconds>` — optional; the capture's time is
+  `tstart + tstep * row` and the time column's own values go unread. For the export
+  family that writes a sample **index** in the first column and the real time base only
+  in the header, as a `Start` and an `Increment`: nothing in the data rows can recover
+  it, so it is given here rather than inferred. `tstep=` turns this on, `tstart=`
+  defaults to 0 beside it, and `tstart=` alone is refused. `tshift=` then applies to the
+  synthesised times exactly as it does to a file's own.
 - `scale=` / `offset=` — optional; `scale * v + offset` per value, for a ×10 probe or a
   removed DC offset.
 - `skip=<n>` / `delim=<char>` — optional; override the preamble detection (any leading
@@ -1620,13 +1646,16 @@ Every refusal names the file and, where there is one, the line: a missing file, 
 row, a non-numeric field, a time column that decreases, a one-column file, a column that
 is not there (listing the ones that are), and a number written with a decimal comma —
 which is refused rather than guessed at, because `0,001;1,23` is four fields with a
-comma separator and two numbers without one. See [`crate::wave_file::WaveFileError`].
+comma separator and two numbers without one. Two outputs that would share a name are
+refused too, as is a time column of consecutive integers from zero — a sample index read
+as seconds is a 10 ms capture stretched over 20 s with nothing on screen to show it, and
+`tstep=` is the answer the message names. See [`crate::wave_file::WaveFileError`].
 
 **Netlist form**
 ```text
 NAME kind=filewave path=<file> [outputs=<n1,n2>] [time=<col>] [cols=<c1,c2>]
      [interp=linear|hold] [after=hold|repeat|zero|error] [tshift=auto|none|<s>]
-     [scale=<k>] [offset=<v>] [skip=<n>] [delim=<char>]
+     [tstart=<s>] [tstep=<s>] [scale=<k>] [offset=<v>] [skip=<n>] [delim=<char>]
 ```
 
 **Example**
@@ -2014,7 +2043,8 @@ VSUM kind=sum inputs=OA,OB signs=1,1
 **Description**
 A `table(x, a, b, c, d, ...)`-style lookup: linear interpolation through the fixed
 `(x, y)` breakpoints (elementwise for a `Vector` input), clamped — not extrapolated —
-outside the range, holding the nearest endpoint's `y`. Implemented by
+outside the range, holding the nearest endpoint's `y`; the first such read is reported
+as a warning (see Errors). Implemented by
 `continuous_blocks::waveform_arithmetic::table`.
 
 **Parameters**
@@ -2032,6 +2062,15 @@ outside the range, holding the nearest endpoint's `y`. Implemented by
   `table needs at least one point`.
 - A missing `in=`/`points=` is the generic `missing field '<key>'` error — see
   [`BlockInstance`]'s own doc comment.
+- Not an error: a read below the first or above the last `x` is answered with that
+  endpoint's `y` and the run goes on, but general-simulator's CLI reports the **first**
+  such read per block, once, as a warning with code `table-input-out-of-range`
+  (general-simulator#63): one `warning:` line on stderr naming the block, the `x` it was
+  read at and the endpoint it went past, and, when the run writes an event stream
+  (`--events`), one L4 record of severity `warning` with `fields.x` and `fields.bound`
+  (plus `fields.index`, the element, for a `Vector` input). The block's output is
+  unchanged and `--fail-on` does not count the warning, so the exit code is the one the
+  run would have had without it.
 
 **Netlist form**
 ```text

@@ -1,0 +1,7 @@
+* PWM Modulator 1 -- the "## Errors" claim that a duty outside [0,1] is not an error but the
+* first one per block is reported once as a `duty-out-of-range` warning (general-simulator#63).
+* DUTY = 1.4 on every step, so PWM1 is asked for it at step 0 and on every step after; it is
+* clamped to 1, reported once, and the run still exits 0 -- even under --fail-on warning.
+* Its PWM1 column must equal warn_duty_at_one.cir's, where the duty is exactly the bound.
+DUTY kind=const value=1.4
+PWM1 kind=pwm freq=10000 in=DUTY

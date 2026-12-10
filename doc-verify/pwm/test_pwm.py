@@ -32,5 +32,17 @@ def test_bad_outputs_count_is_rejected():
     assert "needs exactly 2 entries" in stderr
 
 
+def test_duty_out_of_range_is_a_warning_once_and_changes_nothing():
+    """## Errors: a duty outside [0,1] is not an error. The first one per block is reported
+    once as `duty-out-of-range` (stderr `warning:` line + L4 warning record with fields.duty and
+    fields.bound), --fail-on does not count it, and PWM1 is what it is at the clamped duty."""
+    import _range_warning as rw
+    warned, _ = rw.assert_one_warning(HERE / "warn_duty_out_of_range.cir", "duty-out-of-range",
+                                      "PWM1", {"duty": 1.4, "bound": 1.0})
+    rc, at_one, _, diags = rw.run_with_events(HERE / "warn_duty_at_one.cir")
+    assert rc == 0 and diags == [], diags
+    assert rw.column(warned, "PWM1") == rw.column(at_one, "PWM1")
+
+
 if __name__ == "__main__":
     _lib.run_all(sys.modules[__name__])
