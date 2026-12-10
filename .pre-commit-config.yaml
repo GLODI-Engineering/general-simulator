@@ -1,8 +1,7 @@
-repos:
-  - repo: local
-    hooks:
-      - id: style-guard
-        name: local style checks
-        language: system
-        entry: bash scripts/style-guard.sh
-        pass_filenames: false
+# No hooks are committed here. The style check this used to run, scripts/style-guard.sh, is
+# gitignored, so the entry named a file a fresh clone does not have (#235). Where it is
+# installed, a machine-wide git hook runs that local script instead.
+#
+# The file stays, empty, because a clone that ran `pre-commit install` has a hook that refuses
+# every commit when this file is missing. The required gates are in AGENTS.md and run by hand.
+repos: []
