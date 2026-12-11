@@ -1946,6 +1946,40 @@ fn fold_and_solve_unlocated(
     for (name, value) in extra_values {
         base_values.insert(name.clone(), *value);
     }
+    // A trapezoidal step's sources at `t - dt`, evaluated *before* this step's own system: the
+    // view `evaluate_cached_view` returns below borrows `caches.evaluations` until the fold is
+    // done with it, so nothing after it can use that cache (general-mna#117).
+    //
+    // Needed only when something moves between steps: a time-varying source (its value at
+    // `t - dt`) or a block graph (the previous step's sampled outputs, zero-order held). With
+    // neither, u_n == u_{n+1} and `numeric0.u` is used for both, below.
+    //
+    // `evaluate_u`, not `evaluate`: only `u` is read, and `evaluate` would also walk both
+    // `order x order` expression matrices to build an `A` and a `K` that are discarded. That
+    // second full evaluation once measured as the largest single phase of a transient run.
+    // Timed under `aeff`, where it was before it moved here, so that phase stays comparable.
+    #[cfg(feature = "probe_phases")]
+    let _uprev_start = std::time::Instant::now();
+    let u_prev_needed = matches!(scheme, Scheme::Trapezoidal { .. })
+        && !(system.transient_sources().is_empty() && extra_values_prev.is_empty());
+    if let (true, Scheme::Trapezoidal { dt }) = (u_prev_needed, scheme) {
+        let mut base_values_prev = base_values.clone();
+        for (name, transient_fn) in system.transient_sources() {
+            base_values_prev.insert(name.clone(), transient_fn.value_at(t - dt));
+        }
+        for (name, value) in extra_values_prev {
+            base_values_prev.insert(name.clone(), *value);
+        }
+        system
+            .evaluate_u_cached_into(
+                &base_values_prev,
+                &mut caches.evaluations,
+                &mut caches.u_prev,
+            )
+            .map_err(DaeError::Evaluate)?;
+    }
+    #[cfg(feature = "probe_phases")]
+    probe::add(&probe::AEFF, _uprev_start.elapsed());
     #[cfg(feature = "probe_phases")]
     let _eval_start = std::time::Instant::now();
     // `A` and `K` are conductances: component values and the diodes' pinned reference slopes.
@@ -1954,12 +1988,12 @@ fn fold_and_solve_unlocated(
     // what the step before produced. The cache validates against the symbols those two matrices
     // actually read rather than assuming which inputs vary.
     //
-    // Written into `caches.numeric` rather than returned (#223), so its matrices and vectors are
-    // reused from one step to the next instead of allocated on every step.
-    system
-        .evaluate_cached_into(&base_values, &mut caches.evaluations, &mut caches.numeric)
+    // Borrowed from the cache rather than copied out of it (general-mna#117): on a step the
+    // cache answers, `evaluate_cached_into` copied the held `A` and `K` into a buffer of ours
+    // (#223) and compared the names; this copies nothing and allocates nothing.
+    let numeric0 = system
+        .evaluate_cached_view(&base_values, &mut caches.evaluations)
         .map_err(DaeError::Evaluate)?;
-    let numeric0 = &caches.numeric;
     #[cfg(feature = "probe_phases")]
     probe::add(&probe::EVAL, _eval_start.elapsed());
     #[cfg(feature = "probe_phases")]
@@ -1971,7 +2005,7 @@ fn fold_and_solve_unlocated(
     // how much *this* step's resolved diode current contributes to x/V — see Scheme::Trapezoidal.
     let (a_eff, u_eff_base, coupling_scale): (general_mna::Matrix<f64>, Vec<f64>, f64) =
         match scheme {
-            Scheme::Dc => (numeric0.a.clone(), numeric0.u.clone(), 1.0),
+            Scheme::Dc => (numeric0.a.clone(), numeric0.u.to_vec(), 1.0),
             Scheme::BackwardEuler { dt } => {
                 // Written over the flat row-major slices rather than with `[(row, col)]`.
                 // `Matrix`'s `Index` asserts both subscripts on every access, so the subscripted
@@ -2014,42 +2048,20 @@ fn fold_and_solve_unlocated(
                 // True trapezoidal RHS uses (B/2)*(u_n + u_{n+1}), not B*u_{n+1} alone (see
                 // Scheme::Trapezoidal's own doc comment) -- correct as-is only because every
                 // netlist source was constant (u_n == u_{n+1}) until time-varying sources
-                // existed. `u_prev` re-evaluates the netlist's own linear sources at `t - dt`
-                // for a `TransientFunction` source (an analytic, re-evaluatable function of
-                // time), and substitutes `extra_values_prev` (the *previous* step's already-
-                // computed block outputs -- a block-driven source has no analytic form to
-                // re-evaluate, only the discrete sample already used last step, zero-order-held
-                // for that step, exactly the sampled-data convention this whole block graph
-                // uses) for a `Sig2Phys`-driven one. Skipped (and `numeric0.u`
-                // borrowed directly, exactly the previous behavior) only when there are neither,
-                // since u_n == u_{n+1} trivially and a second `evaluate` call would be pure
-                // overhead.
-                let u_prev: &[f64] =
-                    if system.transient_sources().is_empty() && extra_values_prev.is_empty() {
-                        &numeric0.u
-                    } else {
-                        let mut base_values_prev = base_values.clone();
-                        for (name, transient_fn) in system.transient_sources() {
-                            base_values_prev.insert(name.clone(), transient_fn.value_at(t - dt));
-                        }
-                        for (name, value) in extra_values_prev {
-                            base_values_prev.insert(name.clone(), *value);
-                        }
-                        // `evaluate_u`, not `evaluate`: only `u` is read here, and `evaluate`
-                        // would also walk both `order x order` expression matrices to build an
-                        // `A` and a `K` that are discarded on the next line. That second full
-                        // evaluation measured as the largest single phase of a transient run.
-                        //
-                        // Into `caches.u_prev`, reused across steps like `caches.numeric` (#223).
-                        system
-                            .evaluate_u_cached_into(
-                                &base_values_prev,
-                                &mut caches.evaluations,
-                                &mut caches.u_prev,
-                            )
-                            .map_err(DaeError::Evaluate)?;
-                        &caches.u_prev
-                    };
+                // existed. `u_prev`, evaluated above before this step's own system, holds the
+                // netlist's own linear sources at `t - dt` for a `TransientFunction` source (an
+                // analytic, re-evaluatable function of time), with `extra_values_prev` (the
+                // *previous* step's already-computed block outputs -- a block-driven source has
+                // no analytic form to re-evaluate, only the discrete sample already used last
+                // step, zero-order-held for that step, exactly the sampled-data convention this
+                // whole block graph uses) for a `Sig2Phys`-driven one. With neither,
+                // `numeric0.u` stands for both, since u_n == u_{n+1} trivially and a second
+                // evaluation would be pure overhead.
+                let u_prev: &[f64] = if u_prev_needed {
+                    &caches.u_prev
+                } else {
+                    numeric0.u
+                };
                 // Row slices rather than `[(row, col)]`, as in the backward-Euler arm: two
                 // `order x order` passes per step, each a dot product against `x_prev`.
                 let k_rows = numeric0.k.as_slice();
