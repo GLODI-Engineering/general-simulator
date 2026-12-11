@@ -75,6 +75,7 @@ if [ "$part" != python ]; then
   ./scripts/check-advertised-gates-tracked.sh
   ./scripts/check-gate-scope.sh
   ./scripts/check-documented-gate-is-ci.sh
+  ./scripts/check-no-tracked-ignored-files.sh
 fi
 
 if [ "$part" != default ]; then
