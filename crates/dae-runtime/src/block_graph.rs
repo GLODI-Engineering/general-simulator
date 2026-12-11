@@ -34,6 +34,7 @@
 //! Rust-level convenience for simple direct callers; this module is the general one, used by
 //! `general-simulator-cli` unconditionally for every ideal switch-containing transient run.
 
+use crate::Seconds;
 use std::collections::{BTreeMap, BTreeSet};
 
 use continuous_blocks::logic::{as_bool, from_bool, rising_edge, srlatch_next};
@@ -959,10 +960,13 @@ pub(crate) fn sample_period_below_step_message(
     let ratio = format!("{:.3}", dt / period);
     let ratio = ratio.trim_end_matches('0').trim_end_matches('.');
     format!(
-        "block '{block}' has a sample period of {period:e} s, shorter than the solver step of \
-         {dt:e} s taken at step {step} (t = {t:e} s): it runs at most once per step, {ratio}x \
-         slower than its period asks for. Use a step no longer than {period:e} s for it to run \
-         on its own clock"
+        "block '{block}' has a sample period of {period} s, shorter than the solver step of \
+         {dt} s taken at step {step} (t = {t} s): it runs at most once per step, {ratio}x \
+         slower than its period asks for. Use a step no longer than {period} s for it to run \
+         on its own clock",
+        period = Seconds::exact(period),
+        dt = Seconds::exact(dt),
+        t = Seconds::exact(t)
     )
 }
 

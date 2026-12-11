@@ -86,6 +86,7 @@
 //! that sibling repository a compile error here, which is a coupling this contract exists to
 //! avoid; their own `Display` already carries what they know, and `message` carries that.
 
+use crate::Seconds;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -526,8 +527,9 @@ impl Diagnostic {
             when: Some(known.when),
             fields: known.fields,
             message: format!(
-                "abandoned at step {step} (t = {time:e} s): '{output}' is not a finite number. \
-                 Nothing in the waveform after this point means anything."
+                "abandoned at step {step} (t = {time} s): '{output}' is not a finite number. \
+                 Nothing in the waveform after this point means anything.",
+                time = Seconds::exact(time)
             ),
             hint: None,
         }
@@ -565,9 +567,10 @@ impl Diagnostic {
             when: Some(known.when),
             fields: known.fields,
             message: format!(
-                "block '{block}' was asked for a duty of {duty} at step {step} (t = {time:e} s), \
+                "block '{block}' was asked for a duty of {duty} at step {step} (t = {time} s), \
                  outside [0, 1]: it uses a duty of {bound} instead, so its main output is held \
-                 {held}. Reported once for this block"
+                 {held}. Reported once for this block",
+                time = Seconds::exact(time)
             ),
             hint: None,
         }
@@ -605,10 +608,11 @@ impl Diagnostic {
             when: Some(known.when),
             fields: known.fields,
             message: format!(
-                "block '{block}' was read at x = {x}{element} at step {step} (t = {time:e} s), \
+                "block '{block}' was read at x = {x}{element} at step {step} (t = {time} s), \
                  {side} its {which} point x = {bound}: it answers that point's y, held rather \
                  than extrapolated, so the table does not cover the range it is used over. \
-                 Reported once for this block"
+                 Reported once for this block",
+                time = Seconds::exact(time)
             ),
             hint: None,
         }

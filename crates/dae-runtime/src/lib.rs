@@ -33,6 +33,7 @@ pub mod diagnostic;
 mod linsolve;
 /// Where in a run a solve-stage failure happened — the step, the instant and the switch
 /// configuration. See the module's own doc comment.
+mod seconds;
 pub mod solve_location;
 mod step_context;
 mod step_control;
@@ -60,6 +61,7 @@ pub use closed_loop::simulate_closed_loop;
 pub use closed_loop::{
     sawtooth_carrier, simulate_closed_loop_run, ClosedLoopCallbacks, ClosedLoopController,
 };
+pub use seconds::Seconds;
 pub use solve_location::{DeviceState, SolveLocation, SwitchConfiguration};
 pub use step_control::{AdaptiveConfig, TimeStep};
 
@@ -817,8 +819,10 @@ impl std::fmt::Display for DaeError {
             } => write!(
                 f,
                 "the adaptive step size collapsed: {steps_taken} steps reached only \
-                 {t_reached:e} s of the {t_final:e} s asked for. Run with a fixed step \
-                 (`--dt`), or loosen `--reltol`/`--abstol`"
+                 {t_reached} s of the {t_final} s asked for. Run with a fixed step \
+                 (`--dt`), or loosen `--reltol`/`--abstol`",
+                t_reached = Seconds::exact(*t_reached),
+                t_final = Seconds::exact(*t_final)
             ),
             DaeError::GateTargetNotSig2Voltage {
                 gate,
@@ -863,12 +867,14 @@ impl std::fmt::Display for DaeError {
                 t_final,
             } => write!(
                 f,
-                "block `{block}` reads `{source}`, which ends at {covered:e} s, but the run \
-                 goes to {t_final:e} s. Past its last sample a capture holds its final value, \
+                "block `{block}` reads `{source}`, which ends at {covered} s, but the run \
+                 goes to {t_final} s. Past its last sample a capture holds its final value, \
                  so the rest of the run would be driven by a flat line -- which is what \
-                 `after=error` exists to refuse. Shorten the run to {covered:e} s, capture more \
+                 `after=error` exists to refuse. Shorten the run to {covered} s, capture more \
                  data, or choose `after=hold`/`repeat`/`zero` if a held, repeated or zero tail \
-                 is what you meant"
+                 is what you meant",
+                covered = Seconds::exact(*covered),
+                t_final = Seconds::exact(*t_final)
             ),
             DaeError::CheckpointFormat(message) => {
                 write!(f, "this checkpoint cannot be read: {message}")
@@ -927,11 +933,12 @@ impl std::fmt::Display for DaeError {
             }
             // The inner sentence first, unchanged, then the instant: the failure is still the
             // headline and the location qualifies it. The time is printed to a fixed six
-            // significant figures rather than with `{}`, because a loop's `t` has accumulated
+            // significant figures rather than exactly, because a loop's `t` has accumulated
             // one rounding error per step and `0.0005000000000000421` is not an instant anyone
             // can put a marker on. `when.time` on the L4 record carries the full `f64`.
             DaeError::AtStep { at, inner } => {
-                write!(f, "{inner} -- at t = {:.6e} s, step {}", at.time, at.step)?;
+                let time = Seconds::significant(at.time, 7);
+                write!(f, "{inner} -- at t = {time} s, step {}", at.step)?;
                 if !at.switches.is_empty() {
                     write!(
                         f,
