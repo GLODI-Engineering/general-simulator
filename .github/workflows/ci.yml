@@ -11,7 +11,7 @@ env:
 
 jobs:
   rust:
-    name: Rust (fmt, clippy, test -- default features)
+    name: Gates, default half (scripts/gates.sh -- fmt, codes, clippy, test, doc, checks)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -67,11 +67,11 @@ jobs:
       # which ref each sibling ended up on, matched or not, so that run's log says so.
       - name: Prefer sibling branches of the same name, when they exist
         shell: bash
-        working-directory: ${{ github.workspace }}
+        working-directory: general-simulator
         run: >-
-          bash general-simulator/scripts/ci/prefer-sibling-branches.sh
+          bash scripts/ci/prefer-sibling-branches.sh
           "${{ github.head_ref || github.ref_name }}"
-          spice-lsp general-mna gs-waveform-measurements
+          ../spice-lsp ../general-mna ../gs-waveform-measurements
 
       # Before cargo, so that the one failure a release pair really does produce --
       # the sibling's matching branch is not pushed yet, so its default branch was
@@ -119,38 +119,16 @@ jobs:
       - name: Install numpy (for the kind=pyblock fixtures)
         run: python -m pip install --upgrade "numpy<3"
 
-      - name: cargo fmt --check
-        run: cargo fmt --all -- --check
-
-      # `code` is the API of an L4 diagnostic, and an API written down in one place and raised
-      # from another drifts silently. This re-derives docs/contract/solve-codes.json from the
-      # mapping in crates/dae-runtime/src/diagnostic.rs and fails in either direction.
-      - name: the L4 diagnostic vocabulary matches what is raised
-        run: ./scripts/check-diagnostic-codes.sh
-
-      # docs/contract/solve-codes.json is generated from the registry in diagnostic.rs (#195);
-      # a hand edit, or a registry change committed without regenerating, fails here.
-      - name: the committed codes file is the one the registry generates
-        run: |
-          cargo run -q -p dae-runtime --example write-codes-json
-          git diff --exit-code docs/contract/solve-codes.json
-
-      - name: cargo clippy (default features -- no Python build dependency)
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: cargo test (default features)
-        run: cargo test --workspace --release -- --test-threads=1
-
-      # Not -D warnings: several crates have pre-existing broken rustdoc intra-doc links (doc
-      # comments cross-referencing symbols in a sibling crate, or private items) -- a real
-      # cleanup, but out of scope for wiring up CI itself; docs.yml's own existing `cargo doc`
-      # step (which actually publishes the docs site) already tolerates these the same way.
-      # cargo doc still fails this step outright on a genuine doc-build error, just not warnings.
-      - name: cargo doc
-        run: cargo doc --workspace --no-deps
+      # The default half of the gate: rustfmt, the L4 codes, clippy, test and doc with default
+      # features, and the repository's checks. The same file a contributor runs before pushing
+      # (gsim-core#170, rule 6); read it for the commands, not this workflow.
+      - name: scripts/gates.sh (default half)
+        env:
+          GATES_ONLY: default
+        run: ./scripts/gates.sh
 
   rust-python:
-    name: Rust (clippy, test -- python feature, kind=pyblock/kind=pyfunc)
+    name: Gates, python half (scripts/gates.sh -- clippy, test, doc-verify with kind=pyblock/kind=pyfunc)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -206,11 +184,11 @@ jobs:
       # which ref each sibling ended up on, matched or not, so that run's log says so.
       - name: Prefer sibling branches of the same name, when they exist
         shell: bash
-        working-directory: ${{ github.workspace }}
+        working-directory: general-simulator
         run: >-
-          bash general-simulator/scripts/ci/prefer-sibling-branches.sh
+          bash scripts/ci/prefer-sibling-branches.sh
           "${{ github.head_ref || github.ref_name }}"
-          spice-lsp general-mna gs-waveform-measurements
+          ../spice-lsp ../general-mna ../gs-waveform-measurements
 
       # Before cargo, so that the one failure a release pair really does produce --
       # the sibling's matching branch is not pushed yet, so its default branch was
@@ -259,28 +237,19 @@ jobs:
       - name: Install numpy (for the kind=pyblock fixtures)
         run: python -m pip install --upgrade "numpy<3"
 
-      - name: cargo clippy (python feature)
-        run: cargo clippy --workspace --all-targets --features general-simulator-cli/python -- -D warnings
+      # pytest for doc-verify, which the python half runs against a CLI built with `python`.
+      - name: Install pytest (for doc-verify)
+        run: python -m pip install --upgrade pytest
 
-      - name: cargo test (python feature)
-        run: cargo test --workspace --release --features general-simulator-cli/python -- --test-threads=1
-
-      # `doc-verify` is the proof that every `## Example` and `## Errors` claim in
-      # the Component Reference was run against the real CLI rather than written
-      # from plausible-looking prose. It lives in this job because this is the one
-      # that has what it needs: a CLI built with the `python` feature (six
-      # pyblock/pyfunc cases fail with PythonSupportNotCompiledIn without it),
-      # Octave for the octblock/octfunc folders, numpy, and the sibling checkouts.
-      #
-      # It builds the binary explicitly rather than relying on the test step above,
-      # because `cargo test` does not guarantee the CLI binary itself is built.
-      - name: build the CLI doc-verify subprocesses
-        run: cargo build --release -p general-simulator-cli --features python
-
-      - name: doc-verify (the documented examples still run)
-        run: |
-          python -m pip install --upgrade pytest
-          python -m pytest doc-verify -q
+      # The python half of the gate: clippy and test with `general-simulator-cli/python`, and
+      # doc-verify, which proves every `## Example` and `## Errors` claim in the Component
+      # Reference against the real CLI. It lives in this job because this is the one that has
+      # what it needs: the `python` feature (six pyblock/pyfunc cases fail with
+      # PythonSupportNotCompiledIn without it), Octave, numpy, and the sibling checkouts.
+      - name: scripts/gates.sh (python half)
+        env:
+          GATES_ONLY: python
+        run: ./scripts/gates.sh
 
   llms-fresh:
     # `book/llms.txt` and `book/llms-full.txt` are committed, and the docs workflow regenerates
@@ -358,11 +327,11 @@ jobs:
       # which ref each sibling ended up on, matched or not, so that run's log says so.
       - name: Prefer sibling branches of the same name, when they exist
         shell: bash
-        working-directory: ${{ github.workspace }}
+        working-directory: general-simulator
         run: >-
-          bash general-simulator/scripts/ci/prefer-sibling-branches.sh
+          bash scripts/ci/prefer-sibling-branches.sh
           "${{ github.head_ref || github.ref_name }}"
-          spice-lsp general-mna gs-waveform-measurements
+          ../spice-lsp ../general-mna ../gs-waveform-measurements
 
       # Before cargo, so that the one failure a release pair really does produce --
       # the sibling's matching branch is not pushed yet, so its default branch was
@@ -435,3 +404,16 @@ jobs:
           rows="$(( $(wc -l < rc.csv) - 1 ))"
           echo "rows: $rows"
           test "$rows" -eq 100
+
+  # gsim-core#158/#170: the skills and checks every repository of the project carries are copies
+  # of gsim-core's, listed in .agents/skills/COPIED_FROM_GSIM_CORE. check-skill-copies.sh fetches
+  # gsim-core's default branch over the network to compare bytes, which is why it runs here and
+  # not in scripts/gates.sh; the other two shared checks run in both places.
+  shared-files-match-gsim-core:
+    name: The files copied from gsim-core match it
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/check-skill-copies.sh
+      - run: ./scripts/check-advertised-gates-tracked.sh
+      - run: ./scripts/check-anchored-statements.sh

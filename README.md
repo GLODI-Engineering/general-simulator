@@ -166,11 +166,9 @@ rule engine, which are tracked as issues.
 
 ## Development
 
-```bash
-cargo test --workspace
-cargo clippy --all-targets -- -D warnings
-cargo fmt --all -- --check
-```
+The gate is one file, [`scripts/gates.sh`](scripts/gates.sh), and CI runs that same file: read it
+for the commands, for what it needs on the machine (the sibling checkouts, `octave-cli`, numpy,
+pytest), and for what it leaves to other jobs.
 
 Continuity log: [`docs/journal/`](docs/journal/). Read the newest entry before continuing prior
 work. Non-obvious traps: [`docs/gotchas/INDEX.md`](docs/gotchas/INDEX.md).

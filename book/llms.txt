@@ -111,7 +111,7 @@ For contributors: the math, internal mechanism, and rationale behind every major
 ### Contributing
 
 - [Verification discipline](https://raw.githubusercontent.com/GLODI-Engineering/general-simulator/main/book/dev-guide/src/verification-discipline.md): This project's central rule, stated in AGENTS.md's "Verification discipline" section: numerical agreement alone is not proof.
-- [Required gates and workflow](https://raw.githubusercontent.com/GLODI-Engineering/general-simulator/main/book/dev-guide/src/workflow.md): The three commands every piece of work runs before it may be called done, verbatim from AGENTS.md's "Required gates" section:
+- [Required gates and workflow](https://raw.githubusercontent.com/GLODI-Engineering/general-simulator/main/book/dev-guide/src/workflow.md): Every piece of work runs the gate before it may be called done: one file, scripts/gates.sh.
 - [Journal and gotchas conventions](https://raw.githubusercontent.com/GLODI-Engineering/general-simulator/main/book/dev-guide/src/journal-and-gotchas.md): Two continuity mechanisms, both in docs/, both named in README.md's "Development" section as the things to consult before touching anything: "Continuity log: docs/journal/.
 - [Project boundaries: the sibling repos](https://raw.githubusercontent.com/GLODI-Engineering/general-simulator/main/book/dev-guide/src/project-boundaries.md): This repo sits in a directory with several siblings, and which repo owns which piece of the system is a *rule*, not a convenience.
 

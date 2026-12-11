@@ -9,9 +9,10 @@ Complementarity Problem (LCP). See [`README.md`](README.md) and
 ## Authority order
 
 1. Mechanical gates: formatters, Clippy, tests.
-2. Skills in `.claude/skills/<name>/SKILL.md` for recurring workflows.
-3. This file.
-4. `docs/architecture.md` and other documents under `docs/`.
+2. **[`.agents/skills/`](.agents/skills/README.md)**: documentation, and every deletion or rename, follows [`write-documentation`](.agents/skills/write-documentation/SKILL.md); every gate, check and copied file follows [`write-a-gate`](.agents/skills/write-a-gate/SKILL.md). Both are copies of gsim-core's, checked by `check-skill-copies.sh`. Change them there first.
+3. Skills in `.claude/skills/<name>/SKILL.md` for this repository's recurring workflows.
+4. This file.
+5. `docs/architecture.md` and other documents under `docs/`.
 
 ## Project boundaries
 
@@ -68,14 +69,12 @@ to hold at a time.
 
 ## Required gates
 
-```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test --workspace
-./scripts/check-diagnostic-codes.sh
-```
+Run the gate, `./scripts/gates.sh`, before pushing. CI's two "Gates" jobs run the same file, one
+half each (`GATES_ONLY=default` and `GATES_ONLY=python`), so what passes here is what a pull
+request shows (gsim-core#170, rule 6; `scripts/check-documented-gate-is-ci.sh` holds this). Its
+header says what it needs on the machine and what it leaves to other jobs.
 
-The last one is the L4 diagnostics vocabulary: `code` is the API of a diagnostic record, and this
+One of its steps is `./scripts/check-diagnostic-codes.sh`, the L4 diagnostics vocabulary: `code` is the API of a diagnostic record, and this
 checks `docs/contract/solve-codes.json` against the exhaustive mappings in
 `crates/dae-runtime/src/diagnostic.rs`. It fails in either direction — a variant that gained a
 code the declaration was not told about, and a code the declaration lists that nothing raises.

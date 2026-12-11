@@ -3,5 +3,5 @@
 # installed, a machine-wide git hook runs that local script instead.
 #
 # The file stays, empty, because a clone that ran `pre-commit install` has a hook that refuses
-# every commit when this file is missing. The required gates are in AGENTS.md and run by hand.
+# every commit when this file is missing. The gate is scripts/gates.sh, run by hand and by CI.
 repos: []

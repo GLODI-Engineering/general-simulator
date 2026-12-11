@@ -13207,23 +13207,23 @@ something outside the claim itself has checked it.
 
 # Required gates and workflow
 
-The three commands every piece of work runs before it may be called done, verbatim from
-`AGENTS.md`'s "Required gates" section:
+Every piece of work runs the gate before it may be called done: one file,
+[`scripts/gates.sh`](https://github.com/GLODI-Engineering/general-simulator/blob/main/scripts/gates.sh).
+`AGENTS.md`, `README.md` and `CONTRIBUTING.md` name it, and CI's two "Gates" jobs run it, one half
+each (`GATES_ONLY=default`, `GATES_ONLY=python`). The documented gate and the green check are
+therefore the same thing (gsim-core#170, rule 6). Read the script for the commands. It lists
+rustfmt, the L4 codes, clippy and test with and without the `python` feature, rustdoc,
+doc-verify and the repository's own checks. Its header says what it needs and what it leaves to
+other jobs.
 
-```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test --workspace
-```
+This file is the top of `AGENTS.md`'s authority order ("1. Mechanical gates: formatters, Clippy,
+tests."). Its steps are *gates*, not suggestions: Clippy runs with `-D warnings`, so a warning
+fails the build, and nothing merges with one. The documents used to spell the commands by hand,
+and four copies had drifted apart. One was a `cargo fmt --all` that rewrote files.
+`scripts/check-documented-gate-is-ci.sh` now refuses any document that spells its own.
 
-They are the top of `AGENTS.md`'s authority order ("1. Mechanical gates: formatters, Clippy,
-tests.") and they are *gates*, not suggestions: Clippy runs with `-D warnings`, so a warning
-fails the build; nothing merges with one. (`README.md`'s "Development" section lists the same
-three commands in a different order — the set is identical.) The repository's
-`.pre-commit-config.yaml` holds **no hooks** (`repos: []`), so the gates are run manually, and the journal entries record the
-result of running them at the bottom of every non-trivial change (grep
-`docs/journal/2026-08.md` for `cargo fmt --all` and you'll find one per entry). A
-that file used to run `scripts/style-guard.sh`, but the script is gitignored, so the entry named
+The repository's `.pre-commit-config.yaml` holds **no hooks** (`repos: []`), so the gate is run
+by hand. That file used to run `scripts/style-guard.sh`, but the script is gitignored, so the entry named
 a file a fresh clone does not have. Where it is installed, a machine-wide git hook runs the local
 script instead ([#235](https://github.com/GLODI-Engineering/general-simulator/issues/235)). The
 file itself stays, empty: a clone that ran `pre-commit install` refuses every commit when it is
