@@ -275,6 +275,8 @@ jobs:
     # drifted for two months. That is worse than not committing them: a reader who opens the
     # file in the repository cannot tell it is stale. This job makes staleness a failing check
     # instead, which is the cheaper half of "untrack them or keep them current by a gate".
+    # The check is scripts/check-llms-current.sh, which the gate's default half also runs
+    # (#252); this job is the same script, kept for its seconds-long feedback.
     name: Docs (llms.txt is current)
     runs-on: ubuntu-latest
     defaults:
@@ -291,15 +293,7 @@ jobs:
           python-version: "3.12"
 
       - name: Regenerate and compare
-        run: |
-          python3 scripts/generate-llms-txt.py
-          if ! git diff --quiet -- book/llms.txt book/llms-full.txt; then
-            echo "::error::book/llms.txt or book/llms-full.txt is out of date."
-            echo "Run 'python3 scripts/generate-llms-txt.py' and commit the result."
-            git diff --stat -- book/llms.txt book/llms-full.txt
-            exit 1
-          fi
-          echo "both files match their sources"
+        run: ./scripts/check-llms-current.sh
 
   windows-smoke:
     name: Windows (the released binary actually runs)
