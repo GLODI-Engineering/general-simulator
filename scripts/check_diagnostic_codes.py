@@ -39,6 +39,7 @@ CONTRACT = ROOT / "docs/contract/solve-codes.json"
 # `known(...)`, which is the one spelling the module doc tells an editor to use.
 MAPPERS = (
     "dae_known",
+    "build_warning_known",
     "sample_period_below_step_known",
     "non_finite_block_output_known",
     "duty_out_of_range_known",

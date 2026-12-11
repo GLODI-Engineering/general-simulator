@@ -464,7 +464,8 @@ written under a buffer that has yet to be flushed.
 **Status today:** produced by the CLI for every `DaeError`, for the one warning that is not a
 failure, [below](#a-block-sampled-faster-than-the-step-is-a-warning-not-a-failure), and for a
 [non-finite block output](#a-non-finite-block-output-is-its-own-code), and for the two
-[requests a block cannot honour](#a-request-a-block-cannot-honour-is-a-warning-once), and for
+[requests a block cannot honour](#a-request-a-block-cannot-honour-is-a-warning-once), for
+[general-mna's build warnings](#what-the-circuit-build-did-not-apply-is-a-warning), and for
 every failure the command line raises itself, as
 [above](#the-command-lines-own-failures).
 
@@ -653,6 +654,31 @@ pays nothing. Measured with `--features probe_phases` on `benches/three_leg_brid
 $\Delta t = 10\,\text{ns}$, $2 \times 10^{5}$ steps: `range` $\approx 23\,\text{ms}$ in a fold
 of $2.0\,\text{s}$, of which the probe's own two timer reads are about $5\,\text{ms}$ (the same
 reads around `period`'s single comparison cost $4.6\,\text{ms}$).
+
+### What the circuit build did not apply is a warning
+
+[#240](https://github.com/GLODI-Engineering/general-simulator/issues/240). general-mna returns
+what its build noticed and did not apply in `MnaSystem::warnings`:
+- a `.param` that nothing in the circuit reads and whose value it could not parse (one that the
+  circuit does read is a build error since general-mna#125);
+- a `.NODESET` hint, which has no effect here;
+- an element skipped under `UnsupportedElementPolicy::IgnoreWithWarning`.
+
+Nothing here read those warnings until #240, so they reached nobody. The CLI now builds the
+system once after parsing and writes each warning as one `warning:` line on stderr before the
+run. When the run has an event stream, it also writes one L4 record, in DC and transient mode
+alike:
+
+```json
+{"record":"diagnostic","stage":"solve","code":"build-warning","severity":"warning",
+ "message":"parameter 'tstop' is not used by the circuit and was not read: unsupported scalar expression ..."}
+```
+
+`message` is general-mna's sentence, verbatim. `where` and `when` are omitted: the sentence
+names what it is about, and no step has run. None of these warnings depends on a switch's state,
+so the one build sees all of them. If that build fails, it says nothing, and the run reports the
+failure under `build`. Like the other warnings, it does not count towards `--fail-on` and does not
+change the exit code.
 
 ### A block sampled faster than the step is a warning, not a failure
 

@@ -25,6 +25,11 @@
       "stage": "solve",
       "summary": "The circuit's MNA system could not be assembled from the netlist."
     },
+    "build-warning": {
+      "severity": "warning",
+      "stage": "solve",
+      "summary": "Assembling the circuit's MNA system noticed something it did not apply, such as a .param nothing reads that could not be parsed, or a .NODESET hint."
+    },
     "c-script": {
       "severity": "error",
       "stage": "solve",
@@ -282,6 +287,7 @@
         "algebraic-loop",
         "block-initial-condition-length",
         "build",
+        "build-warning",
         "c-script",
         "c-script-arity-mismatch",
         "c-script-requires-clone-for-adaptive-step",

@@ -1096,6 +1096,28 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
         return Err(Failure::of(&e, diagnostics.clone()));
     }
 
+    // What general-mna's build noticed and did not apply (#240): a `.param` nothing reads whose
+    // value it could not parse, a `.NODESET` hint, a skipped element. The runtime builds the
+    // system itself, once per switch configuration, and keeps only the matrices, so these were
+    // read by nobody. None of them depends on a switch's state, so one build with the default
+    // options here sees all of them. If that build fails, nothing is said here: the run
+    // attempts the same build and reports the failure with its own code.
+    let build_notes: Vec<diagnostic::Diagnostic> = general_mna::MnaBuilder::new(dialect)
+        .build_statements(&statements)
+        .map(|system| {
+            system
+                .warnings()
+                .iter()
+                .map(|warning| diagnostic::Diagnostic::build_warning(warning))
+                .collect()
+        })
+        .unwrap_or_default();
+    // On stderr now, before the run: they are about the deck, not about any step. The L4
+    // records follow the run's own, like every other warning's.
+    for note in &build_notes {
+        eprintln!("warning: {}", note.message);
+    }
+
     // A checkpoint is the state of a transient run, so the three checkpoint flags need one (#229).
     // Checked here, before the mode is dispatched: these checks used to sit inside the transient
     // branch, where `mode != "transient"` could never hold, so `--mode dc --checkpoint-out f`
@@ -1151,8 +1173,12 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
 
     let (waveform, plot_name) = if mode == "dc" {
         let point = if ideal_switches.is_empty() {
-            solve_dc(&netlist, dialect, &diodes)
-                .map_err(|e| Failure::of(&e, diagnostics.clone()))?
+            let point = solve_dc(&netlist, dialect, &diodes).map_err(|e| {
+                Failure::of(&e, diagnostics.clone()).with_notes(build_notes.clone())
+            })?;
+            // A DC run opens no event stream of its own, so the records go now.
+            append_diagnostics(diagnostics.as_deref(), &build_notes);
+            point
         } else {
             // Every gate is block-driven (gate=block) -- a DC operating point has no notion of
             // a block's time-stepped state, so any ideal switch at all makes --mode dc unsupported.
@@ -1236,6 +1262,7 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
             &event_paths,
             fail_on,
             progress,
+            build_notes,
             CheckpointArgs {
                 out: checkpoint_out.as_deref().map(Path::new),
                 every: checkpoint_every,
@@ -1469,6 +1496,8 @@ fn run_transient_streamed(
     fail_on: gsim_rules::Severity,
     // `--progress` (#114), already checked to have a stream to write into.
     progress: bool,
+    // general-mna's build warnings (#240), already on stderr; their L4 records lead `notes`.
+    build_notes: Vec<diagnostic::Diagnostic>,
     checkpoints: CheckpointArgs<'_>,
 ) -> Result<u8, Failure> {
     // Which solver drives the output below. The block-graph solver handles an empty
@@ -1625,9 +1654,9 @@ fn run_transient_streamed(
     // written once the run is over, like every other record.
     let mut non_finite: Option<(String, usize, f64, diagnostic::Diagnostic)> = None;
     // The runtime's report that a block's period is below the step it took (#183), as L4
-    // records of severity `warning`. Held until the run is over and written then, for the same
+    // records of severity `warning`, after general-mna's build warnings (#240). Held until the run is over and written then, for the same
     // reason a failure's record is: the rules reporter owns the stream while the run is alive.
-    let mut notes: Vec<diagnostic::Diagnostic> = Vec::new();
+    let mut notes: Vec<diagnostic::Diagnostic> = build_notes;
     // Where the previous accepted step ended and which step comes next, so a note can say the
     // step it was taken at and how long that step was. Seeded from a resumed checkpoint, whose
     // step numbering the runtime continues.
