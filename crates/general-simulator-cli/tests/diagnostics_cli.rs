@@ -479,3 +479,45 @@ fn a_non_finite_block_output_leaves_the_same_record_with_a_rule_card() {
     let (records, stderr) = non_finite_output_run(&deck, "late_nan_output_rule");
     assert_is_the_non_finite_output_record(&records, &stderr);
 }
+
+/// #194: a netlist with a syntax error on line 4 leaves a `parse` record whose
+/// `where.netlist_line` is 4. Read from the record, never from stderr, and with a `kind=measure`
+/// line above the error, whose blanking must not move the numbering.
+#[test]
+fn a_syntax_error_record_carries_its_netlist_line() {
+    let netlist = write(
+        "syntax_error_line_4.cir",
+        "V1 in 0 12\nR1 in out 1k\nM kind=measure type=rms out=V(out)\nR2 out\nC1 out 0 1u\n",
+    );
+    let events = scratch("syntax_error_line_4.events.jsonl");
+    let _ = fs::remove_file(&events);
+    let out = run(&[
+        netlist.to_str().unwrap(),
+        "--mode",
+        "transient",
+        "--tfinal",
+        "1e-5",
+        "--dt",
+        "1e-7",
+        "--events",
+        events.to_str().unwrap(),
+    ]);
+    assert!(!out.status.success(), "this deck must be refused");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    let records = diagnostics(&events);
+    assert_eq!(records.len(), 1, "{records:?}\n{stderr}");
+    let record = &records[0];
+    assert_eq!(record["stage"], "parse", "{record}");
+    assert_eq!(record["code"], "parse", "{record}");
+    assert_eq!(record["where"]["netlist_line"], 4, "{record}");
+    assert_eq!(
+        record["fields"]["file"],
+        netlist.to_str().unwrap(),
+        "{record}"
+    );
+    // The sentence is the one a person always read, line prefix included.
+    let message = record["message"].as_str().expect("a message is a string");
+    assert!(message.contains("line 4: "), "{message}");
+    assert!(stderr.contains(message), "{stderr}\n{message}");
+}

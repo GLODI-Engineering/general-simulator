@@ -324,7 +324,8 @@ pub struct Where {
     /// vocabulary: an element line's name, or a `kind=` block's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element: Option<String>,
-    /// A line in the netlist. Not filled today — see the module doc's note on the `parse` stage.
+    /// A 1-based line in the netlist. Filled for a `parse` record of a syntax error, from the
+    /// parser's own number (#194); a sentence is never read to find it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub netlist_line: Option<u64>,
 }
@@ -867,7 +868,17 @@ pub enum UsageError {
     UnreadableFile { path: String, reason: String },
     /// A card or declaration the CLI reads itself (a `kind=rule`, `kind=port`, `kind=measure`)
     /// or a netlist `general-mna` refused. `what` says what was being parsed.
-    Parse { what: String, reason: String },
+    ///
+    /// `line` is the 1-based line of `file` the refusal is about, when the parser said which
+    /// (#194): a number beside `reason`, which also says it, so the record's
+    /// `where.netlist_line` is filled without reading the sentence. `file` is the netlist or
+    /// `--devices` file that was being parsed, when it was one.
+    Parse {
+        what: String,
+        reason: String,
+        line: Option<usize>,
+        file: Option<String>,
+    },
     /// A file that could not be created or written. `action` is what was being done to `path`.
     Io {
         action: String,
@@ -914,7 +925,7 @@ impl UsageError {
                 format!("{} cannot be combined: {reason}", flags.join(" and "))
             }
             UsageError::UnreadableFile { path, reason } => format!("reading {path}: {reason}"),
-            UsageError::Parse { what, reason } => format!("{what}: {reason}"),
+            UsageError::Parse { what, reason, .. } => format!("{what}: {reason}"),
             UsageError::Io {
                 action,
                 path,
@@ -947,8 +958,18 @@ impl UsageError {
                 nowhere(),
                 fields([("path", json!(path))]),
             ),
-            UsageError::Parse { what, .. } => {
-                known("parse", nowhere(), fields([("what", json!(what))]))
+            UsageError::Parse {
+                what, line, file, ..
+            } => {
+                let mut fields = fields([("what", json!(what))]);
+                if let Some(file) = file {
+                    fields.insert("file".to_string(), json!(file));
+                }
+                let at = Where {
+                    netlist_line: line.map(|line| line as u64),
+                    ..Where::default()
+                };
+                known("parse", at, fields)
             }
             UsageError::Io { path, .. } => known("io", nowhere(), fields([("path", json!(path))])),
         }
@@ -973,7 +994,11 @@ impl Diagnostic {
             stage: known.stage,
             code: known.code.to_string(),
             severity: known.severity,
-            at: None,
+            at: if known.at.is_empty() {
+                None
+            } else {
+                Some(known.at)
+            },
             when: None,
             fields: known.fields,
             message: error.describe().2,
@@ -987,11 +1012,16 @@ impl Diagnostic {
 /// Exhaustive, and the gate reads this body — see the module doc before restructuring it.
 fn dae_known(error: &DaeError) -> Known {
     match error {
-        // The line number is inside the sentence rather than beside it: `general_mna`'s own
-        // parser hands back a formatted `String`. Recovering it with a regular expression here
-        // would be the scraping this module exists to delete, so `where.netlist_line` is
-        // omitted (general-simulator#194).
-        DaeError::Parse(_) => known("parse", nowhere(), no_fields()),
+        // The line is `general_mna::NetlistError`'s own number (#194), never read back out of
+        // the sentence; a hierarchy failure has none, and `where` is omitted.
+        DaeError::Parse(error) => known(
+            "parse",
+            Where {
+                netlist_line: error.line.map(|line| line as u64),
+                ..Where::default()
+            },
+            no_fields(),
+        ),
         DaeError::Io(_) => known("io", nowhere(), no_fields()),
         // Not a failure: a rule asked the run to end and it ended cleanly, exit code 3, with
         // every file flushed and the results up to the stop readable.
@@ -1497,8 +1527,13 @@ mod tests {
         let parse = Diagnostic::from_usage_error(&UsageError::Parse {
             what: "parsing kind=rule cards".into(),
             reason: "line 3: ...".into(),
+            line: Some(3),
+            file: Some("deck.cir".into()),
         });
         assert_eq!((parse.code.as_str(), parse.stage), ("parse", Stage::Parse));
+        // #194: the line is the parser's number, not one read back out of `reason`.
+        assert_eq!(parse.at.as_ref().and_then(|at| at.netlist_line), Some(3));
+        assert_eq!(parse.fields["file"], json!("deck.cir"));
     }
 
     #[test]
@@ -1669,7 +1704,7 @@ mod tests {
 
     #[test]
     fn a_failure_with_nothing_to_add_still_has_no_empty_objects_in_it() {
-        let d = Diagnostic::from_dae_error(&DaeError::Parse("line 3: nope".to_string()));
+        let d = Diagnostic::from_dae_error(&DaeError::Parse("line 3: nope".to_string().into()));
         let value = serde_json::to_value(&d).unwrap();
         assert_eq!(value["stage"], json!("parse"));
         assert_eq!(value["code"], json!("parse"));
@@ -1984,7 +2019,7 @@ mod tests {
             "Lcp(RayTermination)"
         );
         assert_eq!(
-            variant_path(&DaeError::Parse("x".to_string())),
+            variant_path(&DaeError::Parse("x".to_string().into())),
             "Parse",
             "a bare-string variant has no inner name worth printing"
         );

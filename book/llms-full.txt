@@ -12833,10 +12833,12 @@ a fold of $1.9\,\text{s}$ — and the probe's own two timer reads are most of th
 These are gaps in this engine's implementation, not in the contract. They are listed so that a
 reader does not take them as done.
 
-- **A `parse` diagnostic has no `where.netlist_line`.** `general-mna`'s parser hands back a
-  formatted `String` with the line number inside the sentence. Recovering it with a regular
-  expression would be the scraping L4 exists to remove
-  ([#194](https://github.com/GLODI-Engineering/general-simulator/issues/194)).
+- **Only a syntax error's `parse` record has a `where.netlist_line`.** Since
+  [#194](https://github.com/GLODI-Engineering/general-simulator/issues/194) the parser's own
+  number reaches the record (`general_mna::NetlistError`), and the record's `fields.file` says
+  which file it is a line of. A hierarchy error (an unterminated `.subckt`) is not reported
+  against a line, and neither is a refusal from assembling the system, whose sentence still
+  carries its `line N:` inside the prose.
 - **`pause` is accepted and then downgraded** to `console`, because a command-line run has
   nobody to resume it. The record's `action` says `console`, as the contract requires.
   <!-- anchored: crates/gsim-rules/src/engine.rs :: Action::Pause if !interactive => Action::Console -->

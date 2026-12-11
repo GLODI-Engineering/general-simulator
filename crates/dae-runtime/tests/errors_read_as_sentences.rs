@@ -24,7 +24,7 @@ use pwl_devices::{IdealDiode, IdealSwitch};
 /// the three FFI-wrapping ones, which are the whole reason this issue exists.
 fn representative_errors() -> Vec<DaeError> {
     vec![
-        DaeError::Parse("unterminated .subckt".to_string()),
+        DaeError::Parse("unterminated .subckt".to_string().into()),
         DaeError::Io("broken pipe".to_string()),
         DaeError::StopRequested,
         DaeError::UnknownDiodeInput("D1".to_string()),

@@ -116,7 +116,10 @@ pub enum DaeError {
     /// subcircuit, node-count mismatch, a recursive instantiation, ...) surfaces here, distinct
     /// from [`DaeError::Build`]'s "parsed fine, but this statement has no valid electrical
     /// stamp" class of error.
-    Parse(String),
+    ///
+    /// Typed (#194): the line a syntax error is on is a number beside the sentence, which the
+    /// L4 record carries as `where.netlist_line`. `Display` is unchanged.
+    Parse(general_mna::NetlistError),
     /// A streaming `on_step` callback's own I/O failed (writing a CSV/raw row straight to a
     /// file/stream as it's produced — see [`run_transient`]).
     /// Carries the formatted underlying `std::io::Error` as a string rather than the error type
@@ -1134,7 +1137,8 @@ pub fn solve_dc(
     dialect: Dialect,
     diodes: &BTreeMap<String, IdealDiode>,
 ) -> Result<OperatingPoint, DaeError> {
-    let statements = general_mna::parse_and_flatten(source, dialect).map_err(DaeError::Parse)?;
+    let statements =
+        general_mna::parse_and_flatten_typed(source, dialect).map_err(DaeError::Parse)?;
     let system = MnaBuilder::new(dialect)
         .build_statements(&statements)
         .map_err(DaeError::Build)?;
@@ -1322,7 +1326,8 @@ pub fn simulate_transient_streamed(
     step: TimeStep,
     mut on_step: impl FnMut(f64, &OperatingPoint) -> Result<(), DaeError>,
 ) -> Result<(), DaeError> {
-    let statements = general_mna::parse_and_flatten(source, dialect).map_err(DaeError::Parse)?;
+    let statements =
+        general_mna::parse_and_flatten_typed(source, dialect).map_err(DaeError::Parse)?;
     let system = MnaBuilder::new(dialect)
         .build_statements(&statements)
         .map_err(DaeError::Build)?;
@@ -1635,7 +1640,8 @@ pub fn solve_dc_with_ideal_switches(
     ideal_switches: &BTreeMap<String, (IdealSwitch, GateState)>,
     shared_r_on: f64,
 ) -> Result<OperatingPoint, DaeError> {
-    let statements = general_mna::parse_and_flatten(source, dialect).map_err(DaeError::Parse)?;
+    let statements =
+        general_mna::parse_and_flatten_typed(source, dialect).map_err(DaeError::Parse)?;
     let (system, all_diodes) =
         build_with_ideal_switches(&statements, dialect, diodes, ideal_switches, shared_r_on)?;
     // A single operating point has nothing to reuse.
@@ -1698,7 +1704,8 @@ pub fn simulate_transient_gated(
             .collect()
     };
 
-    let statements = general_mna::parse_and_flatten(source, dialect).map_err(DaeError::Parse)?;
+    let statements =
+        general_mna::parse_and_flatten_typed(source, dialect).map_err(DaeError::Parse)?;
     let (system0, _) =
         build_with_ideal_switches(&statements, dialect, diodes, &states_at(0.0), shared_r_on)?;
     let mut x_prev = resolve_initial_state(&system0, diodes, x_initial)?;

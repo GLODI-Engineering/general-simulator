@@ -284,8 +284,14 @@ pub fn referenced_signals(specs: &[MeasureSpec]) -> std::collections::BTreeSet<S
 /// no entry for `"measure"` and would reject it as an unknown device kind (see
 /// `general-mna/src/system_builder.rs`'s final `other => Err(...)` arm), which is exactly why
 /// this filtering has to happen before that call, not after.
-pub fn extract(source: &str, dialect: Dialect) -> Result<(String, Vec<MeasureSpec>), String> {
-    let statements = general_mna::parse_and_flatten(source, dialect)?;
+///
+/// The error is typed so that a syntax error keeps its line as a number (#194); a refused
+/// `kind=measure` card is a sentence with no line.
+pub fn extract(
+    source: &str,
+    dialect: Dialect,
+) -> Result<(String, Vec<MeasureSpec>), general_mna::NetlistError> {
+    let statements = general_mna::parse_and_flatten_typed(source, dialect)?;
     let mut specs = Vec::new();
     let mut blank_lines: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
 
@@ -924,7 +930,7 @@ mod field_grammar_tests {
     fn a_measure_field_that_is_not_a_number_is_still_refused() {
         let source = "V1 1 0 5\nR1 1 0 1k\nS kind=phys2sig node=1\n                      M kind=measure type=rms out=S from=soon\n";
         let err = match extract(source, Dialect::Ngspice) {
-            Err(message) => message,
+            Err(message) => message.to_string(),
             Ok(_) => panic!("'from=soon' should not parse"),
         };
         assert!(err.contains("'from' is not a number"), "{err}");
