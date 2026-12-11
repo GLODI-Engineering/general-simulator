@@ -174,6 +174,7 @@ pub const REGISTRY: &[CodeSpec] = {
     spec("bad-value", USAGE, E, "A command-line flag was given a value it does not accept."),
     spec("block-initial-condition-length", SOLVE, E, "A block's ic= has a different length from the state it initialises."),
     spec("build", SOLVE, E, "The circuit's MNA system could not be assembled from the netlist."),
+    spec("build-warning", SOLVE, W, "Assembling the circuit's MNA system noticed something it did not apply, such as a .param nothing reads that could not be parsed, or a .NODESET hint."),
     spec("c-script", SOLVE, E, "A cscript block's library could not be loaded or called."),
     spec("c-script-arity-mismatch", SOLVE, E, "A cscript library declares a different number of inputs or outputs from the deck."),
     spec("c-script-requires-clone-for-adaptive-step", SOLVE, E, "A cscript block under adaptive stepping exports no cscript_clone, so a rejected step cannot be undone."),
@@ -439,6 +440,30 @@ impl Diagnostic {
         }
     }
 
+    /// The record for one of general-mna's build warnings (general-simulator#240): code
+    /// `build-warning`, severity `warning`.
+    ///
+    /// `general_mna::MnaSystem::warnings` holds what the build noticed and did not apply: a
+    /// `.param` nothing in the circuit reads whose value it could not parse, a `.NODESET`
+    /// hint, an element skipped under `UnsupportedElementPolicy::IgnoreWithWarning`. Until
+    /// #240 nothing here read them, so they reached nobody. `message` is general-mna's own
+    /// sentence, verbatim; it carries no location this engine can fill without parsing it, so
+    /// `where` and `when` are omitted.
+    pub fn build_warning(message: &str) -> Diagnostic {
+        let known = build_warning_known();
+        Diagnostic {
+            record: record_tag(),
+            stage: known.stage,
+            code: known.code.to_string(),
+            severity: known.severity,
+            at: None,
+            when: None,
+            fields: known.fields,
+            message: message.to_string(),
+            hint: None,
+        }
+    }
+
     /// The record for a block whose sample period is below the step the solver took (#183):
     /// [`crate::SAMPLE_PERIOD_BELOW_STEP`], severity `warning`.
     ///
@@ -697,6 +722,12 @@ pub fn variant_path(error: &DaeError) -> &'static str {
         // knows when it happened.
         DaeError::AtStep { inner, .. } => variant_path(inner),
     }
+}
+
+/// [`Diagnostic::build_warning`]'s answer: not a [`DaeError`], so its own mapper, listed in
+/// `scripts/check_diagnostic_codes.py`'s `MAPPERS` so the gate sees the code it raises.
+fn build_warning_known() -> Known {
+    known("build-warning", nowhere(), no_fields())
 }
 
 /// [`Diagnostic::sample_period_below_step`]'s answer: its own mapper rather than an arm of
