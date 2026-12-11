@@ -1,331 +1,172 @@
-# The output contract
+# How this engine implements the output contract
 
-A run produces five things: an **identity map**, a **status**, a **waveform**, an **event
-stream**, and a **diagnostic** when it fails. This chapter specifies all five, field by field,
-and says for each whether this engine produces it today.
+**The specification is not in this repository.** The output contract (what a run produces, and
+what a displayer may rely on) is
+[`docs/contract/output-contract.md`](https://github.com/GLODI-Engineering/gsim-core/blob/main/docs/contract/output-contract.md)
+in `gsim-core`. That document defines L0 to L3, step numbering, versioning, and what an engine
+must provide to join. Beside it,
+[`l4-diagnostics.md`](https://github.com/GLODI-Engineering/gsim-core/blob/main/docs/contract/l4-diagnostics.md)
+defines L4. The contract moved there because a specification stored inside one of its
+implementations drifts from the others without anything turning red
+([gsim-core#157](https://github.com/GLODI-Engineering/gsim-core/issues/157)). This chapter used
+to be that specification.
 
-It exists because the displayer is not this repository. A schematic editor has to show what a run
-found, and it must be able to show a run that `ngspice` produced, or Xyce, or whatever is written
-next. That only works if the engine's output is a contract rather than "whatever the CSV parser
-happened to accept". Writing it down is also what lets the two sides be built independently: a
-front end implements *this*, not `general-simulator`.
+What is left here is this engine's **conformance note**, the sixth item in the contract's
+*What an engine must provide to join*. It says how `general-simulator` implements each layer:
+where each output is written, which flag asks for what, and which fields it fills. Each
+statement is about this repository's code, so each one names its anchor: a test, a file, or a
+flag's definition. Where the anchor is a literal string, a hidden HTML comment beside the
+statement names the file and the string, and `scripts/check-anchored-statements.sh` fails when
+that string disappears. Field meanings and rules are not restated here: a contract restated in
+two places has two versions.
 
-The contract is deliberately small. Everything in it is something a displayer cannot work without,
-and nothing in it describes how a display should look.
-
-## The five layers
-
-| Layer | Answers | Produced by |
-|---|---|---|
-| **L0 — Identity** | which drawn object is `Rload`? | the **compiler**, not the engine |
-| **L1 — Status** | did the run finish, and is its result usable? | the engine's exit code and stderr |
-| **L2 — Waveform** | what were the values over time? | the engine's result file |
-| **L3 — Events** | what did the engine *notice*? | the engine's event stream |
-| **L4 — Diagnostics** | *why* did it refuse, in terms a tool can branch on? | every producer: the compiler and the engine |
-
-L0 is listed first because the others are useless without it, and because it is the layer most
-easily forgotten: each of L1–L4 names things — `Rload`, `V(n_Rload_p2)`, `target: "DSW"`,
-`where.element` — and a name is not a document object.
+| Layer | This engine |
+|---|---|
+| **L0 — Identity** | produces none: the compiler does; not threaded into the result document |
+| **L1 — Status** | all five exit codes |
+| **L2 — Waveform** | CSV, SPICE rawfile and `.gsim_samples`, from the same data |
+| **L3 — Events** | the JSONL and text streams, with all five record shapes |
+| **L4 — Diagnostics** | the netlist half of `where`, from one registry; [below](#l4--diagnostics) |
 
 ---
 
 ## L0 — Identity
 
-**The engine does not know what the user drew.** It receives a netlist, in which every device is a
-name. The map from those names back to the schematic belongs to whoever *generated* the netlist,
-which for this project is `gsim-core`'s compiler, and it must travel with the run.
+This engine is handed a netlist and has no L0 of its own. The map from element names back to
+drawn objects is emitted by `gsim-core`'s compiler, as `CompileOutput.provenance`. A deck written
+by hand has none, which the contract allows.
 
-This is not a convenience. The compiler's naming function is not injective: a block id is prefixed
-with its device letter only when it does not already start with it, so blocks `load` and `Rload`
-both compile to the element name `Rload`. A front end cannot recover the map by reimplementing
-that function, however faithfully — the information is gone. Two consequences, both now settled:
-
-- the compiler refuses a name claimed twice (`gsim-core` `CompileError::DuplicateName`), and
-  `general-mna` refuses a duplicate element name whatever the device letter (0.5.1 — before that,
-  only the letters whose name becomes an unknown were checked, so two resistors of one name
-  compiled, solved, and produced the right voltages in silence);
-- the compiler **emits** the map, as `CompileOutput.provenance`, through both of its bindings.
-
-### Shape
-
-```json
-{
-  "elements": [
-    {"element": "Rload",    "blocks": ["load"],      "role": "element"},
-    {"element": "DSW",      "blocks": ["SW"],        "role": "element_and_block"},
-    {"element": "FT1_pri",  "blocks": ["T1"],        "role": "part", "suffix": "pri"},
-    {"element": "X2.Rin",   "blocks": ["X2", "in"],  "role": "element", "def": "LEAF"}
-  ],
-  "nets": [
-    {"net": "n_Rbot_p1", "ports": [{"blocks": ["Rload"], "port": "p2"},
-                                   {"blocks": ["Rbot"],  "port": "p1"}]}
-  ]
-}
-```
-
-| Field | Meaning |
-|---|---|
-| `element` | the name as the **flattened** deck spells it, which is what L2 and L3 carry: `X1.Rin`, not the body-local `Rin` |
-| `blocks` | block ids from the top sheet inward; the last is the block that produced the card, the ones before it are the instances it sits inside |
-| `role` | `element`, `block`, `element_and_block`, `part`, `instance` — what kind of card claimed the name |
-| `suffix` | on a `part` only: which half of a composite (a transformer's `pri`/`sec`) |
-| `def` | the `.SUBCKT` whose body it came from, absent at the top level |
-| `nets[].ports` | every drawn port on that node, including a ground symbol's and a subsheet connector's |
-
-### Rules
-
-1. A name appears **at most once** in `elements`. A displayer may index by it.
-2. `blocks` is never empty, and every id in it exists in the document the run came from.
-3. Matching is **case-insensitive**: `general-mna` upper-cases element names internally, so a
-   displayer comparing an event's `target` with an `element` must do the same.
-4. An engine that is handed a netlist written by hand has no L0 at all. That is a legitimate run;
-   a displayer must then show names and not pretend to know components.
-
-**Status today:** produced by `gsim-core` ≥ the provenance change, through `gsim_py.compile` and
-the wasm `compile`. **Not yet threaded** into the result document — see
-[What does not exist yet](#what-does-not-exist-yet).
-
----
+The map is **not threaded into the result document**: no writer here fills a signal's
+`block`/`port`. See [Gaps this engine has today](#gaps-this-engine-has-today).
 
 ## L1 — Status
 
-An exit code, and stderr for the human-readable part.
+The five codes are in `mod exit` in `crates/general-simulator-cli/src/main.rs`.
+<!-- anchored: crates/general-simulator-cli/src/main.rs :: mod exit { -->
+- **`0`:** `exit::OK`. The CLI decides between `0` and `2` by `--fail-on <severity>` (default
+  `error`). `--fail-on warning` makes a warning fail.
+  <!-- anchored: crates/general-simulator-cli/tests/rules_cli.rs :: fn fail_on_warning_makes_a_warning_fail_and_leaves_the_default_alone -->
+- **`1`:** every `Failure` except the two below that take `4`. `Failure.code` sets the status.
+  <!-- anchored: crates/general-simulator-cli/src/main.rs :: The process status. `1` for every failure but two -->
+- **`2`:** `exit::RULE_ERROR`.
+- **`3`:** `exit::STOPPED_BY_RULE`, held by `rules_cli.rs`'s
+  `two_switches_of_a_leg_conducting_together_stops_the_run`.
+  <!-- anchored: crates/general-simulator-cli/tests/rules_cli.rs :: fn two_switches_of_a_leg_conducting_together_stops_the_run -->
+- **`4`:** `exit::NOT_FINITE`, for two failures: a solved state that went non-finite (#199), and a
+  circuit matrix refused for a non-finite entry (#220). Held by `rules_cli.rs`'s
+  `a_run_that_goes_non_finite_is_abandoned_and_says_which_quantity_went_first`.
+  <!-- anchored: crates/general-simulator-cli/tests/rules_cli.rs :: fn a_run_that_goes_non_finite_is_abandoned_and_says_which_quantity_went_first -->
 
-| Code | Meaning | Is there a result? |
-|---|---|---|
-| `0` | finished; nothing to report, or warnings only | yes |
-| `1` | the run failed — bad arguments, an unreadable netlist, a solver error | no |
-| `2` | finished, and a rule of severity `error` or `fatal` fired | **yes** |
-| `3` | a rule ended the run early, cleanly: the current step finished, every file was flushed | **yes, up to the stop** |
-| `4` | the solved state, or the circuit matrix it is solved from, went non-finite and the run was abandoned | no |
-
-The three distinctions that matter to a consumer:
-
-- **2 and 3 are not failures.** They are completed runs whose results are exactly what the user
-  needs to see, because something was found in them. A consumer that treats a non-zero code as a
-  crash throws away the run that matters most.
-- **3 is not 4.** A rule stopping a run is the deck behaving as written; a non-finite state is a
-  run with no result at all. Reporting them the same way tells the user nothing.
-- **1 keeps its old meaning.** It has always meant "this run failed" to every script and to the
-  GUI's own solver discovery, so warnings did not take it.
-
-### Rules
-
-1. A displayer must classify on the code, not on the presence of output.
-2. For `2` and `3` it must show the waveform **and** the events, with the run marked as having
-   found something, not as broken.
-3. For `3` it must say the run was stopped and by which rule — the event stream names it.
-4. stderr is for a person. A displayer may show it verbatim; it must not parse it.
-
-**Status today:** all five codes are implemented in the CLI (`mod exit`).
-
-L1 says *whether*; [L4](#l4--diagnostics) says *why*, with a code a consumer can branch on. The
-two are halves of one contract and a consumer reads both: a non-zero exit with no diagnostic
-record is still a complete answer (it means the run failed and the producer declared no code for
-this failure), and a diagnostic of severity `warning` beside exit code `3` is a run whose results
-are there to be read.
-
----
+stderr carries one sentence per failure, and the same sentence is the L4 record's `message`
+([below](#rules-this-engine-holds-to)).
 
 ## L2 — Waveform
 
-One named signal per column, all sharing one sweep axis.
+**Formats.** `--format` selects one of three writers:
+<!-- anchored: crates/general-simulator-cli/src/main.rs :: "samples" => OutputFormat::Samples, -->
+- CSV, the default;
+- the SPICE rawfile (`--format raw`);
+- the `.gsim_samples` container (`--format samples`).
 
-| Field | Meaning | Required |
-|---|---|---|
-| `name` | the signal's name: `V(<node>)`, `I(<branch>)`, or a block's own output name | yes |
-| `samples` | one value per point of the sweep axis, in axis order | yes |
-| `unit` | the SI unit `samples` are in (`V`, `A`, `W`, `s`, ``) | yes |
-| `quantity` | what kind of thing it is (`voltage`, `current`, `signal`) | no |
-| `block` / `port` | the document object, resolved through L0 | no |
+All three are written from the same in-memory data. `raw_output_cli.rs`'s
+`raw_output_matches_csv_output_for_the_same_transient_run` and `samples_format_cli.rs`'s
+`the_rows_written_are_the_rows_the_csv_printed` compare them row for row.
+<!-- anchored: crates/general-simulator-cli/tests/raw_output_cli.rs :: fn raw_output_matches_csv_output_for_the_same_transient_run -->
+<!-- anchored: crates/general-simulator-cli/tests/samples_format_cli.rs :: fn the_rows_written_are_the_rows_the_csv_printed -->
 
-and one axis: `name` (`t`), `unit` (`s`), `samples`.
+**Decimation.** `--out-every N` keeps every Nth resolved point, and `--out-every 0` is refused.
+`out_every_cli.rs` checks that the kept rows are exactly the full run's rows at those indices.
+`--out-every` with `--format samples` is refused as `incompatible-flags`.
+<!-- anchored: crates/general-simulator-cli/tests/out_every_cli.rs :: fn out_every_keeps_exactly_the_rows_the_full_run_produced_at_those_indices -->
 
-### Rules
+**`unit` and `quantity`.** These are filled by the container writer, following the user guide's
+[What a signal is, beside its name](../../user-guide/src/signal-metadata.md): a closed
+four-entry `quantity` vocabulary, and an empty `unit` meaning *not known*. Neither is ever taken
+from how a name is spelled (`signal_metadata_cli.rs`). The other two formats differ:
+<!-- anchored: crates/general-simulator-cli/tests/signal_metadata_cli.rs :: fn no_signal_is_left_without_a_quantity_and_none_invents_a_unit -->
+- **CSV carries neither, by decision.** A second header line would be data to every plain CSV
+  reader.
+- **The rawfile carries its own type field**, from the same classification, with `signal`
+  flattened onto `voltage` because the format has no other type
+  (`Quantity::raw_variable_type` in `signal_meta.rs`).
+  <!-- anchored: crates/general-simulator-cli/src/signal_meta.rs :: Quantity::Voltage | Quantity::Signal => "voltage", -->
 
-1. **Values are exact.** CSV renders each `f64` with its own `Display`, which is the shortest
-   decimal that round-trips, so a reader gets the solver's bits back. A displayer may narrow for
-   rendering; it must not narrow before computing anything.
-2. **Decimation is a count, not a resample.** `--out-every N` emits every Nth resolved point.
-   Points are dropped, never averaged or interpolated, so a decimated waveform is a subset of the
-   full one and a peak may be missing from it. A displayer that measures must say which it
-   measured.
-3. **Row order is axis order**, and the axis is monotonic.
-4. A name is unique within one run.
-5. The first column is the axis (`t` in CSV, `time` in a rawfile — SPICE's own name for it).
-
-### Rules for the identity link
-
-A signal's `block`/`port` is **derived**, never guessed:
-
-- `V(<net>)` resolves through `nets` to every port on that node.
-- `I(<element>)` and a block output resolve through `elements` to one block path.
-- Anything that resolves to nothing stays a bare name. A placeholder is worse than a blank: it
-  looks like an answer.
-
-**Status today:** CSV (default), SPICE rawfile (`--format raw`) and the `.gsim_samples`
-container (`--format samples`) all carry name and samples, built from the same in-memory data,
-directly comparable row for row.
-
-`unit` and `quantity` are now filled by the container writer, from the convention in the user
-guide's [What a signal is, beside its name](../../user-guide/src/signal-metadata.md): a closed
-four-entry `quantity` vocabulary, an empty `unit` meaning *not known* rather than dimensionless,
-and no classification taken from how a name is spelled. CSV deliberately carries neither, because
-a second header line is data to every plain CSV reader; the rawfile carries its own type field,
-derived from the same classification, with `signal` flattened onto `voltage` because the format
-has no other type. No writer fills `block`/`port`. The GUI's `.gsim_sim_result` v2 document has
-all four fields (`signals[].unit`, `.quantity`, `.block`, `.port`) and is where they belong.
-
-**A file source's covered span.** The container's footer also carries `sources`: one
-`{"block": ..., "covered": [t_start, t_end]}` per `kind=filewave` block, in declaration order,
-giving the span its capture covers after `tshift`, in seconds
-([#233](https://github.com/GLODI-Engineering/general-simulator/issues/233)). Past `t_end` the
-source is driven by its `after=` rule, which the solver needs and no instrument measured. The
-key is always written, as `[]` for a run with no file source, so a reader never infers "the
-capture covers the whole run" from a missing entry. A footer from before the field existed reads
-as `[]`. CSV and the rawfile have nowhere to put it.
-
----
+**A file source's covered span.** The container's footer carries `sources`: one
+`{"block": ..., "covered": [t_start, t_end]}` per `kind=filewave` block, in declaration order. It
+is the span the capture covers after `tshift`, in seconds
+([#233](https://github.com/GLODI-Engineering/general-simulator/issues/233)). The key is always
+written, as `[]` for a run with no file source. A footer from before the field existed reads as
+`[]`. CSV and the rawfile have nowhere to put it. `file_source_window_cli.rs` holds all three
+cases.
+<!-- anchored: crates/general-simulator-cli/tests/file_source_window_cli.rs :: fn a_run_with_no_file_source_says_so_with_an_empty_list -->
 
 ## L3 — Events
 
-What the engine noticed, as a stream. One record shape feeds the JSONL log, the console line, the
-summary table and (eventually) the viewer's markers, so those four can never disagree about what
-happened.
+**Where the stream goes.** There are two outputs, chosen independently:
+- `<netlist stem>.events.jsonl`, one JSON object per line;
+- `<netlist stem>.events.txt`.
 
-### The event record
+`--events <path>` and `--events-text <path>` redirect them. The console also prints anything
+whose action earns it. A stream named by `--events` is emptied when the run starts, rule card or
+not, so a reader never sees an earlier run's records as this run's
+([#206](https://github.com/GLODI-Engineering/general-simulator/issues/206),
+`events_stream_starts_empty_cli.rs`). Every line starts with its `record` tag.
+<!-- anchored: crates/general-simulator-cli/tests/events_stream_starts_empty_cli.rs :: fn a_failing_run_twice_leaves_one_failure -->
 
-```json
-{"record": "event", "time": 4.9992e-4, "step": 4999, "step_time": 5.0e-4, "rule": "deadtime",
- "target": "lega",
- "kind": "instant", "severity": "warning", "action": "console", "value": 0.0, "limit": 1.0e-7,
- "unit": "s", "detail": "lega_high, lega_low"}
-```
+**Loaded libraries.** Each `"record": "library"` line goes to the event stream. The same block
+also goes to the run log unconditionally, because a deck with no `kind=rule` card has no event
+files, and the run log is the one surface every caller has (`cscript_provenance_cli.rs`). Two
+blocks sharing a library produce one line.
+<!-- anchored: crates/general-simulator-cli/tests/cscript_provenance_cli.rs :: fn the_run_log_names_what_was_declared_and_what_loaded -->
+<!-- anchored: crates/general-simulator-cli/tests/cscript_provenance_cli.rs :: fn two_blocks_sharing_a_library_are_reported_once -->
 
-| Field | Meaning | Required |
-|---|---|---|
-| `time` | simulation time, **interpolated** to where the quantity crossed the limit inside the step | yes |
-| `step` | the solver step the crossing was noticed in, numbered from the start of the original run (see [Step numbering](#step-numbering)) | yes |
-| `step_time` | the solver's own time at the end of that step, before interpolation | yes |
-| `rule` | the rule's name, as the deck spells it | yes |
-| `target` | the component, switch or signal watched — an **L0 name** | yes |
-| `record` | `event` — what shape this line is, so a reader never discriminates on a missing field | yes |
-| `kind` | `enter`, `leave`, `instant`, `report` | yes |
-| `severity` | `info`, `warning`, `error`, `fatal` | yes |
-| `action` | what was actually **done**, which is not always what the rule asked for | yes |
-| `value`, `limit` | what the rule compared | yes |
-| `unit` | the unit `value` and `limit` are in | no (empty = dimensionless) |
-| `duration`, `peak`, `peak_time` | the interval that just ended — on a `leave` only | no |
-| `truncated` | set when the run ended with the condition still true, so `duration` is a lower bound | no |
-| `detail` | which components are responsible, when the rule spans several | no |
+**`--resume` and summary counts.** After `--resume`, every count in a summary covers this
+invocation only. The console says so where it prints a count of steps:
+`NOT EVALUATED (N step(s) of this invocation had no such quantity)`. `gsim-rules/src/summary.rs`
+writes that line, and `absolute_step_numbering_cli.rs`'s
+`a_count_of_steps_says_it_covers_this_invocation` holds it.
+<!-- anchored: crates/gsim-rules/src/summary.rs :: step(s) of this invocation had no such quantity -->
+<!-- anchored: crates/general-simulator-cli/tests/absolute_step_numbering_cli.rs :: fn a_count_of_steps_says_it_covers_this_invocation -->
 
-### Rules
+**`--fail-on`** sets the lowest severity that makes a run exit `2` ([L1](#l1--status)). A
+severity it does not know is refused.
+<!-- anchored: crates/general-simulator-cli/tests/rules_cli.rs :: fn fail_on_rejects_a_severity_it_does_not_know -->
 
-1. **`time` is not `step_time`.** The interpolated time is the answer; the step time is there so a
-   reader can tell a crossing placed inside a step from one that landed on a boundary, and so the
-   record can be lined up against a waveform whose rows sit on those boundaries. A displayer
-   puts the marker at `time` and seeks to `step`.
-2. **A violation is two records**, `enter` then `leave`, and the second carries the measurement.
-   An `enter` has no duration because it is not known yet; that is the honest encoding, which is
-   why a leave is a separate record rather than a mutation.
-3. **`severity` and `action` are independent.** The same over-current is a `warning` someone reads
-   afterwards and a `fatal` that stops a regression run; the rule should not have to be rewritten
-   between the two. A displayer colours on `severity` and explains on `action`.
-4. **`action` is what happened.** A `pause` in a batch run is recorded as the `console` it became.
-   A displayer must not infer the configured action from the record.
-5. `unit` travels on the record, not with whoever prints it: one rule can report in two units — a
-   leg rule's violation is a count of switches and its dead-time finding is a time. Printing the
-   second in the first's unit produced `0.0000 conducting`, which is how the field came to exist.
-6. **Every rule reports, including the quiet ones.** A rule that saw nothing, a rule whose
-   quantity was missing from the sample, and a rule whose findings a budget suppressed are three
-   different states and none of them is "passed".
+**`--progress`** writes `"record": "progress"` into the run's stream every 0.5 s of wall-clock
+time, and once more at the end
+([#114](https://github.com/GLODI-Engineering/general-simulator/issues/114)). It is refused before
+the run as `incompatible-flags` in two cases:
+- there is no stream: no `--events`, and no `kind=rule` card to open the default one;
+- `--mode dc`, which has no simulated time.
 
-### The per-rule summary
+`progress_cli.rs` holds each case, and that the final record comes before the summary.
+<!-- anchored: crates/general-simulator-cli/tests/progress_cli.rs :: fn progress_with_no_stream_is_refused_before_the_run -->
+<!-- anchored: crates/general-simulator-cli/tests/progress_cli.rs :: fn progress_in_dc_mode_is_incompatible_flags -->
+<!-- anchored: crates/general-simulator-cli/tests/progress_cli.rs :: fn with_a_rule_card_the_final_record_comes_before_the_summary -->
 
-One record per rule at the end of the run, tagged `"record": "summary"`: `entries`, `filtered` (excursions a hold time
-discarded), `suppressed` (records a `max_events` budget kept out of the log), `total_time`,
-`worst_value`, `worst_time`, `missing_samples`, `instants`, `shortest_deadtime`.
+**Diagnostics in the stream.** A failed run appends `"record": "diagnostic"` to the same stream.
+So does a completed run the engine has a warning about. See [L4](#l4--diagnostics).
 
-`missing_samples` above zero means the rule was partly or wholly **blind**, which a displayer must
-not render as a pass. `filtered` above zero means the hold time is hiding something.
+## Step numbering
 
-Every count in a summary covers **this invocation only**: after `--resume` it counts the steps and
-findings of the resumed part, not of the run before the checkpoint. The console says so where it
-prints a count of steps (`NOT EVALUATED (N step(s) of this invocation had no such quantity)`).
+Step numbers are absolute, as the contract requires
+([#209](https://github.com/GLODI-Engineering/general-simulator/issues/209)). A run resumed from a
+checkpoint continues from the checkpoint's `step_index`. Before #209, three kinds of record
+restarted at 0 after a resume:
+- the finite check;
+- a block's report;
+- every rule event.
 
-### The loaded-library record
+The runtime's located failures and `sample-period-below-step` did not restart, so two records
+about the same step could disagree.
 
-One record per shared library the run loaded, tagged `"record": "library"`:
-
-```json
-{"record": "library", "declared": "./gain", "resolved": "/w/libgain.so",
- "build_record": "{\"artifact\":\"libgain.so\",\"defines\":[\"K_GAIN=3\"]}"}
-```
-
-| Field | Meaning | Required |
-|---|---|---|
-| `record` | `library` | yes |
-| `declared` | the `lib=` as the netlist wrote it | yes |
-| `resolved` | the candidate that actually loaded — not the same thing for a bare stem | yes |
-| `build_record` | the `<artifact>.gsim-build.json` found beside it, **verbatim text** | no (absent = none was there) |
-
-1. **It is not an event**, which is why it is a third shape rather than a `kind`. An event has a
-   time, a severity and an action; a library that loaded has none of the three, and writing
-   `time 0.0` with a severity nobody chose would be a claim the engine cannot make. It therefore
-   never reaches `--fail-on` and never changes an exit code.
-2. **The engine reports; it does not judge.** Whether the artifact and the netlist agree is not
-   a question it can answer — it knows only half the netlist's own parameters — and a false
-   refusal on a correct deck would be worse than the silence it replaced. What this buys is that
-   a mismatch leaves a trace for every caller at once, including one that performed no check.
-3. **`build_record` is text, not an object.** It is reproduced exactly as it was found, parsed by
-   nobody, because a record this engine could not parse is still evidence worth putting in front
-   of a human — and refusing a run over a malformed diagnostic would turn a diagnostic into an
-   outage.
-4. **One record per artifact, not per block.** Two blocks sharing a library produce one line: the
-   question is about the file.
-5. A run that loaded nothing writes no such record, and its log is unchanged.
-
-**Status today:** written to `<netlist stem>.events.jsonl` (one JSON object per line) and
-`<netlist stem>.events.txt` — or wherever `--events <path>` / `--events-text <path>` ask for them,
-independently — plus the console for anything whose action earns it. All three shapes are tagged:
-every line carries `record`, `"event"`, `"summary"` or `"library"`, as its first field. The
-library block is also written to the run log unconditionally, because a deck with no `kind=rule`
-card has no event files at all and the run log is the one surface every caller has.
-
-A failed run appends a fourth shape to the same stream, `"record": "diagnostic"` — and so does a
-completed run the engine has a warning about, such as a block sampled faster than the step — see
-[L4](#l4--diagnostics). It is tagged like the other three precisely so that a reader of the stream
-never has to discriminate on a missing field.
-
-### The progress record
-
-A run started with `--progress` also writes a fifth shape, `"record": "progress"`, every 0.5 s
-of wall-clock time and once more when the run ends, whether it finished, stopped or failed
-([#114](https://github.com/GLODI-Engineering/general-simulator/issues/114)):
-
-```json
-{"record":"progress","time":0.25980,"t_final":1.0,"step":25979}
-```
-
-`time` is the simulated time the run has reached, `t_final` is `--tfinal`, and `step` is the
-number of the last accepted step, absolute as every step number in the stream is
-([Step numbering](#step-numbering)). `time` and `step` are the keys a diagnostic's `when` uses.
-A caller divides `time` by `t_final` for a progress bar. A record is not a finding: it reaches no
-rule, no summary and no exit code.
-
-1. **Opt-in.** Without the flag nothing is written and nothing is timed, so a run's output is
-   what it was before.
-2. **Wall-clock spacing, not step spacing**, so a stiff run with slow steps is not silent and a
-   fast run is not chatty. The next record is due 0.5 s after the last one was written, so a run
-   held in one long step owes one record afterwards, not a burst.
-3. **Into the run's stream.** That is the stream `--events` names, or the
-   `<netlist stem>.events.jsonl` a deck with a `kind=rule` card opens. With neither, the flag is
-   refused before the run as `incompatible-flags`, and so is `--mode dc`, which has no simulated
-   time. A record is flushed as it is written, so a reader tailing the file sees it at once.
-4. **The final record comes before** the run's summary, its warnings and a failure's own
-   record, so a reader learns where the run ended before why.
-5. **Best effort.** A record that cannot be written is dropped, as a diagnostic's is (rule 5):
-   losing one must not end a run that would otherwise finish.
+`crates/general-simulator-cli/tests/absolute_step_numbering_cli.rs` splits a run at a checkpoint.
+It asserts that the following name the same steps in both halves as in the straight run:
+- a block's report;
+- a rule's enter;
+- the finite check;
+- `non-finite-block-output`.
+<!-- anchored: crates/general-simulator-cli/tests/absolute_step_numbering_cli.rs :: fn a_resumed_run_names_the_steps_a_straight_run_names -->
 
 ---
 
@@ -729,94 +570,22 @@ a fold of $1.9\,\text{s}$ — and the probe's own two timer reads are most of th
 
 ---
 
-## Step numbering
+## Gaps this engine has today
 
-A step **number** is absolute (#209). Every record that names a step — an L3 event's `step`, an
-L4 diagnostic's `when.step`, and the stderr sentence beside it — counts from the first accepted
-step of the original run, as `time` does. Step $k$ is the $(k+1)$-th accepted step: under a fixed
-$\Delta t$ it ends at $t = (k + 1)\,\Delta t$.
+These are gaps in this engine's implementation, not in the contract. They are listed so that a
+reader does not take them as done.
 
-A run resumed from a checkpoint continues that numbering from the checkpoint's `step_index`
-rather than starting again at 0, so a resumed run names the same step a straight-through run
-names for the same instant. Before this, the finite check, a block's report and every rule event
-restarted at 0 after a resume while the runtime's located failures and
-`sample-period-below-step` did not, so two records about the same step could disagree.
-
-A step **count** is the opposite: it is what this process did, and says so (see
-[The per-rule summary](#the-per-rule-summary)).
-
-`crates/general-simulator-cli/tests/absolute_step_numbering_cli.rs` splits a run at a checkpoint
-and asserts that a block's report, a rule's enter, the finite check and
-`non-finite-block-output` name the same steps in both halves as in the straight run.
-
-## Versioning
-
-1. The result document carries `schema_version`. A displayer refuses a version it does not know,
-   by number, rather than guessing from the fields present.
-2. **Adding an optional field is not a version change.** A consumer ignores fields it does not
-   know, and therefore an older displayer keeps working against a newer engine.
-3. Removing a field, renaming one, or changing a unit **is** a version change.
-4. A field's absence has one meaning: *this engine does not produce it*. It never means zero, and
-   never means false.
-
-## What an engine must provide to join
-
-This section describes what **any** engine would have to provide to join the contract, in the
-order it would have to provide it. It is not a roadmap: no second engine is in progress here, and
-the engine side of this project has one implementation. `ngspice` is used as the example because
-it is the most likely first candidate from the editor's side, where multiple engines are the
-stated direction.
-
-A new engine — `ngspice` as the example — needs, in this order:
-
-1. **L1**: a documented mapping from its own exit status onto the five codes above. Anything else
-   makes "it worked" unanswerable.
-2. **L2**: names, samples, one monotonic axis, and units. The rawfile reader already in this
-   repository covers `ngspice`'s native output; units come from the rawfile's own variable types.
-3. **L0**: whatever its netlist generator knows. For a deck this project compiled, the compiler's
-   provenance map applies unchanged, because it describes the *document*, not the engine.
-4. **L3**: optional. An engine with no event stream is a usable engine with an empty event list —
-   not a broken one. A displayer must render that case without a placeholder that looks like a
-   pass.
-5. **L4**: optional, and the first thing worth adding after L2. An engine that emits no diagnostic
-   is an engine whose failures a consumer can only show verbatim, which is the state this contract
-   was written out of — `ngspice` produces none of this engine's sentences, so every classification
-   of its output falls through to `unknown`. An engine joining L4 declares its own codes in its own
-   repository and gates them there, the way this one does; rule 4 is what makes a code a consumer
-   has never heard of render rather than crash.
-
-## What does not exist yet
-
-Each of these is a gap in the contract's implementation, not in the contract. They are listed here
-because specifying them as though they were done is how a contract becomes fiction.
-
-- **The `parse` stage has a line number inside its sentence and nowhere to put it.**
-  `general-mna`'s parser hands back a formatted `String`, so `where.netlist_line` — the single
-  most useful field a `parse` diagnostic could carry — is omitted. Recovering it with a regular
-  expression here would be the scraping L4 exists to delete
+- **A `parse` diagnostic has no `where.netlist_line`.** `general-mna`'s parser hands back a
+  formatted `String` with the line number inside the sentence. Recovering it with a regular
+  expression would be the scraping L4 exists to remove
   ([#194](https://github.com/GLODI-Engineering/general-simulator/issues/194)).
-- **`pause` is accepted and then downgraded.** `Action::Pause` is recorded and treated as
-  `Console`, because a command-line run has nobody to resume it. Holding at an event with the
-  state intact is Phase 5.
-- **L0 is not threaded through.** The compiler emits the map; nothing carries it into the result
-  document, so `signals[].block`/`.port` are unfilled.
-- **CSV carries no unit, by decision rather than omission.** The `.gsim_samples` footer carries
-  `unit`/`quantity`/`analysis` for every vector and the rawfile carries its own type field, but
-  the CSV stays one header line of names — see
+- **`pause` is accepted and then downgraded** to `console`, because a command-line run has
+  nobody to resume it. The record's `action` says `console`, as the contract requires.
+  <!-- anchored: crates/gsim-rules/src/engine.rs :: Action::Pause if !interactive => Action::Console -->
+- **L0 is not threaded into the result document.** The compiler emits the map, but nothing
+  carries it to a signal's `block`/`port`.
+- **CSV carries no unit, by decision.** The `.gsim_samples` footer carries
+  `unit`/`quantity`/`analysis` for every vector, and the rawfile has its own type field. See
   [What a signal is, beside its name](../../user-guide/src/signal-metadata.md) for why, and for
   what a netlist's *generator* still has to do so that a generated deck's signal-flow values are
   not reported as potentials.
-
-## Evidence: what the current adapter loses
-
-The claims above are measured, not predicted. Omni Schematics' existing adapter
-(`omni-schematics`, its own simulator-solver layer):
-
-- writes the netlist into a `tempfile.TemporaryDirectory()`, so `<stem>.events.jsonl` and
-  `<stem>.events.txt` are **deleted with it** — every event of every run is discarded;
-- raises on any non-zero exit code, so a run that a rule stopped (`3`) or in which a rule fired
-  (`2`) is shown as a crash with no waveform;
-- fills `Signal(block_id="general_simulator", port_id=f"signal_{index}")` — a placeholder in
-  fields the result format defines, because nothing told it which block `Rload` is.
-
-None of the three is a bug in that adapter. All three are what a missing contract costs.

@@ -43,8 +43,8 @@ Everything below is the actual order of `crates/general-simulator-cli/src/main.r
    A failure carrying a `DaeError` also leaves as an L4 diagnostic record: `main()`'s error arm
    takes a `Failure`, which is the sentence and the record together, prints the first and appends
    the second to this run's JSONL event stream. See
-   [the output contract](output-contract.md#l4--diagnostics), and `dae_message`'s own doc comment
-   for why the variant path in front of the sentence is a mapping now rather than a scrape of
+   [the L4 section of this engine's output-contract note](output-contract.md#l4--diagnostics),
+   and `dae_message`'s own doc comment for why the variant path in front of the sentence is a mapping now rather than a scrape of
    Rust's `Debug` output.
 4. **The converter-wired-as-a-node check** — `dae_runtime::reject_sig2phys_wired_into_circuit`
    runs *before* the mode dispatch, so `--mode dc` fails on it too (that path never enters

@@ -374,7 +374,7 @@ enum OutputFormat {
 /// more than its variant name does.
 ///
 /// Everything after the colon is a sentence with no braces in it, and nothing parses it: `code`
-/// on the L4 record is the API now. See `book/dev-guide/src/output-contract.md`.
+/// on the L4 record is the API now. See the L4 section of `book/dev-guide/src/output-contract.md`.
 fn dae_message(error: &DaeError) -> String {
     format!("{}: {error}", diagnostic::variant_path(error))
 }
