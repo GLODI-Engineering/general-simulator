@@ -269,3 +269,27 @@ fn a_vector_table_read_names_the_element_that_went_out() {
     assert_eq!(record["fields"]["x"], 5.0);
     assert_eq!(record["fields"]["bound"], 2.0);
 }
+
+/// A time between 1 and 10 s reads as a plain decimal, not `3.5e0` (#217).
+///
+/// The table's own `## Example` deck from doc-verify, run to 4 s at 0.5 s: it reads `T` past
+/// its last point at step 6, $t = 3.5$ s. Before #217 the sentence said `t = 3.5e0 s`.
+#[test]
+fn a_time_of_a_few_seconds_is_printed_without_an_exponent() {
+    let netlist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc-verify/table/example.cir");
+    let out = Command::new(env!("CARGO_BIN_EXE_general-simulator"))
+        .args([
+            netlist.to_str().unwrap(),
+            "--mode",
+            "transient",
+            "--tfinal",
+            "4",
+            "--dt",
+            "0.5",
+        ])
+        .output()
+        .expect("failed to run general-simulator binary");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("at step 6 (t = 3.5 s)"), "{stderr}");
+    assert!(!stderr.contains("e0 s"), "{stderr}");
+}

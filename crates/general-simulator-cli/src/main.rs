@@ -305,6 +305,7 @@ mod rules;
 mod signal_meta;
 mod static_checks;
 
+use dae_runtime::Seconds;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -2131,8 +2132,9 @@ fn run_transient_streamed(
     // consequence rather than a finding.
     if let Some((name, step, when, _)) = non_finite {
         eprintln!(
-            "abandoned at step {step} (t = {when:e} s): '{name}' is not a finite number. \
-             Nothing in the waveform after this point means anything."
+            "abandoned at step {step} (t = {when} s): '{name}' is not a finite number. \
+             Nothing in the waveform after this point means anything.",
+            when = Seconds::exact(when)
         );
         return Ok(exit::NOT_FINITE);
     }
