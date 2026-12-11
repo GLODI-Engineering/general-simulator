@@ -155,6 +155,17 @@ including bugs caught and fixed along the way):
   tested with no solver at all, reading quantities through a trait the caller implements.
 - `crates/general-simulator-cli` (binary `general-simulator`) — netlist-in/CSV-waveform-out
   runner, which also strips `kind=measure` lines and writes the event stream (`--events`).
+- `crates/gsim-samples` — the `.gsim_samples` result container: the solver writes a run to it in
+  one streaming pass, and a reader takes a few signals over a time window at a screen's
+  resolution without loading the whole run (`--format samples`).
+- `crates/cscript-ffi` — loads and calls a user-supplied, precompiled C shared library once per
+  step (`kind=cscript`); the one crate where unsafe FFI into arbitrary native code is allowed.
+- `crates/pyblock-ffi` — embeds a Python interpreter and calls user-supplied Python functions once
+  per step (`kind=pyblock`, `kind=pyfunc`); built only with the CLI's `python` feature.
+- `crates/octave-ffi` — drives a persistent `octave-cli` subprocess to call user-supplied Octave
+  functions once per step (`kind=octfunc`, `kind=octblock`); Octave is never linked.
+
+`scripts/check-readme-crates.sh` fails when a directory under `crates/` is missing from this list.
 
 Validated against ngspice and Xyce on real converter topologies: the comparisons, the metric
 each one used and the places where the three engines disagree are in the User Guide's

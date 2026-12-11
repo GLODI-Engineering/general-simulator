@@ -9,12 +9,6 @@ Two separate [mdBook](https://rust-lang.github.io/mdBook/)s, one per audience:
   block graph's causality/cycle-detection design, a crate-by-crate tour, and contributing
   conventions.
 
-Every chapter file currently in `src/` is a **skeleton**: a title plus an outline of what
-belongs there and pointers to the existing source material (module doc comments, `AGENTS.md`,
-`docs/architecture.md`, the journal, and — for several chapters — this project's own
-documentation-planning conversation, which already drafted some sections close to publication
-quality). Fill these in incrementally; each is independently buildable and reviewable.
-
 ## Building the web version
 
 ```bash
@@ -52,6 +46,3 @@ tour rather than duplicated), and deploys everything to GitHub Pages on push to 
   published to crates.io — keep the CI-built copy only until then, or as a version-pinned
   archive after)
 - `*.pdf` — both PDFs, linked from the site's landing page
-
-Before enabling the workflow: replace `REPLACE_ME` in both `book.toml`s'
-`git-repository-url`/`edit-url-template` with the real GitHub org/repo once it's public.

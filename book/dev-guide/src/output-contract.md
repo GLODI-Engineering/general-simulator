@@ -2,10 +2,10 @@
 
 **The specification is not in this repository.** The output contract (what a run produces, and
 what a displayer may rely on) is
-[`docs/contract/output-contract.md`](https://github.com/GLODI-Engineering/gsim-core/blob/main/docs/contract/output-contract.md)
+[`docs/contract/output-contract.md`](https://github.com/GLODI-Engineering/gsim-core/blob/master/docs/contract/output-contract.md)
 in `gsim-core`. That document defines L0 to L3, step numbering, versioning, and what an engine
 must provide to join. Beside it,
-[`l4-diagnostics.md`](https://github.com/GLODI-Engineering/gsim-core/blob/main/docs/contract/l4-diagnostics.md)
+[`l4-diagnostics.md`](https://github.com/GLODI-Engineering/gsim-core/blob/master/docs/contract/l4-diagnostics.md)
 defines L4. The contract moved there because a specification stored inside one of its
 implementations drifts from the others without anything turning red
 ([gsim-core#157](https://github.com/GLODI-Engineering/gsim-core/issues/157)). This chapter used
@@ -175,7 +175,7 @@ It asserts that the following name the same steps in both halves as in the strai
 Why a run refused, as a record rather than a sentence.
 
 **The specification is not in this repository.** It is
-[`docs/contract/l4-diagnostics.md`](https://github.com/GLODI-Engineering/gsim-core/blob/main/docs/contract/l4-diagnostics.md)
+[`docs/contract/l4-diagnostics.md`](https://github.com/GLODI-Engineering/gsim-core/blob/master/docs/contract/l4-diagnostics.md)
 in `gsim-core`, with the vocabulary in `docs/contract/codes.json` and recorded examples in
 `docs/contract/fixtures/`, because the layer spans producers: the compiler refuses a drawing and
 the engine refuses a netlist, and a consumer has to read one shape for both. What follows is this
