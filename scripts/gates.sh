@@ -25,7 +25,7 @@
 #
 # What does not run here, and why -- each is its own CI job:
 #   - `check-skill-copies.sh` (`shared-files-match-gsim-core`): fetches gsim-core over the network;
-#   - `book/llms.txt` freshness (`llms-fresh`) and the docs site (docs.yml): need mdbook and TeX;
+#   - the docs site (docs.yml): needs mdbook and TeX;
 #   - the Windows smoke test (`windows-smoke`) and the release builds (release.yml): other
 #     platforms.
 set -euo pipefail
@@ -76,6 +76,7 @@ if [ "$part" != python ]; then
   ./scripts/check-gate-scope.sh
   ./scripts/check-documented-gate-is-ci.sh
   ./scripts/check-no-tracked-ignored-files.sh
+  ./scripts/check-llms-current.sh
 fi
 
 if [ "$part" != default ]; then
