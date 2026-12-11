@@ -105,7 +105,7 @@ mod tests {
         OperatingPoint {
             unknowns: pairs.iter().map(|(n, _)| (*n).to_string()).collect(),
             x: pairs.iter().map(|(_, v)| *v).collect(),
-            diode_names: Vec::new(),
+            diode_names: Vec::new().into(),
             diode_z: Vec::new(),
             diode_raw_ioff: Vec::new(),
         }

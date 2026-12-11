@@ -66,6 +66,7 @@ pub use solve_location::{DeviceState, SolveLocation, SwitchConfiguration};
 pub use step_control::{AdaptiveConfig, TimeStep};
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use general_mna::{
     BuildError, BuildOptions, EvaluationError, Expression, InitialStateError, MnaBuilder, MnaSystem,
@@ -82,12 +83,16 @@ pub use general_mna::TransientFunction;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OperatingPoint {
-    pub unknowns: Vec<String>,
+    /// The system's unknowns, in `x`'s order. Shared by every operating point of a run against
+    /// one built system (#192): cloning a point copies a pointer, not the list.
+    pub unknowns: Arc<[String]>,
     pub x: Vec<f64>,
     /// Resolved `(z1, z2)` for each diode, in the same iteration order as the `diodes` map
     /// passed to [`solve_dc`] (a `BTreeMap`, so alphabetical by name) — useful for reporting
     /// which segment each diode ended up in.
-    pub diode_names: Vec<String>,
+    ///
+    /// Shared like `unknowns` (#192).
+    pub diode_names: Arc<[String]>,
     pub diode_z: Vec<(f64, f64)>,
     /// Each diode's true (unscaled) resolved current `delta_on*z2 - delta_br*z1`, same order
     /// as `diode_names`/`diode_z`. Needed as history by [`simulate_transient`]'s trapezoidal
@@ -1917,7 +1922,11 @@ fn fold_and_solve_unlocated(
     // `DeviceTable`).
     #[cfg(feature = "probe_phases")]
     let _lookup_start = std::time::Instant::now();
-    let devices = caches
+    let topology::Devices {
+        entries: devices,
+        unknowns: unknown_names,
+        names: device_names,
+    } = caches
         .devices
         .get_or_build(system, statements, diodes)
         .map_err(|topology::UnknownDiodeInput(name)| DaeError::UnknownDiodeInput(name))?;
@@ -2294,12 +2303,13 @@ fn fold_and_solve_unlocated(
     #[cfg(feature = "probe_phases")]
     probe::add(&probe::TOTAL, _fold_start.elapsed());
     Ok(OperatingPoint {
-        unknowns: system.unknowns().to_vec(),
+        // Both name lists are the device table's, shared rather than copied: they are fixed for
+        // a built system, and before #192 every fold allocated `order + d` strings to say so.
+        unknowns: Arc::clone(unknown_names),
         x,
         // The table's own names, in its own order — which is `infos`' order, both being
-        // `diodes`' order. Read from here rather than carried through `infos` so the loop above
-        // clones no name per step.
-        diode_names: devices.iter().map(|d| d.name.clone()).collect(),
+        // `diodes`' order.
+        diode_names: Arc::clone(device_names),
         diode_z,
         diode_raw_ioff,
     })
