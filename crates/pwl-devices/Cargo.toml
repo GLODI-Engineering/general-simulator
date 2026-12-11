@@ -16,4 +16,4 @@ categories = ["science", "simulation"]
 # is the caller's job. Declared here rather than as a dependency so that a consumer of
 # `pwl-devices` does not pull a solver into their graph to compile a test they never run.
 [dev-dependencies]
-lcp-solver = { path = "../lcp-solver", version = "0.17.0" }
+lcp-solver = { path = "../lcp-solver", version = "0.18.0" }
