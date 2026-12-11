@@ -132,6 +132,7 @@ pub(crate) fn lte_attempt(
     let trial_segments = classify_segments(&trap);
     let segments_changed = Some(&trial_segments) != ctx.prev_segments.as_ref();
     let ringing = is_ringing(ctx.x_prev3, ctx.x_prev_prev, ctx.x_prev, &trap.x);
+    crate::note_ringing(ringing, t);
     if segments_changed || ringing {
         // Same policy as step_with_fallback: don't trust trapezoidal across a resolved mode
         // change or detected ringing -- take backward Euler outright, and restart the growth
