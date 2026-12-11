@@ -10,6 +10,7 @@
 //! dotted-path name (e.g. `X1.D1`), which a fresh from-scratch text re-parse would never see.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use general_spice_core::ast::Statement;
 
@@ -99,9 +100,9 @@ pub struct UnknownDiodeInput(pub String);
 /// system's other derived work ([`crate::linsolve::SystemCaches`]) is right — but "beside" is
 /// a convention, and a stale index is not an error anyone sees: it would read some other
 /// unknown's voltage as a device's terminal and report plausible numbers for a device nobody
-/// drew. [`crate::simulate_closed_loop_run`] already holds one `SystemCaches` across a system it
-/// rebuilds on every step, which is exactly that hazard, and it is how this validation came to
-/// be written rather than assumed.
+/// drew. [`crate::simulate_closed_loop_run`] once held one `SystemCaches` across a system it
+/// rebuilt on every step (fixed in #190), which is exactly that hazard, and it is how this
+/// validation came to be written rather than assumed.
 ///
 /// So the key is what the table was derived from: the unknown order, the input order and the
 /// device names. The comparison is `order + inputs + d` string equalities per fold against the
@@ -123,9 +124,25 @@ pub struct DeviceTable {
 
 /// A table and the unknown order, input order and device names it was derived from.
 struct Held {
-    unknowns: Vec<String>,
+    /// Shared, not copied, into every [`crate::OperatingPoint`] a fold against this system
+    /// returns (#192).
+    unknowns: Arc<[String]>,
     inputs: Vec<String>,
     entries: Vec<DeviceIndices>,
+    /// The entries' names, in their order, shared into every operating point the same way.
+    names: Arc<[String]>,
+}
+
+/// What [`DeviceTable::get_or_build`] hands the fold: the indices, and the two name lists an
+/// [`crate::OperatingPoint`] reports, held once per system rather than allocated per fold
+/// (#192).
+pub struct Devices<'a> {
+    /// Each device's indices, in `diodes` iteration order.
+    pub entries: &'a [DeviceIndices],
+    /// The system's unknowns.
+    pub unknowns: &'a Arc<[String]>,
+    /// `entries`' names, in the same order.
+    pub names: &'a Arc<[String]>,
 }
 
 impl Held {
@@ -137,7 +154,7 @@ impl Held {
         system: &general_mna::MnaSystem,
         diodes: &BTreeMap<String, pwl_devices::IdealDiode>,
     ) -> bool {
-        self.unknowns == system.unknowns()
+        *self.unknowns == *system.unknowns()
             && self.inputs == system.inputs()
             && self.entries.len() == diodes.len()
             && self
@@ -160,23 +177,29 @@ impl DeviceTable {
         system: &general_mna::MnaSystem,
         statements: &[Statement],
         diodes: &BTreeMap<String, pwl_devices::IdealDiode>,
-    ) -> Result<&[DeviceIndices], UnknownDiodeInput> {
+    ) -> Result<Devices<'_>, UnknownDiodeInput> {
         if !self
             .held
             .as_ref()
             .is_some_and(|held| held.describes(system, diodes))
         {
+            let entries = build_device_indices(system, statements, diodes)?;
             self.held = Some(Held {
-                unknowns: system.unknowns().to_vec(),
+                unknowns: system.unknowns().into(),
                 inputs: system.inputs().to_vec(),
-                entries: build_device_indices(system, statements, diodes)?,
+                names: entries.iter().map(|entry| entry.name.clone()).collect(),
+                entries,
             });
         }
-        Ok(&self
+        let held = self
             .held
             .as_ref()
-            .expect("the table was just built or already described this system")
-            .entries)
+            .expect("the table was just built or already described this system");
+        Ok(Devices {
+            entries: &held.entries,
+            unknowns: &held.unknowns,
+            names: &held.names,
+        })
     }
 }
 

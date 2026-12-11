@@ -2119,7 +2119,7 @@ G kind=sig2phys domain=voltage in=D
                 point: OperatingPoint {
                     unknowns: unknowns.iter().map(|s| s.to_string()).collect(),
                     x: x.to_vec(),
-                    diode_names: Vec::new(),
+                    diode_names: Vec::new().into(),
                     diode_z: Vec::new(),
                     diode_raw_ioff: Vec::new(),
                 },

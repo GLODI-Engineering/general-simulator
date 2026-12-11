@@ -36,6 +36,7 @@
 
 use crate::Seconds;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use continuous_blocks::logic::{as_bool, from_bool, rising_edge, srlatch_next};
 use continuous_blocks::{math_ops, DiscretePidState, Hysteresis, Pmsm, StateSpace, Vco};
@@ -2695,9 +2696,9 @@ where
 
     let mut x_prev = crate::resolve_initial_state(&system0, &all_diodes0, x_initial)?;
     let mut point_prev = OperatingPoint {
-        unknowns: system0.unknowns().to_vec(),
+        unknowns: system0.unknowns().into(),
         x: x_prev.clone(),
-        diode_names: Vec::new(),
+        diode_names: Arc::from([]),
         diode_z: Vec::new(),
         diode_raw_ioff: Vec::new(),
     };
@@ -3291,9 +3292,9 @@ where
         x_prev_prev = ckpt.x_prev_prev.clone();
         x_prev3 = ckpt.x_prev3.clone();
         point_prev = OperatingPoint {
-            unknowns: system0.unknowns().to_vec(),
+            unknowns: system0.unknowns().into(),
             x: ckpt.point_prev.x.clone(),
-            diode_names: ckpt.point_prev.diode_names.clone(),
+            diode_names: ckpt.point_prev.diode_names.as_slice().into(),
             diode_z: ckpt.point_prev.diode_z.clone(),
             diode_raw_ioff: ckpt.point_prev.diode_raw_ioff.clone(),
         };
@@ -3362,7 +3363,7 @@ where
             x_prev3: x_prev3.clone(),
             point_prev: PointSnapshot {
                 x: point_prev.x.clone(),
-                diode_names: point_prev.diode_names.clone(),
+                diode_names: point_prev.diode_names.to_vec(),
                 diode_z: point_prev.diode_z.clone(),
                 diode_raw_ioff: point_prev.diode_raw_ioff.clone(),
             },
