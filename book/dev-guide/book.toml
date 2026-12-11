@@ -1,7 +1,7 @@
 [book]
 title = "general-simulator Developer Guide"
 description = "Internals, math, and design rationale for general-simulator: the LCP/DAE formulation, integration schemes, block-graph causality, and switch modeling — for contributors and the curious."
-authors = ["general-simulator contributors"]
+authors = ["GLODI-Engineering"]
 language = "en"
 src = "src"
 
