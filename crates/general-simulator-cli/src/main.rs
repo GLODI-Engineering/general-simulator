@@ -296,6 +296,7 @@
 //! See internal closed-loop LLC-vs-Xyce/ngspice and buck underdamped-resonance-filter
 //! experiments for full worked examples this syntax was built for.
 
+mod cscript_expect;
 mod finite;
 mod measure;
 mod progress;
@@ -1005,6 +1006,22 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
         "parsing kind=rule cards, kind=port declarations and device ratings",
         netlist_path,
     ))?;
+    // `expect=` on a `kind=cscript` card (#155): off the card for the same reason as a rule
+    // card, since `general-mna` refuses a field it does not read, and off the solver's copy too,
+    // so a checkpoint's deck hash does not move when a stated define is corrected. The blocks
+    // are the devices file's, so that is where the stated defines are read from.
+    let cscript_expect::Extracted {
+        netlist: devices_for_build,
+        expected: expected_defines,
+    } = cscript_expect::extract(&devices_for_build, dialect).map_err(refused(
+        "parsing expect= on kind=cscript cards",
+        devices_file,
+    ))?;
+    let cscript_expect::Extracted { netlist, .. } = cscript_expect::extract(&netlist, dialect)
+        .map_err(refused(
+            "parsing expect= on kind=cscript cards",
+            netlist_path,
+        ))?;
     // With no `--devices`, both extractions ran over the same text and found the same cards;
     // with one, a rule may sit in either file and both sets count.
     let declared_rules = if devices_path.is_some() {
@@ -1270,6 +1287,7 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
             &switch_channels,
             &diode_curves,
             clamped_watch,
+            &expected_defines,
             &event_paths,
             fail_on,
             progress,
@@ -1502,6 +1520,8 @@ fn run_transient_streamed(
     // The blocks a rule reads `clamped(NAME)` of (#63), already checked to be clamping blocks.
     // Empty for a deck that reads none, which asks the runtime for nothing.
     clamped_watch: std::collections::BTreeSet<String>,
+    // The defines each `kind=cscript` card stated with `expect=` (#155), keyed by block name.
+    expected_defines: &BTreeMap<String, Vec<String>>,
     event_paths: &rules::EventPaths,
     // The lowest severity that makes this process exit `RULE_ERROR` (`--fail-on`).
     fail_on: gsim_rules::Severity,
@@ -1826,6 +1846,20 @@ fn run_transient_streamed(
         // an observation about this step, and reading it after a rule fired on the same step
         // would put the two in the wrong order in the log.
         for report in block_reports.borrow_mut().drain(..) {
+            // The runtime saying a build record `expect=` asked to be checked could not be read
+            // (#155): nothing was checked and the run goes on. A diagnostic about the run, like
+            // the one below, so not an event and not `--fail-on`'s.
+            if report.name == dae_runtime::build_record::BUILD_RECORD_UNREADABLE
+                && expected_defines.contains_key(&report.block)
+            {
+                let note = diagnostic::Diagnostic::c_script_build_record_unreadable(
+                    &report.block,
+                    &report.message,
+                );
+                eprintln!("warning: {}", note.message);
+                notes.push(note);
+                continue;
+            }
             // The one report no block made: the runtime saying a block's period is below the
             // step (#183). A diagnostic about the run, not a rule finding, so it is not an event,
             // does not reach `--fail-on` and does not change the exit code -- the block ran on
@@ -1997,7 +2031,8 @@ fn run_transient_streamed(
                 })
                 .indicators(&dae_runtime::Indicators {
                     clamped: clamped_watch,
-                }),
+                })
+                .expected_defines(expected_defines),
             TransientCallbacks {
                 on_report: |report| block_reports.borrow_mut().push(report),
                 on_step: &mut on_step,

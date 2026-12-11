@@ -280,3 +280,117 @@ fn a_deck_that_loads_nothing_says_nothing() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- `expect=`: the deck states the defines, and the engine checks them (#155) ----
+
+const FORMATTED: &str = "{\"format\":\"gsim-build-record/1\",\"step\":\"gain\",\
+                         \"artifact\":\"libgain.so\",\"defines\":[\"K_GAIN=3\",\"FSW=250000\"]}";
+
+fn expecting(stem: &str, stated: &str) -> String {
+    format!(
+        "V1 n1 0 SIN(0 10 1k)\n\
+         R1 n1 n2 1k\n\
+         C1 n2 0 1u\n\
+         SRC kind=const value=8\n\
+         G1 kind=cscript lib=./lib{stem} inputs=SRC expect=\"{stated}\"\n"
+    )
+}
+
+/// Every `"record": "diagnostic"` line of the run's diagnostics stream.
+fn diagnostics(dir: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(dir.join("events.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|value| value["record"] == "diagnostic")
+        .collect()
+}
+
+#[test]
+fn stated_defines_the_record_agrees_with_run() {
+    let Some(dir) = fixture("expect-agree", "gain", Some(FORMATTED)) else {
+        eprintln!("skipping: no C compiler available");
+        return;
+    };
+    let (code, said) = run(&dir, &expecting("gain", "K_GAIN=3, FSW=250000"), &[]);
+    assert_eq!(code, 0, "an agreeing record is not a finding: {said}");
+    assert!(
+        !said.contains("expect="),
+        "an agreement is not reported: {said}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_disagreeing_record_refuses_the_run_before_the_first_step() {
+    let Some(dir) = fixture("expect-disagree", "gain", Some(FORMATTED)) else {
+        eprintln!("skipping: no C compiler available");
+        return;
+    };
+    let (code, said) = run(
+        &dir,
+        &expecting("gain", "K_GAIN=4,FSW=250000"),
+        &["--events", "events.jsonl"],
+    );
+    assert_ne!(
+        code, 0,
+        "a library built with other constants must not run: {said}"
+    );
+    assert!(
+        said.contains("K_GAIN=4 and the artifact was built with K_GAIN=3"),
+        "the refusal must name the define and both values: {said}"
+    );
+    let records = diagnostics(&dir);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["code"], "c-script-build-record-disagrees");
+    assert_eq!(records[0]["where"]["element"], "G1");
+    assert!(records[0]["hint"]
+        .as_str()
+        .is_some_and(|h| h.contains("Rebuild")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_missing_record_under_expect_is_refused() {
+    let Some(dir) = fixture("expect-norecord", "gain", None) else {
+        eprintln!("skipping: no C compiler available");
+        return;
+    };
+    let (code, said) = run(&dir, &expecting("gain", "K_GAIN=3"), &[]);
+    assert_ne!(
+        code, 0,
+        "a deck that states a claim is asking for it to be checked: {said}"
+    );
+    assert!(said.contains("no build record beside it"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unreadable_record_is_a_warning_and_the_run_goes_on() {
+    // The record #139's tests use: no `format`, so this engine cannot say what it is.
+    let Some(dir) = fixture("expect-unreadable", "gain", Some(RECORD)) else {
+        eprintln!("skipping: no C compiler available");
+        return;
+    };
+    let (code, said) = run(
+        &dir,
+        &expecting("gain", "K_GAIN=9"),
+        &["--events", "events.jsonl"],
+    );
+    assert_eq!(
+        code, 0,
+        "an unreadable record must never become an outage: {said}"
+    );
+    assert!(
+        said.contains("warning:") && said.contains("names no format"),
+        "the run must say nothing was checked: {said}"
+    );
+    let records = diagnostics(&dir);
+    assert!(
+        records
+            .iter()
+            .any(|r| r["code"] == "c-script-build-record-unreadable" && r["severity"] == "warning"),
+        "{records:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

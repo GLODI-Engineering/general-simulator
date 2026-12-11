@@ -2328,6 +2328,7 @@ fn publish_indicators(
 static NO_DIODES: BTreeMap<String, IdealDiode> = BTreeMap::new();
 static NO_SWITCHES: BTreeMap<String, IdealSwitch> = BTreeMap::new();
 static NO_GATES: BTreeMap<String, GateBinding> = BTreeMap::new();
+static NO_EXPECTED_DEFINES: BTreeMap<String, Vec<String>> = BTreeMap::new();
 static NO_INDICATORS: Indicators = Indicators {
     clamped: BTreeSet::new(),
 };
@@ -2384,6 +2385,10 @@ pub struct TransientRun<'a> {
     pub checkpoints: CheckpointControl<'a>,
     /// Per-step values to publish beside the blocks' outputs. None by default.
     pub indicators: &'a Indicators,
+    /// For each `cscript` block whose card said `expect=`, the defines it stated, each
+    /// `NAME=VALUE` (#155). Checked against the build record beside the block's library before
+    /// the first step; see [`crate::build_record`]. Empty by default.
+    pub expected_defines: &'a BTreeMap<String, Vec<String>>,
 }
 
 impl<'a> TransientRun<'a> {
@@ -2404,6 +2409,7 @@ impl<'a> TransientRun<'a> {
             max_adaptive_steps: ADAPTIVE_STEP_HARD_CAP,
             checkpoints: CheckpointControl::default(),
             indicators: &NO_INDICATORS,
+            expected_defines: &NO_EXPECTED_DEFINES,
         }
     }
 
@@ -2450,6 +2456,13 @@ impl<'a> TransientRun<'a> {
     /// See [`CheckpointControl`].
     pub fn checkpoints(mut self, checkpoints: CheckpointControl<'a>) -> Self {
         self.checkpoints = checkpoints;
+        self
+    }
+
+    /// The defines each `cscript` block's `expect=` stated, keyed by block name (#155). See
+    /// [`crate::build_record`].
+    pub fn expected_defines(mut self, expected: &'a BTreeMap<String, Vec<String>>) -> Self {
+        self.expected_defines = expected;
         self
     }
 
@@ -2565,6 +2578,7 @@ where
         max_adaptive_steps,
         mut checkpoints,
         indicators,
+        expected_defines,
     } = run;
     let TransientCallbacks {
         mut on_report,
@@ -2918,6 +2932,40 @@ where
                             netlist_inputs,
                             netlist_outputs,
                         });
+                    }
+                }
+                // The defines the card stated with `expect=`, against the build record beside
+                // the library that actually loaded (#155). Before any step, like the arity: a
+                // block built from other constants would otherwise run to the end and exit 0.
+                if let Some(expected) = expected_defines.get(&b.name) {
+                    let provenance = cscript_registry
+                        .loaded()
+                        .into_iter()
+                        .find(|p| p.declared == *lib)
+                        .expect("the library this block was just instantiated from is loaded");
+                    match crate::build_record::check(expected, provenance.build_record.as_deref()) {
+                        Ok(crate::build_record::RecordCheck::Agrees) => {}
+                        Ok(crate::build_record::RecordCheck::Unreadable(why)) => {
+                            on_report(BlockReport {
+                                block: b.name.clone(),
+                                // GSIM_WARNING: nothing was checked, and the run goes on.
+                                severity: 1,
+                                name: crate::build_record::BUILD_RECORD_UNREADABLE.to_string(),
+                                message: format!(
+                                    "block `{}` states with `expect=` the defines `{}` was built \
+                                     with, and {why}, so they were not checked",
+                                    b.name,
+                                    provenance.resolved.display()
+                                ),
+                            });
+                        }
+                        Err(reason) => {
+                            return Err(DaeError::CScriptBuildRecordDisagrees {
+                                block_name: b.name.clone(),
+                                artifact: provenance.resolved.clone(),
+                                reason,
+                            });
+                        }
                     }
                 }
                 BlockState::CScript {

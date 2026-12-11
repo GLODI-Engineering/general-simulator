@@ -25,6 +25,7 @@
 //! `(M, q)` this crate builds and hands to `lcp_solver::solve`.
 
 mod block_graph;
+pub mod build_record;
 pub mod checkpoint;
 mod closed_loop;
 /// The L4 diagnostics half of the output contract: a failure as a record a tool can read, beside
@@ -217,6 +218,22 @@ pub enum DaeError {
         declared_outputs: Option<usize>,
         netlist_inputs: usize,
         netlist_outputs: usize,
+    },
+    /// A `cscript` block states with `expect=` the defines its library was built with, and the
+    /// build record beside the artifact disagrees, or there is none (#155).
+    ///
+    /// Refused before the first step. A deck that states a claim is asking for it to be
+    /// checked, so a missing record is a refusal too, not silence. A record that exists but
+    /// cannot be read is **not** this error: it is reported as a warning and the run goes on,
+    /// because a record format this engine does not understand must never turn a diagnostic into
+    /// an outage. See [`crate::build_record`].
+    CScriptBuildRecordDisagrees {
+        block_name: String,
+        /// The artifact that loaded, whose record was read.
+        artifact: std::path::PathBuf,
+        /// Every disagreement, in the order `expect=` states its defines, or that there is no
+        /// record.
+        reason: String,
     },
     /// The `PyBlock` counterpart to [`Self::CScriptRequiresNextSampleHitForVariableSampleTime`]
     /// — a `.py` file declared `ts=variable` but doesn't define `next_sample_hit`.
@@ -725,6 +742,11 @@ impl DaeError {
             DaeError::CheckpointDeckMismatch { .. } => {
                 "Resume from a checkpoint taken from this same netlist".to_string()
             }
+            DaeError::CScriptBuildRecordDisagrees { .. } => {
+                "Rebuild the library from the deck's current parameters, or correct `expect=` \
+                 if the deck is what is out of date"
+                    .to_string()
+            }
             DaeError::AtStep { inner, .. } => return inner.hint(),
             _ => return None,
         })
@@ -823,6 +845,16 @@ impl DaeError {
                 f,
                 "block `{block_name}` declares `ts=variable`, so its C-script library must \
                  export `cscript_next_sample_hit` to say when it next wants to be sampled"
+            ),
+            DaeError::CScriptBuildRecordDisagrees {
+                block_name,
+                artifact,
+                reason,
+            } => write!(
+                f,
+                "block `{block_name}` states with `expect=` the defines `{}` was built with, \
+                 and {reason}",
+                artifact.display()
             ),
             DaeError::CScriptArityMismatch {
                 block_name,
