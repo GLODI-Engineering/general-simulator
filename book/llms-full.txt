@@ -8656,8 +8656,8 @@ eye.
 
 Two things are needed, and the second is the one people do not expect to be hard:
 
-- a source that reads a **capture** — a CSV off an oscilloscope, or a table printed over a
-  serial link by the microcontroller driving the board;
+- a source that reads a **capture**: a CSV off an oscilloscope, or a table printed over a
+  serial link by the microcontroller driving the board, once it is in classic CSV;
 - a way to say *how close* the run came, so the answer is a figure you can watch improve rather
   than two traces that look about right.
 
@@ -8684,13 +8684,12 @@ of the same numbers are the same waveform, asserted by a test that compares them
 |---|---|---|
 | `path` | the file. A relative path resolves against the **process's working directory**, the same rule `kind=cscript`'s `lib=` follows | required |
 | `outputs` | one name per value column, in order | the file's own header names, cleaned |
-| `time` | which column holds time — a 1-based position, or a header name | the first |
+| `time` | which column holds time, in seconds: a 1-based position, or a header name | the first |
 | `cols` | which value columns to read | all but the time column |
 | `interp` | `linear` interpolates between samples, `hold` keeps the last one | `linear` |
 | `after` | past the last sample: `hold`, `repeat`, `zero`, `error` | `hold` |
 | `tshift` | `auto` moves the capture to start at $t = 0$; `none` keeps the file's times; a number shifts by that many seconds | `auto` |
 | `scale`, `offset` | $y \mapsto \text{scale} \cdot y + \text{offset}$ — a ×10 probe, or a removed DC offset | `1`, `0` |
-| `skip`, `delim` | override the header detection and the separator detection | detected |
 
 **The first channel is the block's own name; the others are names of their own.** In the deck
 above, `SCOPE` is the first column and `VOUT_M` the second — not `SCOPE.VOUT_M`. That means a
@@ -8698,48 +8697,70 @@ channel name is a *global* signal name, so `outputs=` is how you keep a capture'
 colliding with something else called `OUT`. A schematic drawn in the editor gets this for free:
 it emits `outputs=SCOPE,SCOPE_VOUT`, prefixed with the block.
 
-### Three things about real files
+### The file format: classic CSV, and nothing else
 
-A clean two-column CSV is the easy case and not the one you will have.
+The file must be **classic CSV**:
 
-**The preamble is skipped by shape, not by vendor.** Every leading line whose first field is not
-a number is a header. That covers the metadata block every instrument writes, without a sniffer
-that has to recognise each of them:
+- values separated by commas, with a decimal point in every number;
+- line 1 is the column header, one name per column;
+- every line after it is one sample, with one field per column, and time in seconds.
 
 ```text
-Record Length,2000,,
-Sample Interval,1.0E-06,,
-Vertical Units,V,V,
 TIME,VIN,VOUT
 -1.9900000e-04,4.999,0.0066
+-1.9800000e-04,5.001,0.0071
 ```
 
-The last non-numeric line with the data's own field count is taken as the column names, so
-`TIME,VIN,VOUT` names the outputs and the three lines above it are dropped.
+`CRLF` line endings (a file written on Windows), blank lines after the last sample and a UTF-8
+byte-order mark are all accepted. They change the bytes, not the format.
 
-**The time base is moved to zero.** Look at that fifth line: the capture starts at
-$-199\,\mu\mathrm{s}$, because a scope window is centred on its trigger. Left alone, a
-comparison would be out by the pre-trigger length — the simulation would look wrong for a reason
-nowhere on screen. `tshift=auto` subtracts the first sample's time, and `tshift=none` is there
-for when the file's own time base is the one you mean.
+**Anything else is refused, and the message says what to change.** That includes:
+- an instrument's metadata block above the header;
+- a units row under the header;
+- semicolons, tabs or aligned spaces as separators;
+- decimal commas;
+- a file with no header line;
+- `#` or `%` comment lines.
 
-**A decimal comma is refused, by name.** `0,001;1,23` is four fields if the comma separates them
-and two numbers if it does not, and no single reading is right for both files:
+Each refusal names what it found and on which line, states the format, and asks you to convert
+the file:
 
 ```text
-'capture.csv' line 2: '0,000' looks like a number written with a decimal comma. This file cannot
-be read either way -- with a comma separator those are two fields, without one they are a single
-number -- so re-export it with a decimal point.
+error: parsing device/block declarations: line 1: device 'SCOPE': 'capture.csv' line 2: not
+classic CSV: lines 2 to 4 are text, not samples (a metadata preamble, a units row or a second
+header), and the first sample is at line 5. A capture must be classic CSV: values separated by
+commas, a decimal point in every number, the column names on line 1, and one sample per line
+after it, with no other lines. Convert the file
 ```
 
+Converting is a one-time edit: delete the lines above the column names, and re-export with a
+comma separator and a decimal point if the instrument wrote anything else. A spreadsheet's
+"CSV (comma delimited)" export is classic CSV.
+
+**A sample index is not a time.** A time column of consecutive integers from zero (`0, 1, 2,
+...`) is a row counter some exports write in place of time. Read as seconds, it would stretch a
+10 ms capture over 20 s, so it is refused. The message asks you to convert that column to
+seconds: multiply each index by the sample interval, and add the start time if the export gives
+one.
+
+**The time base is moved to zero.** A scope window is centred on its trigger, so a capture
+commonly starts at a negative time, $-199\,\mu\mathrm{s}$ above. Left alone, a comparison would
+be out by the pre-trigger length, and the simulation would look wrong for a reason nowhere on
+screen. `tshift=auto` subtracts the first sample's time, and `tshift=none` is there for when
+the file's own time base is the one you mean.
+
 Everything else that can be wrong with a file names the file, the line and the problem: a ragged
-row, a non-numeric field, a time column that goes backwards, a one-column file. A column that is
-not there lists the ones that are:
+row, a non-numeric or empty field, a `nan` or `inf` sample, a time column that goes backwards, a
+one-column file. A column that is not there lists the ones that are:
 
 ```text
 error: parsing device/block declarations: line 2: device 'SCOPE': 'capture.csv' has no column
 'CH3'; it has 3, named TIME, VIN, VOUT
 ```
+
+The fields `skip=`, `delim=`, `tstart=`, `tstep=` and `time=none` belonged to an earlier
+loader that tried to read other formats. A netlist that still sets one is refused, naming the
+field and what replaced it.
 
 ### `after=error`, and why it is worth setting
 
