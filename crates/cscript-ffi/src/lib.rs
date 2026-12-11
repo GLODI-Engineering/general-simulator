@@ -275,6 +275,9 @@ use std::sync::Arc;
 
 use libloading::{Library, Symbol};
 
+pub mod crash_report;
+use crash_report::InFlight;
+
 type StartFn = unsafe extern "C" fn() -> *mut c_void;
 /// `cscript_set_host` — optional, called once per library before any instance exists (#65).
 type SetHostFn = unsafe extern "C" fn(*const HostTable);
@@ -822,6 +825,9 @@ impl CScriptLibrary {
 pub struct CScriptInstance {
     library: Arc<CScriptLibrary>,
     state: *mut c_void,
+    /// What a crash inside this instance's library calls it (#272): `` `<block>` (<lib>) ``
+    /// once [`Self::set_block_name`] has run, `(<lib>)` before. See [`crash_report`].
+    label: Box<str>,
 }
 
 impl std::fmt::Debug for CScriptInstance {
@@ -843,8 +849,23 @@ impl CScriptInstance {
     fn new(library: Arc<CScriptLibrary>) -> Self {
         // SAFETY: calling into user-supplied native code with no arguments, as documented in
         // the module doc comment's C-side contract.
-        let state = unsafe { (library.start)() };
-        CScriptInstance { library, state }
+        let label: Box<str> = format!("library {}", library.path.display()).into();
+        let state = {
+            let _call = InFlight::enter(&label, "cscript_start");
+            unsafe { (library.start)() }
+        };
+        CScriptInstance {
+            library,
+            state,
+            label,
+        }
+    }
+
+    /// Names the block this instance belongs to, so that a fatal signal inside one of its
+    /// library's functions is reported as that block's (#272). Optional: without it the crash
+    /// line names the library only.
+    pub fn set_block_name(&mut self, name: &str) {
+        self.label = format!("`{name}` ({})", self.library.path.display()).into();
     }
 
     /// Calls `cscript_output` with this instance's own state, `input` and `dt` as given, and
@@ -867,6 +888,7 @@ impl CScriptInstance {
         // of this call; `in_len`/`out_len` are passed through unchanged so the callee can
         // bounds-check itself. Whether the callee actually respects them is the documented,
         // unenforceable part of the C-side contract (see module doc comment).
+        let _call = InFlight::enter(&self.label, "cscript_output");
         unsafe {
             output_fn(
                 self.state,
@@ -898,6 +920,7 @@ impl CScriptInstance {
         });
         let mut output = vec![0.0_f64; out_len];
         // SAFETY: same reasoning as `call`'s own SAFETY comment, extended to `xc`.
+        let _call = InFlight::enter(&self.label, "cscript_output_xc");
         unsafe {
             output_xc(
                 self.state,
@@ -924,6 +947,7 @@ impl CScriptInstance {
             return;
         };
         // SAFETY: same reasoning as `call`'s own SAFETY comment, extended to `xc`.
+        let _call = InFlight::enter(&self.label, "cscript_update");
         unsafe {
             update_fn(
                 self.state,
@@ -959,6 +983,7 @@ impl CScriptInstance {
         // SAFETY: both pointers are to live locals of the right type, and the contract is that
         // the callee writes through them and returns 0, or leaves them alone and returns
         // non-zero. Either way nothing is read back unless it returned 0.
+        let _call = InFlight::enter(&self.label, "cscript_arity");
         let status = unsafe { arity(&mut in_len, &mut out_len) };
         if status != 0 {
             return None;
@@ -985,6 +1010,7 @@ impl CScriptInstance {
             )
         });
         // SAFETY: same reasoning as `call`'s own SAFETY comment, extended to `xc`.
+        let _call = InFlight::enter(&self.label, "cscript_next_sample_hit");
         unsafe {
             next_sample_hit_fn(
                 self.state,
@@ -1015,6 +1041,7 @@ impl CScriptInstance {
         });
         let mut xc_dot = vec![0.0_f64; xc.len()];
         // SAFETY: same reasoning as `call`'s own SAFETY comment, extended to `xc`/`xc_dot`.
+        let _call = InFlight::enter(&self.label, "cscript_derivative");
         unsafe {
             derivative_fn(
                 self.state,
@@ -1062,10 +1089,12 @@ impl CScriptInstance {
         // SAFETY: `self.state` was returned by this same library's own `cscript_start` (or a
         // prior `cscript_clone`); the callee is expected to return an independent copy, per
         // the C-side contract documented in the module doc comment.
+        let _call = InFlight::enter(&self.label, "cscript_clone");
         let state = unsafe { clone_fn(self.state) };
         Some(CScriptInstance {
             library: self.library.clone(),
             state,
+            label: self.label.clone(),
         })
     }
 
@@ -1090,6 +1119,7 @@ impl CScriptInstance {
             })?;
         // SAFETY: `self.state` came from this same library's own `cscript_start`/`cscript_clone`/
         // `cscript_state_read`; `size` is documented as read-only on it.
+        let _call = InFlight::enter(&self.label, "cscript_state_size");
         let len = unsafe { (io.size)(self.state) };
         let mut bytes = vec![0_u8; len];
         if len > 0 {
@@ -1113,6 +1143,7 @@ impl CScriptInstance {
             })?;
         // SAFETY: `bytes` is a valid slice for the duration of the call; the callee is
         // documented to return a fresh, independently owned state (or NULL for none).
+        let _call = InFlight::enter(&self.label, "cscript_state_read");
         let new_state = unsafe { (io.read)(bytes.as_ptr(), bytes.len()) };
         if let Some(free) = self.library.free {
             if !self.state.is_null() {
@@ -1149,6 +1180,7 @@ impl Drop for CScriptInstance {
             if !self.state.is_null() {
                 // SAFETY: `state` was returned by this same library's own `cscript_start`, and
                 // this is the only place it is ever freed.
+                let _call = InFlight::enter(&self.label, "cscript_free");
                 unsafe { free(self.state) };
             }
         }

@@ -2893,12 +2893,14 @@ where
                 // contract (cscript_derivative/cscript_output_xc instead) -- see
                 // cscript_ffi::CScriptRegistry::{instantiate,instantiate_xc}'s own doc
                 // comments for exactly which symbols each requires.
-                let instance = if *xc_count > 0 {
+                let mut instance = if *xc_count > 0 {
                     cscript_registry.instantiate_xc(lib)
                 } else {
                     cscript_registry.instantiate(lib)
                 }
                 .map_err(DaeError::CScript)?;
+                // So a fatal signal inside the library names this block (#272).
+                instance.set_block_name(&b.name);
                 if matches!(step, TimeStep::Adaptive(_)) && !instance.supports_clone() {
                     return Err(DaeError::CScriptRequiresCloneForAdaptiveStep {
                         block_name: b.name.clone(),
@@ -3461,6 +3463,8 @@ where
                 // not be computed.
                 #[cfg(feature = "probe_phases")]
                 let _blocks_start = std::time::Instant::now();
+                // What a crash inside a C-script library reports as its instant (#272).
+                cscript_ffi::crash_report::set_step(step_index, t);
                 let (mut outputs, reports) = evaluate_blocks(
                     blocks,
                     &order,
@@ -3628,6 +3632,7 @@ where
                 loop {
                     let mut trial_block_states = block_states.clone();
                     let t_candidate = t + dt;
+                    cscript_ffi::crash_report::set_step(step_index, t_candidate);
                     let (mut outputs, reports) = evaluate_blocks(
                         blocks,
                         &order,

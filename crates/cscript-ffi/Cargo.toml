@@ -13,3 +13,7 @@ categories = ["simulation", "api-bindings"]
 
 [dependencies]
 libloading = "0.9"
+
+# The crash line a fault inside a library writes (#272): sigaction, write(2).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
