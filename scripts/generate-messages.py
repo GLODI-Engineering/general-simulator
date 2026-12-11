@@ -20,8 +20,10 @@ because gsim-core's default branch moved. The file is read with
 the commit will do, whatever it has checked out. To move the pin, set `GSIM_CORE_REV` to a newer
 gsim-core commit, rerun this script and commit both.
 
-**Severity of a gsim-core code.** Taken from `codes.json` when it exports one. Until it does,
-every build and compile code is an error, because gsim-core builds every such record with
+**Severity, summary and hint of a gsim-core code.** Taken from `codes.json` when it exports
+them (gsim-core#249 adds them; `per_code_exports` reads the shapes that may land, so moving the
+pin is the only change needed). Until it does, the page shows no summary or hint, and the
+severity is `error` for every build and compile code, because gsim-core builds every such record with
 `severity: Severity::Error`; this script reads that line from `crates/gsim-core/src/
 diagnostic.rs` at the same revision and fails if it is no longer there, rather than go on
 saying it.
@@ -90,12 +92,83 @@ def engine_codes():
     return out
 
 
+SEVERITIES = ("error", "warning")
+
+
+def exported_text(value, where):
+    """A hint or summary as gsim-core may export it: a string, a list of lines, or an object
+    holding one under `template`/`text`/`hint`/`summary`. `{placeholder}` fields of a template
+    are kept as written, since they name the values a real record fills in. None when absent."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return " ".join(v.strip() for v in value).strip() or None
+    if isinstance(value, dict):
+        for key in ("template", "text", "hint", "summary"):
+            if key in value:
+                return exported_text(value[key], where)
+    raise InputError(f"gsim-core codes.json: {where} is in a shape this page cannot read: "
+                     f"{json.dumps(value)[:120]}")
+
+
+def per_code_exports(data):
+    """{code: {"severity", "summary", "hint"}} from whatever gsim-core exports per code.
+
+    Today codes.json exports none of the three (gsim-core#249 adds them). Read so that a re-pin
+    after #249 fills them in with no change here, whichever of these shapes it lands as:
+    - `codes: {<code>: {severity, summary, hint | hint_template | template}}`, the shape
+      general-simulator's own solve-codes.json uses;
+    - top-level `hints: {<code>: <text or template>}` and `severities: {<code>: <severity>}`;
+    - the same two maps inside each `stages.<stage>` object.
+    A value that is present but unreadable fails, rather than drop what gsim-core exported."""
+    out = {}
+
+    def put(code, key, value, where):
+        if value is None:
+            return
+        if key == "severity":
+            if value not in SEVERITIES:
+                raise InputError(f"gsim-core codes.json: {where} is {value!r}, not one of "
+                                 f"{SEVERITIES}")
+        else:
+            value = exported_text(value, where)
+        if value is not None:
+            out.setdefault(code, {})[key] = value
+
+    def maps(holder, prefix):
+        for key, field in (("hints", "hint"), ("severities", "severity"),
+                           ("summaries", "summary")):
+            table = holder.get(key)
+            if isinstance(table, dict):
+                for code, value in table.items():
+                    put(code, field, value, f"{prefix}{key}.{code}")
+
+    codes = data.get("codes")
+    if isinstance(codes, dict):
+        for code, spec in codes.items():
+            if not isinstance(spec, dict):
+                continue
+            put(code, "severity", spec.get("severity"), f"codes.{code}.severity")
+            put(code, "summary", spec.get("summary"), f"codes.{code}.summary")
+            for key in ("hint", "hint_template", "template"):
+                if key in spec:
+                    put(code, "hint", spec[key], f"codes.{code}.{key}")
+                    break
+    maps(data, "")
+    for stage, spec in (data.get("stages") or {}).items():
+        if isinstance(spec, dict):
+            maps(spec, f"stages.{stage}.")
+    return out
+
+
 def gsim_core_codes():
     data = json.loads(git_show("docs/contract/codes.json"))
     stages = data.get("stages")
     if not isinstance(stages, dict) or not stages:
         raise InputError("gsim-core codes.json: no `stages` object")
-    per_code = data.get("codes") if isinstance(data.get("codes"), dict) else {}
+    exports = per_code_exports(data)
     default_severity = None
     out = {}
     for stage, spec in stages.items():
@@ -106,14 +179,20 @@ def gsim_core_codes():
             entry = out.setdefault(code, {"stages": [], "severity": None, "summary": None,
                                           "hint": None, "producer": "gsim-core"})
             entry["stages"].append(stage)
-            exported = per_code.get(code, {})
+            exported = exports.get(code, {})
             entry["summary"] = exported.get("summary")
             entry["hint"] = exported.get("hint")
             entry["severity"] = exported.get("severity")
             if entry["severity"] is None:
+                # Only read when gsim-core exports no severity for some code, so a re-pin
+                # after #249 stops depending on the source text.
                 if default_severity is None:
                     default_severity = gsim_core_default_severity()
                 entry["severity"] = default_severity
+    stray = sorted(set(exports) - set(out))
+    if stray:
+        raise InputError(f"gsim-core codes.json exports a hint, severity or summary for "
+                         f"{stray}, which no stage lists")
     return out
 
 
