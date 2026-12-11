@@ -37,7 +37,7 @@
 
 # The output contract
 
-- [What a run produces, and what a displayer may rely on](output-contract.md)
+- [How this engine implements the output contract](output-contract.md)
 
 # Contributing
 

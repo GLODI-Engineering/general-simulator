@@ -119,7 +119,7 @@ numerically risky part of this project small enough to verify against hand-deriv
   its stage, severity and summary, and `UsageError` is the CLI's own failures in the same
   vocabulary (#195). `docs/contract/solve-codes.json` is generated from the registry, and
   `scripts/check-diagnostic-codes.sh` gates it against the mappings in this file. See
-  [the output contract](output-contract.md#l4--diagnostics).
+  [the L4 section of this engine's output-contract note](output-contract.md#l4--diagnostics).
 
 - **`solve_location.rs`** — where in a run a failure happened: the step index, the solver time,
   and which piecewise-linear devices were conducting or blocking in the configuration that

@@ -221,8 +221,9 @@ line — the failure as a record a tool can branch on, beside the sentence on st
 `code` is the stable part and the one to branch on; `message` is for a person and nothing parses
 it. The full specification, the vocabulary and recorded examples are the L4 diagnostics contract
 in `gsim-core`; this engine's own codes are declared in `docs/contract/solve-codes.json`, and the
-developer guide's [output contract](../../dev-guide/src/output-contract.md) chapter explains how
-the layer fits beside the exit code.
+developer guide's [note on how this engine implements the output
+contract](../../dev-guide/src/output-contract.md) says where each record is written and which
+fields it fills.
 
 **The command line's own failures have records too.** A flag the binary does not know, a flag
 with no value or a value it does not accept, two flags that cannot apply together, and an input
