@@ -327,7 +327,7 @@ plant can never get there, because its output is at most the clamp's 5, and ever
 reports:
 
 ```text
-[5.0010 ms] ERROR clamped(PI).CLAMP  at     1.0000  limit 0.8000  [mean of clamped(PI) over the period 1e-6 s .. 5.001e-3 s]
+[5.0010 ms] ERROR clamped(PI).CLAMP  at     1.0000  limit 0.8000  [mean of clamped(PI) over the period 1e-6 s .. 0.005001 s]
 ```
 
 With a reference of 2 the PI is clamped only at start-up, for 7.1% of the first 5 ms, and the

@@ -643,13 +643,12 @@ fn a_switching_frequency_is_measured_and_held_to_its_band() {
         "1e-7",
     ]);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("below 2.0000e5 Hz"), "{stderr}");
+    // In fixed point since #248: a frequency in the kHz range read `2.0000e5 Hz` before.
+    assert!(stderr.contains("below 200000.0000 Hz"), "{stderr}");
+    assert!(!stderr.contains("e5 Hz"), "{stderr}");
     // 100 kHz asked for, 100 kHz measured: the figure has to be trustworthy or the band is
-    // meaningless. A 1 kHz window on a 100 kHz measurement is a 1% tolerance.
-    assert!(
-        stderr.contains("1.0003e5 Hz") || stderr.contains("1.0000e5 Hz"),
-        "{stderr}"
-    );
+    // meaningless. `switched at 1000xx` is 100.000 to 100.099 kHz, a 0.1% tolerance.
+    assert!(stderr.contains("switched at 1000"), "{stderr}");
 
     // And inside a band that contains it, the same deck passes.
     let ok = write(
