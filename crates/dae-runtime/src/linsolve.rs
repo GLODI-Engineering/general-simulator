@@ -58,7 +58,14 @@ pub const PIVOT_TOLERANCE: f64 = 1e-12;
 /// The match below has no wildcard on purpose: a new way for `general-mna` to refuse a matrix
 /// is a compile error here until someone decides what it means to a user (#220).
 pub fn factor_once(a: &Matrix<f64>) -> Result<general_mna::Factored, FactorFailure> {
-    general_mna::factor(a, PIVOT_TOLERANCE).map_err(|e| match e {
+    #[cfg(test)]
+    factorisations::add();
+    general_mna::factor(a, PIVOT_TOLERANCE).map_err(failure)
+}
+
+/// general-mna's refusal, in this crate's terms.
+fn failure(e: general_mna::FactorError) -> FactorFailure {
+    match e {
         general_mna::FactorError::Singular { column } => FactorFailure::Singular(SingularMatrix {
             pivot_column: column,
         }),
@@ -71,7 +78,7 @@ pub fn factor_once(a: &Matrix<f64>) -> Result<general_mna::Factored, FactorFailu
         general_mna::FactorError::NotSquare { .. } => {
             FactorFailure::Singular(SingularMatrix { pivot_column: 0 })
         }
-    })
+    }
 }
 
 #[cfg(test)]
@@ -278,6 +285,71 @@ impl FactorCache {
     }
 }
 
+/// How many factorisations this thread has computed, dense and sparse, for a test that a
+/// factorisation is computed once per matrix and dropped with its system (#198).
+#[cfg(test)]
+pub(crate) mod factorisations {
+    use std::cell::Cell;
+    thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
+    pub(crate) fn add() {
+        COUNT.with(|c| c.set(c.get() + 1));
+    }
+    pub(crate) fn take() -> usize {
+        COUNT.with(|c| c.replace(0))
+    }
+}
+
+/// The sparse counterpart of [`FactorCache`] (general-mna#83): factorisations of the step
+/// matrix on a system of [`general_mna::SPARSE_CROSSOVER_ORDER`] unknowns or more, keyed on the
+/// matrix's values.
+///
+/// The key is the value array alone because every matrix this sees is on one pattern: the
+/// caches are rebuilt with the system, and the pattern is a function of the system. The values
+/// are what [`FactorCache`] compares too, without the `n^2 - nnz` zeros around them.
+#[derive(Default)]
+pub struct SparseFactorCache {
+    entries: Vec<(Vec<f64>, general_mna::StepFactor)>,
+}
+
+impl SparseFactorCache {
+    /// The factorisation of `a`, reusing a held one when `a` holds the values it came from.
+    pub fn factor(
+        &mut self,
+        a: &general_mna::SparseMatrix,
+    ) -> Result<&general_mna::StepFactor, FactorFailure> {
+        if let Some(hit) = self
+            .entries
+            .iter()
+            .position(|(held, _)| held.as_slice() == a.values())
+        {
+            let entry = self.entries.remove(hit);
+            self.entries.push(entry);
+            return Ok(&self.entries.last().expect("just pushed").1);
+        }
+        #[cfg(test)]
+        factorisations::add();
+        let factored = general_mna::factor_step(a, PIVOT_TOLERANCE).map_err(failure)?;
+        if self.entries.len() == FactorCache::CAPACITY {
+            self.entries.remove(0);
+        }
+        self.entries.push((a.values().to_vec(), factored));
+        Ok(&self.entries.last().expect("just pushed").1)
+    }
+}
+
+/// What the sparse fold keeps for one system: see [`SystemCaches::sparse`].
+#[derive(Default)]
+pub struct SparseCaches {
+    /// Where `A` and `K` stamp, built on the first sparse fold against this system.
+    pub pattern: Option<std::sync::Arc<general_mna::SparsePattern>>,
+    /// Factorisations of the step matrix on that pattern.
+    pub factors: SparseFactorCache,
+    /// Keeps this system on the dense fold whatever its order: set by a `probe_phases` build
+    /// under `GSIM_PROBE_FORCE_DENSE`, so one binary can time both folds on one deck, and by
+    /// the test that holds the two folds to one answer. Never set otherwise.
+    pub force_dense: bool,
+}
+
 /// The caches that live exactly as long as one built `MnaSystem`.
 ///
 /// Every field holds work derived from one built system — its symbolic matrices, its unknown
@@ -306,8 +378,12 @@ impl FactorCache {
 /// a mismatch — which is what keeps [`crate::simulate_closed_loop_run`], the one caller that holds
 /// its caches across a rebuilt system, correct rather than lucky.
 pub struct SystemCaches {
-    /// Factorisations of `a_eff`, keyed on the matrix itself.
+    /// Factorisations of `a_eff`, keyed on the matrix itself. Below
+    /// [`general_mna::SPARSE_CROSSOVER_ORDER`] unknowns.
     pub factors: FactorCache,
+    /// From [`general_mna::SPARSE_CROSSOVER_ORDER`] unknowns on: the step matrix's pattern,
+    /// built once for this system, and its factorisations (general-mna#83).
+    pub sparse: SparseCaches,
     /// Each piecewise-linear device's input column and terminal unknowns — the integers the
     /// fold used to re-derive from strings on every step. Built on the first fold against this
     /// system; see [`crate::topology::DeviceTable`] for why it is lazy and why it belongs here
@@ -338,6 +414,11 @@ impl SystemCaches {
     pub fn for_system(system: &general_mna::MnaSystem) -> Self {
         Self {
             factors: FactorCache::default(),
+            sparse: SparseCaches {
+                #[cfg(feature = "probe_phases")]
+                force_dense: crate::probe::force_dense(),
+                ..SparseCaches::default()
+            },
             devices: crate::topology::DeviceTable::default(),
             evaluations: general_mna::EvaluationCache::new(system),
             previous_z: None,

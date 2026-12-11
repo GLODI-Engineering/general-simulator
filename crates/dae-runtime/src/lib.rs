@@ -1945,6 +1945,13 @@ pub mod probe {
     /// outside `TOTAL`.
     pub static BLOCKS: AtomicU64 = AtomicU64::new(0);
     pub static TOTAL: AtomicU64 = AtomicU64::new(0);
+    /// `GSIM_PROBE_FORCE_DENSE=1` keeps a system above general-mna's crossover on the dense
+    /// fold, so one probe binary can time both paths on one deck (general-mna#83).
+    pub fn force_dense() -> bool {
+        static FORCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *FORCE.get_or_init(|| std::env::var_os("GSIM_PROBE_FORCE_DENSE").is_some())
+    }
+
     pub fn add(c: &AtomicU64, d: std::time::Duration) {
         c.fetch_add(d.as_nanos() as u64, Ordering::Relaxed);
     }
@@ -1984,6 +1991,109 @@ pub mod probe {
 /// Wrapping the call rather than each `?` inside it is deliberate: a failure from a code path
 /// added later is located too, without anybody remembering to locate it. The configuration is
 /// built only on the error path.
+/// The step matrix a fold factors: dense below general-mna's crossover order, sparse from it.
+enum StepMatrix {
+    Dense(general_mna::Matrix<f64>),
+    Sparse(general_mna::SparseMatrix),
+}
+
+/// The factorisation the fold substitutes through, whichever path produced it.
+enum Solver<'a> {
+    Dense(&'a general_mna::Factored),
+    Sparse(&'a general_mna::StepFactor),
+}
+
+impl Solver<'_> {
+    fn solve(&self, b: &[f64]) -> Option<Vec<f64>> {
+        match self {
+            Solver::Dense(f) => f.solve(b),
+            Solver::Sparse(f) => f.solve(b),
+        }
+    }
+
+    /// Every column of `rhs`, solved: `Factored::solve_matrix` on the dense fold, one
+    /// substitution per column on the sparse one.
+    fn solve_columns(&self, rhs: &general_mna::Matrix<f64>) -> Option<general_mna::Matrix<f64>> {
+        match self {
+            Solver::Dense(f) => f.solve_matrix(rhs),
+            Solver::Sparse(f) => {
+                let n = f.order();
+                let mut out = general_mna::Matrix::filled(n, rhs.cols(), 0.0);
+                let (mut column, mut solved) = (vec![0.0; n], vec![0.0; n]);
+                for col in 0..rhs.cols() {
+                    for row in 0..n {
+                        column[row] = rhs[(row, col)];
+                    }
+                    f.solve_into(&column, &mut solved)?;
+                    for row in 0..n {
+                        out[(row, col)] = solved[row];
+                    }
+                }
+                Some(out)
+            }
+        }
+    }
+}
+
+/// The sparse fold's step matrix and the part of its right-hand side that does not depend on
+/// this step's diode currents (general-mna#83): what the dense arms of `fold_and_solve` build,
+/// through general-mna's sparse matrix type rather than all `n^2` cells.
+///
+/// `A` and `K` are read out of the evaluation cache's held dense matrices, which are evaluated
+/// once and validated every step, so a step pays `O(nnz)` here and re-evaluates nothing. Each
+/// entry of the step matrix is the dense arm's own expression for that cell (`a + k/dt`,
+/// `a/2 + k/dt`), so the matrix is the dense one, entry for entry. The products with `x_prev`
+/// are summed by column rather than by row, which rounds differently; above the crossover no
+/// bit-identity is promised (GOTCHA-003 in general-mna).
+///
+/// Nothing here knows how the matrix is stored or factored: that is general-mna's, behind
+/// `factor_step`, so a different factorisation can replace its own without touching this.
+fn sparse_step(
+    pattern: &mut Option<std::sync::Arc<general_mna::SparsePattern>>,
+    system: &general_mna::MnaSystem,
+    numeric: &general_mna::NumericView<'_>,
+    scheme: Scheme,
+    x_prev: &[f64],
+    u_prev: &[f64],
+) -> (StepMatrix, Vec<f64>, f64) {
+    use general_mna::SparseMatrix;
+    if !pattern.as_ref().is_some_and(|p| p.is_for(system)) {
+        *pattern = Some(general_mna::SparsePattern::of(system));
+    }
+    let pattern = pattern.as_ref().expect("built above");
+    let a = SparseMatrix::gather(std::sync::Arc::clone(pattern), numeric.a);
+    let k = SparseMatrix::gather(std::sync::Arc::clone(pattern), numeric.k);
+    let (a_eff, u_eff, coupling_scale) = match scheme {
+        Scheme::Dc => (a, numeric.u.to_vec(), 1.0),
+        Scheme::BackwardEuler { dt } => {
+            let k_x = k.mul_vec(x_prev);
+            let u_eff = numeric
+                .u
+                .iter()
+                .zip(&k_x)
+                .map(|(u, kx)| u + kx / dt)
+                .collect();
+            (
+                SparseMatrix::zip_with(&a, &k, |a, k| a + k / dt),
+                u_eff,
+                1.0,
+            )
+        }
+        Scheme::Trapezoidal { dt } => {
+            let (k_x, a_x) = (k.mul_vec(x_prev), a.mul_vec(x_prev));
+            let u_eff = (0..numeric.u.len())
+                .map(|row| (numeric.u[row] + u_prev[row]) / 2.0 + k_x[row] / dt - a_x[row] / 2.0)
+                .collect();
+            (
+                SparseMatrix::zip_with(&a, &k, |a, k| a / 2.0 + k / dt),
+                u_eff,
+                0.5,
+            )
+        }
+    };
+    (StepMatrix::Sparse(a_eff), u_eff, coupling_scale)
+}
+
 fn fold_and_solve(
     ctx: &mut StepContext,
     scheme: Scheme,
@@ -2131,88 +2241,110 @@ fn fold_and_solve_unlocated(
     // depend on this step's own diode currents (those are added per-diode below, since
     // Trapezoidal's history term needs each diode's own B column). coupling_scale multiplies
     // how much *this* step's resolved diode current contributes to x/V — see Scheme::Trapezoidal.
-    let (a_eff, u_eff_base, coupling_scale): (general_mna::Matrix<f64>, Vec<f64>, f64) =
-        match scheme {
-            Scheme::Dc => (numeric0.a.clone(), numeric0.u.to_vec(), 1.0),
-            Scheme::BackwardEuler { dt } => {
-                // Written over the flat row-major slices rather than with `[(row, col)]`.
-                // `Matrix`'s `Index` asserts both subscripts on every access, so the subscripted
-                // form paid two comparisons and a branch per element and could not vectorise --
-                // and this is `order^2` elements on every step of the run.
-                //
-                // The division stays per element rather than being hoisted into one reciprocal
-                // and a multiply. Hoisting it measured as nothing here and is not the same
-                // arithmetic: `k * (1/dt)` rounds twice where `k / dt` rounds once, so it would
-                // move results in the last bits for no gain.
-                let mut a_eff = numeric0.a.clone();
-                for (a, k) in a_eff
-                    .as_mut_slice()
-                    .iter_mut()
-                    .zip(numeric0.k.as_slice().iter())
-                {
-                    *a += k / dt;
-                }
-                let k_rows = numeric0.k.as_slice();
-                let u_eff: Vec<f64> = (0..order)
-                    .map(|row| {
-                        let k_row = &k_rows[row * order..row * order + order];
-                        let k_x: f64 = k_row.iter().zip(x_prev.iter()).map(|(k, x)| k * x).sum();
-                        numeric0.u[row] + k_x / dt
-                    })
-                    .collect();
-                (a_eff, u_eff, 1.0)
-            }
-            Scheme::Trapezoidal { dt } => {
-                // Flat slices, per-element division, for the reasons in the backward-Euler
-                // arm above.
-                let mut a_eff = numeric0.a.clone();
-                for (a, k) in a_eff
-                    .as_mut_slice()
-                    .iter_mut()
-                    .zip(numeric0.k.as_slice().iter())
-                {
-                    *a = *a / 2.0 + k / dt;
-                }
-                // True trapezoidal RHS uses (B/2)*(u_n + u_{n+1}), not B*u_{n+1} alone (see
-                // Scheme::Trapezoidal's own doc comment) -- correct as-is only because every
-                // netlist source was constant (u_n == u_{n+1}) until time-varying sources
-                // existed. `u_prev`, evaluated above before this step's own system, holds the
-                // netlist's own linear sources at `t - dt` for a `TransientFunction` source (an
-                // analytic, re-evaluatable function of time), with `extra_values_prev` (the
-                // *previous* step's already-computed block outputs -- a block-driven source has
-                // no analytic form to re-evaluate, only the discrete sample already used last
-                // step, zero-order-held for that step, exactly the sampled-data convention this
-                // whole block graph uses) for a `Sig2Phys`-driven one. With neither,
-                // `numeric0.u` stands for both, since u_n == u_{n+1} trivially and a second
-                // evaluation would be pure overhead.
-                let u_prev: &[f64] = if u_prev_needed {
-                    &caches.u_prev
-                } else {
-                    numeric0.u
-                };
-                // Row slices rather than `[(row, col)]`, as in the backward-Euler arm: two
-                // `order x order` passes per step, each a dot product against `x_prev`.
-                let k_rows = numeric0.k.as_slice();
-                let a_rows = numeric0.a.as_slice();
-                let u_eff: Vec<f64> = (0..order)
-                    .map(|row| {
-                        let span = row * order..row * order + order;
-                        let k_x: f64 = k_rows[span.clone()]
-                            .iter()
-                            .zip(x_prev.iter())
-                            .map(|(k, x)| k * x)
-                            .sum();
-                        let a_x: f64 = a_rows[span]
-                            .iter()
-                            .zip(x_prev.iter())
-                            .map(|(a, x)| a * x)
-                            .sum();
-                        (numeric0.u[row] + u_prev[row]) / 2.0 + k_x / dt - a_x / 2.0
-                    })
-                    .collect();
-                (a_eff, u_eff, 0.5)
-            }
+    // From general-mna's measured crossover on, the step matrix is assembled and factored
+    // sparse (general-mna#83); below it, everything from here to the factorisation is the
+    // dense code it always was, so a deck of today's sizes produces the same bits.
+    let sparse_path = order >= general_mna::SPARSE_CROSSOVER_ORDER && !caches.sparse.force_dense;
+    let (a_eff, u_eff_base, coupling_scale): (StepMatrix, Vec<f64>, f64) = if sparse_path {
+        let u_prev: &[f64] = if u_prev_needed {
+            &caches.u_prev
+        } else {
+            numeric0.u
         };
+        sparse_step(
+            &mut caches.sparse.pattern,
+            system,
+            &numeric0,
+            scheme,
+            x_prev,
+            u_prev,
+        )
+    } else {
+        let (a_eff, u_eff_base, coupling_scale): (general_mna::Matrix<f64>, Vec<f64>, f64) =
+            match scheme {
+                Scheme::Dc => (numeric0.a.clone(), numeric0.u.to_vec(), 1.0),
+                Scheme::BackwardEuler { dt } => {
+                    // Written over the flat row-major slices rather than with `[(row, col)]`.
+                    // `Matrix`'s `Index` asserts both subscripts on every access, so the subscripted
+                    // form paid two comparisons and a branch per element and could not vectorise --
+                    // and this is `order^2` elements on every step of the run.
+                    //
+                    // The division stays per element rather than being hoisted into one reciprocal
+                    // and a multiply. Hoisting it measured as nothing here and is not the same
+                    // arithmetic: `k * (1/dt)` rounds twice where `k / dt` rounds once, so it would
+                    // move results in the last bits for no gain.
+                    let mut a_eff = numeric0.a.clone();
+                    for (a, k) in a_eff
+                        .as_mut_slice()
+                        .iter_mut()
+                        .zip(numeric0.k.as_slice().iter())
+                    {
+                        *a += k / dt;
+                    }
+                    let k_rows = numeric0.k.as_slice();
+                    let u_eff: Vec<f64> = (0..order)
+                        .map(|row| {
+                            let k_row = &k_rows[row * order..row * order + order];
+                            let k_x: f64 =
+                                k_row.iter().zip(x_prev.iter()).map(|(k, x)| k * x).sum();
+                            numeric0.u[row] + k_x / dt
+                        })
+                        .collect();
+                    (a_eff, u_eff, 1.0)
+                }
+                Scheme::Trapezoidal { dt } => {
+                    // Flat slices, per-element division, for the reasons in the backward-Euler
+                    // arm above.
+                    let mut a_eff = numeric0.a.clone();
+                    for (a, k) in a_eff
+                        .as_mut_slice()
+                        .iter_mut()
+                        .zip(numeric0.k.as_slice().iter())
+                    {
+                        *a = *a / 2.0 + k / dt;
+                    }
+                    // True trapezoidal RHS uses (B/2)*(u_n + u_{n+1}), not B*u_{n+1} alone (see
+                    // Scheme::Trapezoidal's own doc comment) -- correct as-is only because every
+                    // netlist source was constant (u_n == u_{n+1}) until time-varying sources
+                    // existed. `u_prev`, evaluated above before this step's own system, holds the
+                    // netlist's own linear sources at `t - dt` for a `TransientFunction` source (an
+                    // analytic, re-evaluatable function of time), with `extra_values_prev` (the
+                    // *previous* step's already-computed block outputs -- a block-driven source has
+                    // no analytic form to re-evaluate, only the discrete sample already used last
+                    // step, zero-order-held for that step, exactly the sampled-data convention this
+                    // whole block graph uses) for a `Sig2Phys`-driven one. With neither,
+                    // `numeric0.u` stands for both, since u_n == u_{n+1} trivially and a second
+                    // evaluation would be pure overhead.
+                    let u_prev: &[f64] = if u_prev_needed {
+                        &caches.u_prev
+                    } else {
+                        numeric0.u
+                    };
+                    // Row slices rather than `[(row, col)]`, as in the backward-Euler arm: two
+                    // `order x order` passes per step, each a dot product against `x_prev`.
+                    let k_rows = numeric0.k.as_slice();
+                    let a_rows = numeric0.a.as_slice();
+                    let u_eff: Vec<f64> = (0..order)
+                        .map(|row| {
+                            let span = row * order..row * order + order;
+                            let k_x: f64 = k_rows[span.clone()]
+                                .iter()
+                                .zip(x_prev.iter())
+                                .map(|(k, x)| k * x)
+                                .sum();
+                            let a_x: f64 = a_rows[span]
+                                .iter()
+                                .zip(x_prev.iter())
+                                .map(|(a, x)| a * x)
+                                .sum();
+                            (numeric0.u[row] + u_prev[row]) / 2.0 + k_x / dt - a_x / 2.0
+                        })
+                        .collect();
+                    (a_eff, u_eff, 0.5)
+                }
+            };
+        (StepMatrix::Dense(a_eff), u_eff_base, coupling_scale)
+    };
 
     struct DiodeInfo {
         canonical: pwl_devices::IdealDiodeCanonical,
@@ -2231,24 +2363,27 @@ fn fold_and_solve_unlocated(
     probe::add(&probe::AEFF, _aeff_start.elapsed());
     #[cfg(feature = "probe_phases")]
     let _factor_start = std::time::Instant::now();
-    let factored = caches
-        .factors
-        .factor(&a_eff)
-        .map_err(|failure| match failure {
-            FactorFailure::Singular(singular) => DaeError::Linear(singular),
-            // `a_eff`'s columns are the system's unknowns, in order -- partial pivoting swaps rows,
-            // never columns -- so the column names the unknown. The fallback cannot be reached for
-            // that reason, and is a name rather than a panic so a failure stays a failure.
-            FactorFailure::NonFinite(NonFiniteEntry { column, row }) => DaeError::NonFiniteMatrix {
-                column,
-                row,
-                unknown: system
-                    .unknowns()
-                    .get(column)
-                    .cloned()
-                    .unwrap_or_else(|| format!("column {column}")),
-            },
-        })?;
+    let refused = |failure| match failure {
+        FactorFailure::Singular(singular) => DaeError::Linear(singular),
+        // `a_eff`'s columns are the system's unknowns, in order -- partial pivoting swaps rows,
+        // never columns -- so the column names the unknown. The fallback cannot be reached for
+        // that reason, and is a name rather than a panic so a failure stays a failure.
+        FactorFailure::NonFinite(NonFiniteEntry { column, row }) => DaeError::NonFiniteMatrix {
+            column,
+            row,
+            unknown: system
+                .unknowns()
+                .get(column)
+                .cloned()
+                .unwrap_or_else(|| format!("column {column}")),
+        },
+    };
+    let factored = match &a_eff {
+        StepMatrix::Dense(a_eff) => Solver::Dense(caches.factors.factor(a_eff).map_err(refused)?),
+        StepMatrix::Sparse(a_eff) => {
+            Solver::Sparse(caches.sparse.factors.factor(a_eff).map_err(refused)?)
+        }
+    };
     #[cfg(feature = "probe_phases")]
     probe::add(&probe::FACTOR, _factor_start.elapsed());
     #[cfg(feature = "probe_phases")]
@@ -2259,43 +2394,44 @@ fn fold_and_solve_unlocated(
     // 200,000 steps that is millions of allocations, and this half of them were read once and
     // dropped. The answer's own vector cannot be hoisted the same way -- `infos` keeps it -- but
     // `solve_into` at least writes it without allocating a second one to copy from.
-    let mut b_col = vec![0.0; order];
+    // Every device's input column of `B`, solved in one call against the one factorisation
+    // (general-mna#96's `solve_matrix`, general-simulator#198). Each column is substituted
+    // exactly as a single solve would, so the answers are the same bits.
+    let mut columns = general_mna::Matrix::filled(order, devices.len(), 0.0);
+    for (j, indices) in devices.iter().enumerate() {
+        for row in 0..order {
+            columns[(row, j)] = numeric0.b[(row, indices.input_column)];
+        }
+    }
+    #[cfg(feature = "probe_phases")]
+    let _subst_start = std::time::Instant::now();
+    let solved = factored
+        .solve_columns(&columns)
+        .expect("the columns have the order the factorisation was built from");
+    #[cfg(feature = "probe_phases")]
+    probe::add(&probe::SUBST, _subst_start.elapsed());
     // Zipped rather than indexed: both sides are the same `diodes` map in the same
     // `BTreeMap` order, the table having been built by walking its keys.
-    for ((name, diode), indices) in diodes.iter().zip(devices) {
+    for (j, ((name, diode), indices)) in diodes.iter().zip(devices).enumerate() {
         debug_assert_eq!(
             name, &indices.name,
             "the device table is out of step with the diodes map it was built from"
         );
-        for (row, slot) in b_col.iter_mut().enumerate() {
-            *slot = numeric0.b[(row, indices.input_column)];
-        }
-
         // Trapezoidal history: the previous step's already-known diode current contributes
         // its own (B/2)*raw_Ioff_n term to this step's effective RHS directly (only this
         // step's *new* current needs the LCP-fold coupling_scale treatment below).
         if let Scheme::Trapezoidal { .. } = scheme {
             if let Some(&prev_ioff) = prev_diode_raw_ioff.get(name) {
-                for (row, &b) in b_col.iter().enumerate() {
-                    u_eff[row] += 0.5 * b * prev_ioff;
+                for row in 0..order {
+                    u_eff[row] += 0.5 * columns[(row, j)] * prev_ioff;
                 }
             }
         }
-
-        #[cfg(feature = "probe_phases")]
-        let _subst_start = std::time::Instant::now();
-        let mut w = vec![0.0; order];
-        factored
-            .solve_into(&b_col, &mut w)
-            .expect("the column has the order the factorisation was built from");
-        #[cfg(feature = "probe_phases")]
-        probe::add(&probe::SUBST, _subst_start.elapsed());
-
         infos.push(DiodeInfo {
             canonical: diode.canonical(),
             p: indices.positive,
             n: indices.negative,
-            w,
+            w: (0..order).map(|row| solved[(row, j)]).collect(),
         });
     }
 
@@ -2614,5 +2750,114 @@ mod ringing_detector_tests {
             sample(0.0),
             sample(1.0)
         ]));
+    }
+}
+
+/// The sparse fold against the dense one, and the factorisation's lifetime (general-mna#83,
+/// general-simulator#198).
+#[cfg(test)]
+mod sparse_fold_tests {
+    use super::*;
+    use crate::linsolve::{factorisations, SystemCaches};
+    use crate::step_context::StepContext;
+
+    const LINE: &str = include_str!("../../../benches/shielded_line_100.cir");
+
+    /// One fold per scheme, on the 304-unknown line, from the same previous state for both
+    /// folds, so each comparison is one step's error and nothing accumulates. The two folds
+    /// assemble, factor and substitute differently, so they agree to rounding, not to the bit.
+    #[test]
+    fn the_sparse_fold_solves_the_step_the_dense_fold_solves() {
+        let statements = general_mna::parse_and_flatten_typed(LINE, Dialect::Ngspice).unwrap();
+        let system = general_mna::build_system(LINE, Dialect::Ngspice)
+            .unwrap()
+            .mna;
+        assert!(system.order() >= general_mna::SPARSE_CROSSOVER_ORDER);
+        let diodes = BTreeMap::new();
+        let mut sparse = SystemCaches::for_system(&system);
+        sparse.sparse.force_dense = false;
+        let mut dense = SystemCaches::for_system(&system);
+        dense.sparse.force_dense = true;
+
+        let mut x_prev = vec![0.0; system.order()];
+        let schemes = [
+            Scheme::Dc,
+            Scheme::BackwardEuler { dt: 1e-12 },
+            Scheme::BackwardEuler { dt: 1e-12 },
+            Scheme::Trapezoidal { dt: 1e-12 },
+            Scheme::Trapezoidal { dt: 1e-12 },
+            Scheme::BackwardEuler { dt: 1e-10 },
+            Scheme::Trapezoidal { dt: 1e-10 },
+        ];
+        for (step, scheme) in schemes.into_iter().enumerate() {
+            let t = 1e-12 * (step + 1) as f64;
+            let by = |caches: &mut SystemCaches, x_prev: &[f64]| {
+                let mut ctx =
+                    StepContext::without_history(&system, &statements, &diodes, x_prev, caches);
+                fold_and_solve(&mut ctx, scheme, t).unwrap().x
+            };
+            let x_sparse = by(&mut sparse, &x_prev);
+            let x_dense = by(&mut dense, &x_prev);
+            let scale = x_dense.iter().fold(1e-3f64, |m, v| m.max(v.abs()));
+            let worst = x_sparse
+                .iter()
+                .zip(&x_dense)
+                .fold(0.0f64, |m, (s, d)| m.max((s - d).abs()));
+            assert!(
+                worst <= 1e-12 * scale,
+                "{scheme:?}: the folds differ by {worst:e} on a scale of {scale:e}"
+            );
+            x_prev = x_dense;
+        }
+        assert!(sparse.sparse.pattern.is_some(), "the sparse fold was taken");
+        assert!(dense.sparse.pattern.is_none(), "the dense fold was taken");
+    }
+
+    /// #198: the factorisation is computed once per matrix and dropped with its system. One
+    /// switch toggled every 50 steps for 400 steps is eight topologies alternating between two
+    /// circuits. A cache that survived a gate edge would answer the second visit to a circuit
+    /// from the first; one that did not cache would factor on every step.
+    #[test]
+    fn the_factorisation_is_kept_between_edges_and_dropped_at_each() {
+        const DT: f64 = 1e-6;
+        const EDGE_EVERY: usize = 50;
+        const STEPS: usize = 400;
+        let switch = pwl_devices::IdealSwitch::new(
+            1e-3,
+            pwl_devices::IdealDiode::new(0.0, -1e4, 1e-9, 0.7, 1.0),
+        );
+        let ideal_switches = BTreeMap::from([("DSW1".to_string(), switch)]);
+        factorisations::take();
+        simulate_transient_gated(
+            TransientRun::new(
+                "V1 a 0 5\nR1 a b 10\nC1 b 0 1u\nR2 b 0 100\nDSW1 b 0 sw",
+                Dialect::Ngspice,
+                DT * STEPS as f64,
+                TimeStep::Fixed(DT),
+            )
+            .with_devices(&BTreeMap::new(), &ideal_switches)
+            .shared_r_on(1e-3),
+            |_name, t| {
+                if ((t / DT).round() as usize / EDGE_EVERY) % 2 == 1 {
+                    GateState::On
+                } else {
+                    GateState::Off
+                }
+            },
+        )
+        .unwrap();
+        let factored = factorisations::take();
+        let topologies = STEPS / EDGE_EVERY;
+        assert!(
+            factored >= topologies,
+            "{factored} factorisations for {topologies} topologies: a cache outlived its system"
+        );
+        // Each topology factors its backward-Euler and its trapezoidal matrix, and at most a
+        // ringing fallback's: a handful, against the 50 steps it spans.
+        assert!(
+            factored <= 3 * topologies + 2,
+            "{factored} factorisations for {topologies} topologies of {EDGE_EVERY} steps: the \
+             factorisation is not being kept between edges"
+        );
     }
 }
