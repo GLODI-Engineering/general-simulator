@@ -71,13 +71,17 @@ your later contributions too.
 
 ## The gate
 
-Run this before opening a pull request. CI runs the same thing.
+Run this before opening a pull request. CI's two "Gates" jobs run the same file, one half each,
+so the two cannot drift apart (gsim-core#170):
 
 ```sh
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+./scripts/gates.sh
 ```
+
+Read the script for what it runs and what it needs. Every cargo invocation in it names its scope:
+`cargo fmt --all` would walk this workspace's path dependencies into the sibling checkouts, which
+are read-only from here, and without `--check` rewrite them. `scripts/check-gate-scope.sh`
+refuses the unscoped forms.
 
 Because this crate is the contract every other repository conforms to, a
 change to the compile registry (`crates/.../compile`) or to a block's
