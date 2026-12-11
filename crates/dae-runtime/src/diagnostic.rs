@@ -178,6 +178,8 @@ pub const REGISTRY: &[CodeSpec] = {
     spec("build-warning", SOLVE, W, "Assembling the circuit's MNA system noticed something it did not apply, such as a .param nothing reads that could not be parsed, or a .NODESET hint."),
     spec("c-script", SOLVE, E, "A cscript block's library could not be loaded or called."),
     spec("c-script-arity-mismatch", SOLVE, E, "A cscript library declares a different number of inputs or outputs from the deck."),
+    spec("c-script-build-record-disagrees", SOLVE, E, "A cscript block states with expect= the defines its library was built with, and the build record beside the library disagrees or is missing."),
+    spec("c-script-build-record-unreadable", SOLVE, W, "A cscript block states with expect= the defines its library was built with, and the build record beside the library could not be read, so nothing was checked."),
     spec("c-script-requires-clone-for-adaptive-step", SOLVE, E, "A cscript block under adaptive stepping exports no cscript_clone, so a rejected step cannot be undone."),
     spec("c-script-requires-next-sample-hit-for-variable-sample-time", SOLVE, E, "A cscript block with ts=variable exports no cscript_next_sample_hit."),
     spec("checkpoint-deck-mismatch", SOLVE, E, "A checkpoint was resumed into a deck other than the one that wrote it."),
@@ -503,6 +505,31 @@ impl Diagnostic {
         }
     }
 
+    /// The record for a build record `expect=` asked to be checked and that could not be read
+    /// (#155): code `c-script-build-record-unreadable`, severity `warning`.
+    ///
+    /// Not a [`DaeError`]: the run goes on. A record this engine cannot parse must never turn a
+    /// diagnostic into an outage, so it is said once, before the first step, and nothing is
+    /// checked. `message` is the runtime's own report, verbatim.
+    pub fn c_script_build_record_unreadable(block: &str, message: &str) -> Diagnostic {
+        let known = c_script_build_record_unreadable_known(block);
+        Diagnostic {
+            record: record_tag(),
+            stage: known.stage,
+            code: known.code.to_string(),
+            severity: known.severity,
+            at: Some(known.at),
+            when: None,
+            fields: known.fields,
+            message: message.to_string(),
+            hint: Some(
+                "Rebuild the library so that its build record is written again, or remove \
+                 `expect=` to stop asking for the check"
+                    .to_string(),
+            ),
+        }
+    }
+
     /// The record for a block output that is not a finite number (general-simulator#210):
     /// code `non-finite-block-output`, severity `error`.
     ///
@@ -683,6 +710,7 @@ pub fn variant_path(error: &DaeError) -> &'static str {
             "CScriptRequiresNextSampleHitForVariableSampleTime"
         }
         DaeError::CScriptArityMismatch { .. } => "CScriptArityMismatch",
+        DaeError::CScriptBuildRecordDisagrees { .. } => "CScriptBuildRecordDisagrees",
         #[cfg(feature = "python")]
         DaeError::PyBlockRequiresNextSampleHitForVariableSampleTime { .. } => {
             "PyBlockRequiresNextSampleHitForVariableSampleTime"
@@ -735,6 +763,16 @@ pub fn variant_path(error: &DaeError) -> &'static str {
 /// `scripts/check_diagnostic_codes.py`'s `MAPPERS` so the gate sees the code it raises.
 fn build_warning_known() -> Known {
     known("build-warning", nowhere(), no_fields())
+}
+
+/// [`Diagnostic::c_script_build_record_unreadable`]'s answer: not a [`DaeError`], so its own
+/// mapper, listed in `scripts/check_diagnostic_codes.py`'s `MAPPERS`.
+fn c_script_build_record_unreadable_known(block: &str) -> Known {
+    known(
+        "c-script-build-record-unreadable",
+        at_element(block),
+        no_fields(),
+    )
 }
 
 /// [`Diagnostic::sample_period_below_step`]'s answer: its own mapper rather than an arm of
@@ -1088,6 +1126,15 @@ fn dae_known(error: &DaeError) -> Known {
             "c-script-requires-next-sample-hit-for-variable-sample-time",
             at_element(block_name),
             no_fields(),
+        ),
+        DaeError::CScriptBuildRecordDisagrees {
+            block_name,
+            artifact,
+            ..
+        } => known(
+            "c-script-build-record-disagrees",
+            at_element(block_name),
+            fields([("artifact", json!(artifact.display().to_string()))]),
         ),
         DaeError::CScriptArityMismatch {
             block_name,

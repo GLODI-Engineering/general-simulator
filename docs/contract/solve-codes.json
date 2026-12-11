@@ -40,6 +40,16 @@
       "stage": "solve",
       "summary": "A cscript library declares a different number of inputs or outputs from the deck."
     },
+    "c-script-build-record-disagrees": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A cscript block states with expect= the defines its library was built with, and the build record beside the library disagrees or is missing."
+    },
+    "c-script-build-record-unreadable": {
+      "severity": "warning",
+      "stage": "solve",
+      "summary": "A cscript block states with expect= the defines its library was built with, and the build record beside the library could not be read, so nothing was checked."
+    },
     "c-script-requires-clone-for-adaptive-step": {
       "severity": "error",
       "stage": "solve",
@@ -290,6 +300,8 @@
         "build-warning",
         "c-script",
         "c-script-arity-mismatch",
+        "c-script-build-record-disagrees",
+        "c-script-build-record-unreadable",
         "c-script-requires-clone-for-adaptive-step",
         "c-script-requires-next-sample-hit-for-variable-sample-time",
         "checkpoint-deck-mismatch",

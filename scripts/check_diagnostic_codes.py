@@ -40,6 +40,7 @@ CONTRACT = ROOT / "docs/contract/solve-codes.json"
 MAPPERS = (
     "dae_known",
     "build_warning_known",
+    "c_script_build_record_unreadable_known",
     "sample_period_below_step_known",
     "non_finite_block_output_known",
     "duty_out_of_range_known",

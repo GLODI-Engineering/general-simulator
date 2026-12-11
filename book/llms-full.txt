@@ -4864,12 +4864,51 @@ A deck that declares a `kind=rule` card also gets a `"record": "library"` line p
 reads. A deck with no rules writes no event files at all, so the run log is the surface that
 always carries it.
 
-**The engine does not judge this.** It cannot: a block card's `key=value` is not
+**On its own, the engine does not judge this.** It cannot: a block card's `key=value` is not
 `.param`-substituted and the CLI never reads the sheet's `parameter_defaults`, so the engine
 knows only half of what it would have to compare — and a false refusal on a correct deck is worse
 than the silence it replaced. It writes down what can be known. A front end is free to check
 before starting a run (the editor does), and the difference is that this record cannot be
 bypassed: a run from the command line leaves the same evidence as a run from an editor.
+
+### Stating the defines in the deck: `expect=`
+
+A deck can state the defines it expects the artifact to have been built with, and then the
+engine **does** check them, because both sides of the comparison are now in front of it:
+
+```text
+G1 kind=cscript lib=./gain inputs=SRC expect="K_GAIN=3,FSW=250000"
+```
+
+`expect=` is a comma-separated list of `NAME=VALUE`. Before the first step, each stated define is
+looked up by name among the `defines` of the build record beside the library that loaded
+(format `gsim-build-record/1`):
+
+| what is found | what happens |
+|---|---|
+| every stated define, with the stated value | nothing; the run goes on |
+| a stated define with another value, or missing | the run is **refused** (`c-script-build-record-disagrees`), naming each define and both values |
+| no build record beside the artifact | the run is **refused**: a deck that states a claim is asking for it to be checked |
+| a record this engine cannot read (not JSON, another format, no `defines` list) | a **warning** (`c-script-build-record-unreadable`), nothing is checked, and the run goes on |
+
+The last row is deliberate. A record format this engine does not understand must never turn a
+diagnostic into an outage.
+
+Three rules worth knowing:
+
+- **Values are compared as text.** `3` and `3.0` disagree. Both sides are normally written by a
+  tool from the same parameter table, so a difference in spelling is a difference in the build.
+- **Only the stated names are compared.** A define the record carries that `expect=` does not
+  mention is not a disagreement, so a deck can state just the defines it depends on.
+- A define built without a value (`-DFOO`) is recorded as `FOO`, and matches `expect="FOO="`.
+
+**The defines are written twice.** The deck states them and the build record carries them. In
+the editor's flow both are generated from the same parameter table, so they cannot drift. In a
+hand-written deck they are two places one number lives, and that is the point: the check is
+what notices when only one of them was changed.
+
+`expect=` is taken off the card before the netlist reaches the circuit builder, the same way
+`kind=rule` cards are, so it does not change a checkpoint's deck hash.
 
 A library that loaded is **not a finding**. It carries no severity, so it never reaches
 `--fail-on` and never changes an exit code.
