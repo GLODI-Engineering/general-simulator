@@ -40,6 +40,7 @@
 - [Rules and ratings: making a wrong run say so](rules-and-ratings.md)
 - [Ports and efficiency: is this a converter at all?](ports-and-efficiency.md)
 - [Losses: what a converter is really limited by](losses.md)
+- [Messages and diagnostic codes](messages.md)
 
 # Post-processing measurements
 

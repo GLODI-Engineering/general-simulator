@@ -6,6 +6,9 @@ numerical/pivoting/testing traps a *contributor* hits live in the dev guide's
 [Journal and gotchas conventions](../dev-guide/journal-and-gotchas.md) chapter and in
 `docs/gotchas/` — this page is the user-facing subset.
 
+A run that failed with a diagnostic code (`lcp`, `algebraic-loop`, ...) is explained code by code
+in [Messages and diagnostic codes](messages.md).
+
 ## `GateTargetNotSig2Voltage` — `ctrl=` must name a `domain=voltage` `sig2phys` converter
 
 **Symptom:** a validation-stage error naming the gate target as not a `sig2phys`

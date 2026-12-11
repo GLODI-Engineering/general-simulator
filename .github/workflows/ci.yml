@@ -53,6 +53,16 @@ jobs:
           repository: GLODI-Engineering/gs-waveform-measurements
           path: gs-waveform-measurements
 
+      # Read, never built, and only by this half: the messages page takes gsim-core's
+      # codes.json at the revision pinned in scripts/generate-messages.py, through
+      # `git show <rev>:<path>`, so it needs the history rather than the tip (#267).
+      - name: Check out sibling gsim-core (full history, for the pinned codes.json)
+        uses: actions/checkout@v4
+        with:
+          repository: GLODI-Engineering/gsim-core
+          path: gsim-core
+          fetch-depth: 0
+
       # A change that moves a version across a repository boundary cannot be green in
       # either repository until it is green in both: this branch asks for a sibling
       # version that exists only on the sibling's own branch -- general-mna on its

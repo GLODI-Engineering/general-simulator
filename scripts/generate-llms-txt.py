@@ -78,9 +78,10 @@ def first_description_sentence(text):
             if paragraph:
                 break
             continue
-        if stripped.startswith("#") or stripped.startswith(">"):
-            # A sub-heading or blockquote before any prose has been collected isn't a stopping
-            # point -- keep scanning for the chapter's actual first paragraph past it.
+        if stripped.startswith("#") or stripped.startswith(">") or stripped.startswith("<!--"):
+            # A sub-heading, a blockquote or an HTML comment (a generated page's "do not edit"
+            # banner) before any prose has been collected isn't a stopping point -- keep
+            # scanning for the chapter's actual first paragraph past it.
             continue
         paragraph.append(stripped)
     text = " ".join(paragraph)

@@ -20,8 +20,9 @@
 # to crates/ and rejects the unscoped forms.
 #
 # Needs: those three sibling checkouts (scripts/ci/prefer-sibling-branches.sh says which ref CI
-# uses), `octave-cli` on PATH for crates/octave-ffi, Python 3 with numpy for kind=pyblock, and
-# pytest for doc-verify.
+# uses), a gsim-core checkout beside them whose history holds the revision
+# scripts/generate-messages.py pins, `octave-cli` on PATH for crates/octave-ffi, Python 3 with
+# numpy for kind=pyblock, and pytest for doc-verify.
 #
 # What does not run here, and why -- each is its own CI job:
 #   - `check-skill-copies.sh` (`shared-files-match-gsim-core`): fetches gsim-core over the network;
@@ -89,6 +90,9 @@ if [ "$part" != python ]; then
   # Runs the release binary `cargo test --release` above has already built (#266).
   step "the CLI reference is the help text"
   python3 scripts/generate-cli-reference.py --check
+  # Reads gsim-core's codes.json at a pinned revision from the gsim-core sibling (#267).
+  step "the messages page is the two code registries"
+  python3 scripts/generate-messages.py --check
 fi
 
 if [ "$part" != default ]; then
