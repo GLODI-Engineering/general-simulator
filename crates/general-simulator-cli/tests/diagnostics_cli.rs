@@ -88,17 +88,23 @@ fn a_failure_leaves_as_a_record_as_well_as_a_sentence() {
     assert_eq!(record["where"]["element"], "V1");
     assert_eq!(record["where"]["net"], "vdrv");
     assert_eq!(record["fields"]["block"], "VDRV");
-    // Rule 1: the message is the sentence a person reads, carried verbatim, and parsed by
-    // nobody -- so it is the same text stderr showed.
+    // Rule 1: the message is the sentence a person reads, parsed by nobody. Since #196 the
+    // record carries it in two halves -- what happened, then what to do -- and stderr shows the
+    // two joined, so stderr holds exactly `message. hint`.
+    let message = record["message"].as_str().expect("a message is a string");
+    let hint = record["hint"].as_str().expect("this failure has advice");
     assert!(
-        stderr.contains(record["message"].as_str().expect("a message is a string")),
-        "the record's message and stderr's must be one sentence\n{stderr}\n{record}"
+        hint.starts_with("A converter is consumed by name"),
+        "{record}"
+    );
+    assert!(
+        stderr.contains(&format!("{message}. {hint}")),
+        "stderr must be the record's message and hint, joined\n{stderr}\n{record}"
     );
     // Rule 3: nothing this failure does not know is present as a zero or a null. This deck is
     // refused before the first step is solved, so there is no instant to report -- the located
     // records #187 added are the ones raised *during* a step, and this is not one.
     assert!(record.get("when").is_none(), "{record}");
-    assert!(record.get("hint").is_none(), "{record}");
     assert!(record["where"].get("blocks").is_none(), "{record}");
 }
 

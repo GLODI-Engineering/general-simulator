@@ -382,10 +382,11 @@ pub struct Diagnostic {
     pub fields: Map<String, Value>,
     /// For a person. Parsed by nobody — see rule 1.
     pub message: String,
-    /// What to do about it, when the producer has something to say. Omitted throughout today:
-    /// most of these messages already end with the fix, and splitting each one into a message
-    /// and a hint is a reading job per variant rather than a mechanical one. `gsim-core` omits
-    /// it for the same reason.
+    /// What to do about it, when the producer has something to say; omitted, never empty, when
+    /// it has nothing (rule 3). For a [`DaeError`] it is [`DaeError::hint`] (#196): the advice
+    /// that used to end the sentence, so that a consumer can show the fix apart from the fact --
+    /// a quick-fix action, a second line -- and a narrow panel that shows only `message` no
+    /// longer truncates the half that says what to do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
 }
@@ -398,8 +399,9 @@ impl Diagnostic {
     /// The record for a [`DaeError`].
     ///
     /// `code`, `stage`, `severity`, `where`, `when` and `fields` all come from the variant's own
-    /// data. `message` is the error's own `Display`, unchanged, so no existing caller of this
-    /// library had to change and no sentence had to be reworded to make this work.
+    /// data. `message` is [`DaeError::fact`], the statement of what happened, and `hint` is
+    /// [`DaeError::hint`], what to do about it (#196). The error's `Display` is the two joined,
+    /// so a terminal still reads one sentence.
     pub fn from_dae_error(error: &DaeError) -> Diagnostic {
         let known = dae_known(error);
         let mut fields = known.fields;
@@ -436,8 +438,8 @@ impl Diagnostic {
                 Some(known.when)
             },
             fields,
-            message: error.to_string(),
-            hint: None,
+            message: error.fact(),
+            hint: error.hint(),
         }
     }
 
@@ -1688,6 +1690,130 @@ mod tests {
         let when = d.when.as_ref().expect("this variant knows its own time");
         assert_eq!(when.step, Some(4999));
         assert_eq!(when.time, Some(4.9992e-4));
+    }
+
+    /// Every variant that has advice, one of each (#196).
+    fn advised() -> Vec<DaeError> {
+        vec![
+            DaeError::NonFiniteMatrix {
+                column: 2,
+                row: 3,
+                unknown: "V(m)".to_string(),
+            },
+            DaeError::AlgebraicLoop {
+                cycle: vec!["A".to_string(), "B".to_string(), "A".to_string()],
+            },
+            DaeError::CScriptRequiresCloneForAdaptiveStep {
+                block_name: "CTRL".to_string(),
+            },
+            DaeError::PythonSupportNotCompiledIn {
+                block_name: "PY".to_string(),
+            },
+            DaeError::OctBlockDoesNotSupportAdaptiveStep {
+                block_name: "OCT".to_string(),
+            },
+            DaeError::AdaptiveStepStalled {
+                steps_taken: 4999,
+                t_reached: 4.9992e-4,
+                t_final: 2e-3,
+            },
+            DaeError::GateTargetNotSig2Voltage {
+                gate: "PWM".to_string(),
+                block: "PWM".to_string(),
+                found_kind: "pwm",
+            },
+            DaeError::SourceNotSig2PhysicalConverter {
+                source: "V1".to_string(),
+                block: "G".to_string(),
+                expected_kind: "sig2phys",
+                found_kind: "gain",
+            },
+            DaeError::Sig2PhysUsedAsCircuitNode {
+                block: "VDRV".to_string(),
+                element: "R1".to_string(),
+                node: "vdrv".to_string(),
+            },
+            DaeError::WaveCaptureTooShort {
+                block: "SCOPE".to_string(),
+                source: "capture.csv".to_string(),
+                covered: 1e-3,
+                t_final: 2e-3,
+            },
+            DaeError::CheckpointDeckMismatch {
+                unknowns_in_checkpoint: vec!["V(a)".to_string()],
+                unknowns_in_deck: vec!["V(a)".to_string(), "V(b)".to_string()],
+            },
+        ]
+    }
+
+    /// #196: the advice is in `hint`, the fact in `message`, and a person reading the error's
+    /// `Display` still reads both, in that order.
+    #[test]
+    fn advice_is_in_hint_and_the_message_is_the_fact() {
+        for error in advised() {
+            let d = Diagnostic::from_dae_error(&error);
+            let hint = d
+                .hint
+                .clone()
+                .unwrap_or_else(|| panic!("no hint for {error:?}"));
+            assert!(!hint.trim().is_empty(), "{error:?}");
+            assert!(!d.message.contains(&hint), "{error:?}: {}", d.message);
+            assert_eq!(
+                error.to_string(),
+                format!("{}. {hint}", d.message),
+                "{error:?}"
+            );
+            // A statement and an instruction, each reading on its own.
+            assert!(hint.starts_with(char::is_uppercase), "{hint}");
+            assert!(
+                !hint.ends_with('.') && !d.message.ends_with('.'),
+                "{error:?}"
+            );
+            for imperative in [
+                "Run with",
+                "Insert a",
+                "Build one",
+                "Shorten",
+                "Resume from",
+            ] {
+                assert!(!d.message.contains(imperative), "{error:?}: {}", d.message);
+            }
+        }
+    }
+
+    /// A located failure carries its inner error's hint, and the location stays with the fact.
+    #[test]
+    fn a_located_failure_keeps_its_hint() {
+        let error = DaeError::NonFiniteMatrix {
+            column: 2,
+            row: 3,
+            unknown: "V(m)".to_string(),
+        }
+        .at_step(SolveLocation::at(4, 1e-6));
+        let d = Diagnostic::from_dae_error(&error);
+        assert_eq!(
+            d.hint.as_deref(),
+            Some("Give that resistance a small finite value instead")
+        );
+        assert!(
+            d.message.ends_with("-- at t = 1.000000e-6 s, step 4"),
+            "{}",
+            d.message
+        );
+    }
+
+    /// Rule 3: a variant with nothing to advise omits `hint` rather than sending `""`.
+    #[test]
+    fn nothing_to_advise_omits_hint() {
+        for error in [
+            DaeError::Linear(SingularMatrix { pivot_column: 7 }),
+            DaeError::StopRequested,
+            DaeError::DuplicateBlockName("A".to_string()),
+        ] {
+            let value = serde_json::to_value(Diagnostic::from_dae_error(&error)).unwrap();
+            assert!(value.get("hint").is_none(), "{value}");
+            assert_eq!(value["message"], json!(error.to_string()));
+        }
     }
 
     #[test]
