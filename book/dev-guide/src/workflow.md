@@ -12,12 +12,15 @@ cargo test --workspace
 They are the top of `AGENTS.md`'s authority order ("1. Mechanical gates: formatters, Clippy,
 tests.") and they are *gates*, not suggestions: Clippy runs with `-D warnings`, so a warning
 fails the build; nothing merges with one. (`README.md`'s "Development" section lists the same
-three commands in a different order — the set is identical.) There is deliberately **no
-pre-commit hook in this repo yet**: `CLAUDE.md` says so outright, and points at the
-`general-mna` sibling as the repo that has one — until that's set up here, the gates are run
-manually, and the journal entries record the result of running them at the bottom of every
-non-trivial change (grep `docs/journal/2026-08.md` for `cargo fmt --all` and you'll find one
-per entry).
+three commands in a different order — the set is identical.) The repository's
+`.pre-commit-config.yaml` holds **no hooks** (`repos: []`), so the gates are run manually, and the journal entries record the
+result of running them at the bottom of every non-trivial change (grep
+`docs/journal/2026-08.md` for `cargo fmt --all` and you'll find one per entry). A
+that file used to run `scripts/style-guard.sh`, but the script is gitignored, so the entry named
+a file a fresh clone does not have. Where it is installed, a machine-wide git hook runs the local
+script instead ([#235](https://github.com/GLODI-Engineering/general-simulator/issues/235)). The
+file itself stays, empty: a clone that ran `pre-commit install` refuses every commit when it is
+missing.
 
 ## Commit conventions
 
@@ -118,7 +121,7 @@ contributor rediscover it. Both conventions are spelled out in `journal-and-gotc
 - `AGENTS.md` — "Required gates", "Commit rules", "Project boundaries" (the no-Newton-Raphson
   rule and the lcp-solver-isolation rule), "Numeric stack", "Verification discipline",
   "Journal and gotchas", "Authority order".
-- `CLAUDE.md` — the no-pre-commit-hook-yet note.
+- `CLAUDE.md` — the note that the committed pre-commit configuration has no hooks.
 - `README.md` — "Development" (same three commands) and "Status" (the milestone-by-milestone
   incremental verification order).
 - `crates/continuous-blocks/src/lib.rs` — the standalone-crate verification rationale quoted
