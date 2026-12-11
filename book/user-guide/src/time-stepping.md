@@ -94,7 +94,7 @@ carry on silently: the first step on which a block's period is overrun produces 
 stderr,
 
 ```text
-warning: block 'CTRL' has a sample period of 1e-6 s, shorter than the solver step of 1e-5 s taken at step 0 (t = 1e-5 s): it runs at most once per step, 10x slower than its period asks for. Use a step no longer than 1e-6 s for it to run on its own clock
+warning: block 'CTRL' has a sample period of 1 us, shorter than the solver step of 10 us taken at step 0 (t = 10 us): it runs at most once per step, 10x slower than its period asks for. Use a step no longer than 1 us for it to run on its own clock
 ```
 
 and, when the run has an event stream (`--events`, or a deck with a `kind=rule` card), one

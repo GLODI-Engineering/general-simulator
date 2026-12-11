@@ -5812,7 +5812,7 @@ The sentence on stderr ends with the same thing in words, after a `--`:
 ```text
 error: Linear: the circuit matrix is singular at column 1: some node or branch is not
 determined by the netlist (a floating node, a shorted voltage source, or two inductors in
-series with no path to ground) -- at t = 5.000000e-4 s, step 499, DSW1 and DSW2 were conducting
+series with no path to ground) -- at t = 500 us, step 499, DSW1 and DSW2 were conducting
 and nothing was blocking
 ```
 
@@ -5971,7 +5971,7 @@ carry on silently: the first step on which a block's period is overrun produces 
 stderr,
 
 ```text
-warning: block 'CTRL' has a sample period of 1e-6 s, shorter than the solver step of 1e-5 s taken at step 0 (t = 1e-5 s): it runs at most once per step, 10x slower than its period asks for. Use a step no longer than 1e-6 s for it to run on its own clock
+warning: block 'CTRL' has a sample period of 1 us, shorter than the solver step of 10 us taken at step 0 (t = 10 us): it runs at most once per step, 10x slower than its period asks for. Use a step no longer than 1 us for it to run on its own clock
 ```
 
 and, when the run has an event stream (`--events`, or a deck with a `kind=rule` card), one
@@ -6400,7 +6400,7 @@ can build. The report carries the pulse that was actually delivered:
 
 ```text
 [14.4000 us] WARN DSW.T_sw  at 4.4000 us  limit 6.0000 us
-             [DSW was on for 4.4000e-6 s, 6.0000e-6 s required]
+             [DSW was on for 4.4 us, 6 us required]
 ```
 
 An interval already in progress at the first step is not judged — it began before anything was
@@ -6565,7 +6565,7 @@ plant can never get there, because its output is at most the clamp's 5, and ever
 reports:
 
 ```text
-[5.0010 ms] ERROR clamped(PI).CLAMP  at     1.0000  limit 0.8000  [mean of clamped(PI) over the period 1e-6 s .. 0.005001 s]
+[5.0010 ms] ERROR clamped(PI).CLAMP  at     1.0000  limit 0.8000  [mean of clamped(PI) over the period 1 us .. 5.001 ms]
 ```
 
 With a reference of 2 the PI is clamped only at start-up, for 7.1% of the first 5 ms, and the
@@ -6675,7 +6675,7 @@ So the finite check is on by default, on every step of every deck, and it needs 
 [100.0000 ns] FATAL BAD.finite  at NaN  limit inf
               [BAD is not a number, so every later value is meaningless and every
                rule comparing one is false. The run stops here.]
-abandoned at step 0 (t = 1e-7 s): 'BAD' is not a finite number.
+abandoned at step 0 (t = 100 ns): 'BAD' is not a finite number.
 ```
 
 It covers both the solved state and the block outputs. A non-finite **solved state** is caught
@@ -6701,7 +6701,7 @@ sentence above, word for word. For the example above, run with `--events`:
 ```json
 {"record":"diagnostic","stage":"solve","code":"non-finite-block-output","severity":"error",
  "where":{"element":"BAD"},"when":{"time":1e-7,"step":0},"fields":{"output":"BAD"},
- "message":"abandoned at step 0 (t = 1e-7 s): 'BAD' is not a finite number. Nothing in the waveform after this point means anything."}
+ "message":"abandoned at step 0 (t = 100 ns): 'BAD' is not a finite number. Nothing in the waveform after this point means anything."}
 ```
 
 With a rule card, the stream also keeps the `FATAL BAD.finite` event the rules reporter writes,
@@ -6737,8 +6737,8 @@ Neither clamp has changed: the block computes exactly what it did before. What i
 the first time each block is asked for such a value, the run says so, once:
 
 ```text
-warning: block 'PWM1' was asked for a duty of 1.4 at step 0 (t = 1e-5 s), outside [0, 1]: it uses a duty of 1 instead, so its main output is held on for the whole period, less any dead time. Reported once for this block
-warning: block 'TBL' was read at x = 4 at step 3 (t = 4e-5 s), above its last point x = 3.5: it answers that point's y, held rather than extrapolated, so the table does not cover the range it is used over. Reported once for this block
+warning: block 'PWM1' was asked for a duty of 1.4 at step 0 (t = 10 us), outside [0, 1]: it uses a duty of 1 instead, so its main output is held on for the whole period, less any dead time. Reported once for this block
+warning: block 'TBL' was read at x = 4 at step 3 (t = 40 us), above its last point x = 3.5: it answers that point's y, held rather than extrapolated, so the table does not cover the range it is used over. Reported once for this block
 ```
 
 With an event stream (`--events`, or a deck with a `kind=rule` card), each is also a diagnostic
@@ -12639,7 +12639,7 @@ So the record for the issue's own example reads:
  "when":{"time":5.0e-4,"step":499},
  "fields":{"pivot_column":1,"conducting":["DSW1","DSW2"],"blocking":[],
            "gated_on":["DSW1","DSW2"]},
- "message":"the circuit matrix is singular at column 1: ... -- at t = 5.000000e-4 s, step 499, DSW1 and DSW2 were conducting and nothing was blocking"}
+ "message":"the circuit matrix is singular at column 1: ... -- at t = 500 us, step 499, DSW1 and DSW2 were conducting and nothing was blocking"}
 ```
 
 and a displayer has an instant to mark. `code` is unchanged, `where` is unchanged, and a
@@ -12715,7 +12715,7 @@ pivot search used to rank a `NaN` or infinite candidate like any other — and s
  "when":{"time":5.0e-4,"step":4999},
  "fields":{"column":0,"row":0,"unknown":"V(a)","conducting":["DSW1","DSW2"],
            "blocking":[],"gated_on":["DSW1","DSW2"]},
- "message":"the circuit matrix holds a non-finite entry (NaN or infinity) at column 0, the unknown `V(a)`: an infinite conductance reached it, usually a conducting zero-valued resistance (an ideal switch with `r_on = 0`, or a zero-ohm resistor) -- at t = 5.000000e-4 s, step 4999, DSW1 and DSW2 were conducting and nothing was blocking",
+ "message":"the circuit matrix holds a non-finite entry (NaN or infinity) at column 0, the unknown `V(a)`: an infinite conductance reached it, usually a conducting zero-valued resistance (an ideal switch with `r_on = 0`, or a zero-ohm resistor) -- at t = 500 us, step 4999, DSW1 and DSW2 were conducting and nothing was blocking",
  "hint":"Give that resistance a small finite value instead"}
 ```
 
@@ -12749,7 +12749,7 @@ would change what an existing reader of the event shape sees:
 {"record":"diagnostic","stage":"solve","code":"non-finite-block-output","severity":"error",
  "where":{"element":"BAD"},"when":{"time":5.000000000000056e-4,"step":499},
  "fields":{"output":"BAD"},
- "message":"abandoned at step 499 (t = 5.000000000000056e-4 s): 'BAD' is not a finite number. Nothing in the waveform after this point means anything."}
+ "message":"abandoned at step 499 (t = 500.0000000000056 us): 'BAD' is not a finite number. Nothing in the waveform after this point means anything."}
 ```
 
 Its own code rather than `non-finite-state`, because that code's `fields.unknowns` names solved
@@ -12830,7 +12830,7 @@ on, but it is a decision the simulator made for the user, and until this it was 
 {"record":"diagnostic","stage":"solve","code":"sample-period-below-step","severity":"warning",
  "where":{"element":"CTRL"},"when":{"time":1.0e-5,"step":0},
  "fields":{"dt":1.0e-5,"ts":1.0e-6},
- "message":"block 'CTRL' has a sample period of 1e-6 s, shorter than the solver step of 1e-5 s ..."}
+ "message":"block 'CTRL' has a sample period of 1 us, shorter than the solver step of 10 us ..."}
 ```
 
 Once per block, at the first accepted step that overran its period. Under adaptive stepping

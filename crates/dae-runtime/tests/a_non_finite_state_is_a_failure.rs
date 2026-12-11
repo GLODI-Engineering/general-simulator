@@ -136,8 +136,5 @@ fn the_sentence_names_the_unknowns_and_then_the_instant() {
         "{sentence}"
     );
     assert!(sentence.contains("overflowed"), "{sentence}");
-    assert!(
-        sentence.ends_with("-- at t = 2.000000e-7 s, step 1"),
-        "{sentence}"
-    );
+    assert!(sentence.ends_with("-- at t = 200 ns, step 1"), "{sentence}");
 }

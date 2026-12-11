@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use crate::event::{format_magnitude, Action, EventKind, EventRecord, Severity};
 use crate::rule::{PeriodBoundary, PeriodMeasure, Rule, Watch};
-use crate::seconds::Seconds;
+use crate::seconds::{Seconds, Si};
 use crate::summary::RuleSummary;
 
 /// What the engine reads each step.
@@ -835,7 +835,7 @@ impl RuleEngine {
                 limit,
                 "s",
                 format!(
-                    "{switch} was {what} for {} s, {} s required",
+                    "{switch} was {what} for {}, {} required",
                     Seconds::significant(length, 5),
                     Seconds::significant(limit, 5)
                 ),
@@ -1178,7 +1178,7 @@ impl RuleEngine {
                 limit,
                 &unit,
                 format!(
-                    "{} over the period {} s .. {} s",
+                    "{} over the period {} .. {}",
                     describe_measure(measure, &quantity),
                     Seconds::exact(started),
                     Seconds::exact(ends_at)
@@ -1258,7 +1258,7 @@ impl RuleEngine {
                 &unit,
                 format!(
                     "mean {numerator} / mean {denominator} = {} / {} over the period \
-                     {} s .. {} s",
+                     {} .. {}",
                     format_magnitude(mean_top),
                     format_magnitude(mean_bottom),
                     Seconds::exact(started),
@@ -1337,7 +1337,7 @@ impl RuleEngine {
             &unit,
             format!(
                 "in {} - out {} = {} deficit, model accounts for {}, over the period \
-                 {} s .. {} s",
+                 {} .. {}",
                 format_magnitude(mean_in),
                 format_magnitude(mean_out),
                 format_magnitude(mean_in - mean_out),
@@ -1437,9 +1437,9 @@ impl RuleEngine {
                         frequency,
                         limit,
                         format!(
-                            "{switch} switched at {} Hz, below {} Hz",
-                            format_magnitude(frequency),
-                            format_magnitude(limit)
+                            "{switch} switched at {}, below {}",
+                            Si::significant(frequency, "Hz", 5),
+                            Si::significant(limit, "Hz", 5)
                         ),
                     ));
                 }
@@ -1450,9 +1450,9 @@ impl RuleEngine {
                         frequency,
                         limit,
                         format!(
-                            "{switch} switched at {} Hz, above {} Hz",
-                            format_magnitude(frequency),
-                            format_magnitude(limit)
+                            "{switch} switched at {}, above {}",
+                            Si::significant(frequency, "Hz", 5),
+                            Si::significant(limit, "Hz", 5)
                         ),
                     ));
                 }

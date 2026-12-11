@@ -1,114 +1,198 @@
-//! A time in seconds, printed for a person (#217).
+//! A time, a frequency or any other quantity, printed for a person (#217, #248).
 //!
-//! Messages used to print times with `{:e}`, which suits `1e-5` and reads badly between 1 and
-//! 10 s: `t = 3.5e0 s` is correct, and a person has to stop and work it out. [`Seconds`] prints
-//! a magnitude in $[10^{-3}, 10^{3})$ as a plain decimal and anything else as `{:e}` did, so a
-//! message never shows `e0`, `e1` or `e2`, and the small times converter runs live at keep the
-//! form they had.
+//! Messages used to print times with `{:e}`, which reads badly: `t = 3.5e0 s` is correct, and a
+//! person has to stop and work it out. [`Si`] prints a value with an SI prefix and no trailing
+//! zeros (`3.5 s`, `4.4 us`, `200 kHz`), so a message never shows an exponent.
+//!
+//! `gsim-rules` carries a checked copy of this file: `general-simulator-cli`'s
+//! `tests/one_way_to_print_a_time.rs` runs one table through both and fails on any difference.
 //!
 //! Only the text changes. Every L4 record carries its time as a JSON number in `when.time`, and
 //! that is the field a tool reads.
 
 use std::fmt;
 
-/// `value` seconds, as a message prints it. [`exact`](Self::exact) is the shortest decimal that
-/// reads back as the same `f64`, as `{}` and `{:e}` are; [`significant`](Self::significant)
-/// rounds to that many significant figures, as `{:.6e}` did with 7.
+/// A value with its unit, printed for a person: an SI prefix and no trailing zeros
+/// (`200 kHz`, `1.5 MHz`, `4.4 us`, `0 s`).
+///
+/// The digits are never recomputed by scaling. They are the ones `{:e}` (or `{:.*e}`) prints,
+/// with the decimal point moved, so [`exact`](Self::exact) reads back as the same `f64` exactly
+/// as `{:e}` does. Micro is written `u`, as SPICE writes it, so a message stays ASCII.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Seconds {
+pub struct Si {
     value: f64,
+    unit: &'static str,
     significant: Option<usize>,
 }
 
-impl Seconds {
+impl Si {
     /// Every digit `value` needs to read back as itself.
-    pub fn exact(value: f64) -> Self {
+    pub fn exact(value: f64, unit: &'static str) -> Self {
         Self {
             value,
+            unit,
             significant: None,
         }
     }
 
-    /// `value` rounded to `figures` significant figures (at least 1).
-    pub fn significant(value: f64, figures: usize) -> Self {
+    /// `value` rounded to `figures` significant figures (at least 1), trailing zeros dropped.
+    pub fn significant(value: f64, unit: &'static str, figures: usize) -> Self {
         Self {
             value,
+            unit,
             significant: Some(figures.max(1)),
         }
     }
 }
 
-impl fmt::Display for Seconds {
+/// Seconds, the unit every time in a message is in.
+pub struct Seconds;
+
+impl Seconds {
+    /// `value` seconds, every digit it needs: see [`Si::exact`].
+    pub fn exact(value: f64) -> Si {
+        Si::exact(value, "s")
+    }
+
+    /// `value` seconds to `figures` significant figures: see [`Si::significant`].
+    pub fn significant(value: f64, figures: usize) -> Si {
+        Si::significant(value, "s", figures)
+    }
+}
+
+/// The SI prefixes from pico to tera, by their power of ten.
+const PREFIXES: [(i32, &str); 9] = [
+    (-12, "p"),
+    (-9, "n"),
+    (-6, "u"),
+    (-3, "m"),
+    (0, ""),
+    (3, "k"),
+    (6, "M"),
+    (9, "G"),
+    (12, "T"),
+];
+
+impl fmt::Display for Si {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let magnitude = self.value.abs();
-        let plain =
-            self.value == 0.0 || !self.value.is_finite() || (1e-3..1e3).contains(&magnitude);
-        match (plain, self.significant) {
-            (true, None) => write!(f, "{}", self.value),
-            (true, Some(figures)) => {
-                let decimals = if self.value == 0.0 || !self.value.is_finite() {
-                    figures - 1
-                } else {
-                    // In range, so the exponent is in -3..=2 and this cannot underflow.
-                    (figures as i32 - 1 - magnitude.log10().floor() as i32).max(0) as usize
-                };
-                write!(f, "{:.*}", decimals, self.value)
-            }
-            (false, None) => write!(f, "{:e}", self.value),
-            (false, Some(figures)) => write!(f, "{:.*e}", figures - 1, self.value),
+        if self.value == 0.0 || !self.value.is_finite() {
+            // `-0` stays `0`: a time or a frequency has no signed zero worth showing.
+            let shown = if self.value == 0.0 { 0.0 } else { self.value };
+            return write!(f, "{shown} {}", self.unit);
         }
+        let scientific = match self.significant {
+            None => format!("{:e}", self.value),
+            Some(figures) => format!("{:.*e}", figures - 1, self.value),
+        };
+        let (mantissa, exponent) = scientific
+            .split_once('e')
+            .expect("`{:e}` of a finite number has an exponent");
+        let exponent: i32 = exponent.parse().expect("the exponent is an integer");
+        let (sign, mantissa) = match mantissa.strip_prefix('-') {
+            Some(rest) => ("-", rest),
+            None => ("", mantissa),
+        };
+        let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+        let power = (exponent.div_euclid(3) * 3).clamp(-12, 12);
+        let prefix = PREFIXES
+            .iter()
+            .find(|(p, _)| *p == power)
+            .map(|(_, name)| *name)
+            .expect("every multiple of three in range has a prefix");
+        // The decimal point sits after the first digit at `exponent`; at `power` it moves right
+        // by the difference, which is 0..=2 inside the prefix range.
+        let point = 1 + exponent - power;
+        let number = if point <= 0 {
+            format!("0.{}{digits}", "0".repeat((-point) as usize))
+        } else if point as usize >= digits.len() {
+            format!("{digits}{}", "0".repeat(point as usize - digits.len()))
+        } else {
+            let (whole, fraction) = digits.split_at(point as usize);
+            format!("{whole}.{fraction}")
+        };
+        let number = if number.contains('.') {
+            number.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            number.as_str()
+        };
+        write!(f, "{sign}{number} {prefix}{}", self.unit)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Seconds;
+    use super::{Seconds, Si};
 
     #[test]
-    fn a_time_between_a_millisecond_and_a_thousand_seconds_is_a_plain_decimal() {
-        assert_eq!(Seconds::exact(3.5).to_string(), "3.5");
-        assert_eq!(Seconds::exact(0.25).to_string(), "0.25");
-        assert_eq!(Seconds::exact(1e-3).to_string(), "0.001");
-        assert_eq!(Seconds::exact(999.5).to_string(), "999.5");
-        assert_eq!(Seconds::exact(0.0).to_string(), "0");
+    fn a_value_takes_the_prefix_of_its_thousands() {
+        assert_eq!(Si::exact(200e3, "Hz").to_string(), "200 kHz");
+        assert_eq!(Si::exact(1.5e6, "Hz").to_string(), "1.5 MHz");
+        assert_eq!(Seconds::exact(4.4e-6).to_string(), "4.4 us");
+        assert_eq!(Seconds::exact(5.001e-3).to_string(), "5.001 ms");
+        assert_eq!(Seconds::exact(3.5).to_string(), "3.5 s");
+        assert_eq!(Seconds::exact(1e-6).to_string(), "1 us");
+        assert_eq!(Seconds::exact(0.25).to_string(), "250 ms");
+        assert_eq!(Seconds::exact(1e3).to_string(), "1 ks");
+        assert_eq!(Seconds::exact(-1e-5).to_string(), "-10 us");
+        assert_eq!(Seconds::exact(0.0).to_string(), "0 s");
+        assert_eq!(Seconds::exact(-0.0).to_string(), "0 s");
     }
 
     #[test]
-    fn a_time_outside_that_range_keeps_the_exponent() {
-        assert_eq!(Seconds::exact(1e-5).to_string(), "1e-5");
-        assert_eq!(
-            Seconds::exact(5.000000000000056e-4).to_string(),
-            "5.000000000000056e-4"
-        );
-        assert_eq!(Seconds::exact(1e3).to_string(), "1e3");
-    }
-
-    #[test]
-    fn no_time_prints_a_bare_small_exponent() {
+    fn exact_keeps_every_digit_and_reads_back() {
         for value in [
-            1e-3, 2.0e-3, 0.0105, 0.5, 1.0, 3.5, 9.99, 10.0, 42.0, 123.4, 999.0,
+            5.000000000000056e-4,
+            0.0012345678,
+            123.456789,
+            2.5e-9,
+            7e-13,
+        ] {
+            let text = Seconds::exact(value).to_string();
+            let (number, unit) = text.split_once(' ').unwrap();
+            let scale = match unit {
+                "ps" => 1e-12,
+                "ns" => 1e-9,
+                "us" => 1e-6,
+                "ms" => 1e-3,
+                "s" => 1.0,
+                other => panic!("{other}"),
+            };
+            // Read back through the decimal string, not by scaling, as `{:e}` would be.
+            let back: f64 = format!("{number}e{}", (scale as f64).log10().round() as i32)
+                .parse()
+                .unwrap();
+            assert_eq!(back, value, "{text}");
+        }
+    }
+
+    #[test]
+    fn significant_figures_drop_trailing_zeros_and_carry_across_a_thousand() {
+        assert_eq!(Seconds::significant(4.4e-6, 5).to_string(), "4.4 us");
+        assert_eq!(
+            Seconds::significant(0.0005000000000000421, 7).to_string(),
+            "500 us"
+        );
+        assert_eq!(
+            Seconds::significant(0.0012345678, 7).to_string(),
+            "1.234568 ms"
+        );
+        assert_eq!(
+            Si::significant(100033.3444, "Hz", 5).to_string(),
+            "100.03 kHz"
+        );
+        assert_eq!(Si::significant(999.99999, "Hz", 3).to_string(), "1 kHz");
+    }
+
+    #[test]
+    fn no_message_prints_an_exponent() {
+        for value in [
+            1e-12, 3e-9, 1e-6, 4.4e-6, 1e-3, 0.5, 3.5, 42.0, 999.0, 2.5e4, 1.5e6, 1e9,
         ] {
             for text in
                 [Seconds::exact(value), Seconds::significant(value, 7)].map(|s| s.to_string())
             {
                 assert!(!text.contains('e'), "{value} printed as {text}");
-                assert_eq!(text.parse::<f64>().unwrap(), value, "{text}");
             }
         }
-    }
-
-    #[test]
-    fn significant_figures_match_the_exponent_form_they_replace() {
-        // The `{:.6e}` a located failure used: seven figures either way.
-        assert_eq!(Seconds::significant(5e-4, 7).to_string(), "5.000000e-4");
-        assert_eq!(Seconds::significant(3.5, 7).to_string(), "3.500000");
-        assert_eq!(
-            Seconds::significant(0.0012345678, 7).to_string(),
-            "0.001234568"
-        );
-        assert_eq!(
-            Seconds::significant(0.0005000000000000421, 7).to_string(),
-            "5.000000e-4"
-        );
     }
 }

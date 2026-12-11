@@ -1,7 +1,7 @@
 //! One way to print a time (#248).
 //!
 //! `gsim-rules` cannot depend on `dae-runtime`, so it carries its own copy of
-//! `dae_runtime::Seconds` (#217). A copy is acceptable only if it cannot drift, and this crate
+//! `dae_runtime::Si` and `Seconds` (#217). A copy is acceptable only if it cannot drift, and this crate
 //! is the one that can see both: one table of times goes through both formatters, in both
 //! forms, and any line that differs fails here.
 
@@ -10,6 +10,13 @@
 /// of ten, and the non-finite ones.
 const TIMES: &[f64] = &[
     0.0,
+    7e-13,
+    1e-15,
+    1.5e6,
+    2e5,
+    100033.3444,
+    999.99999e3,
+    5e13,
     -0.0,
     1e-12,
     2.5e-9,
@@ -48,13 +55,18 @@ fn the_rule_engine_prints_a_time_as_the_runtime_does() {
     let mut differ = Vec::new();
     for &t in TIMES {
         let pairs = std::iter::once((
-            "exact".to_string(),
+            "Seconds::exact".to_string(),
             gsim_rules::Seconds::exact(t).to_string(),
             dae_runtime::Seconds::exact(t).to_string(),
         ))
+        .chain(std::iter::once((
+            "Si::exact(Hz)".to_string(),
+            gsim_rules::Si::exact(t, "Hz").to_string(),
+            dae_runtime::Si::exact(t, "Hz").to_string(),
+        )))
         .chain([1, 3, 5, 7, 12].into_iter().map(|figures| {
             (
-                format!("significant({figures})"),
+                format!("Seconds::significant({figures})"),
                 gsim_rules::Seconds::significant(t, figures).to_string(),
                 dae_runtime::Seconds::significant(t, figures).to_string(),
             )
@@ -69,7 +81,7 @@ fn the_rule_engine_prints_a_time_as_the_runtime_does() {
     }
     assert!(
         differ.is_empty(),
-        "gsim_rules::Seconds is a checked copy of dae_runtime::Seconds and has drifted; change \
+        "gsim_rules::Si is a checked copy of dae_runtime::Si and has drifted; change \
          both together:\n{}",
         differ.join("\n")
     );

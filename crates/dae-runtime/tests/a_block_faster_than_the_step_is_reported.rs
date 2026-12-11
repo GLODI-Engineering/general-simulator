@@ -98,7 +98,7 @@ fn a_block_at_a_tenth_of_the_fixed_step_is_reported_once_naming_both_numbers() {
     // GSIM_WARNING: the run is usable, and a decision was made for the user.
     assert_eq!(report.severity, 1);
     // The sentence names the block and both numbers, so a person reading the log alone can act.
-    for needle in ["CTRL", "1e-6", "1e-5", "10x slower"] {
+    for needle in ["CTRL", "1 us", "10 us", "10x slower"] {
         assert!(
             report.message.contains(needle),
             "the message should contain {needle:?}: {}",

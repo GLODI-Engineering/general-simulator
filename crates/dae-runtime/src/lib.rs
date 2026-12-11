@@ -62,7 +62,7 @@ pub use closed_loop::simulate_closed_loop;
 pub use closed_loop::{
     sawtooth_carrier, simulate_closed_loop_run, ClosedLoopCallbacks, ClosedLoopController,
 };
-pub use seconds::Seconds;
+pub use seconds::{Seconds, Si};
 pub use solve_location::{DeviceState, SolveLocation, SwitchConfiguration};
 pub use step_control::{AdaptiveConfig, TimeStep};
 
@@ -735,7 +735,7 @@ impl DaeError {
                  gate=/ctrl= field"
             ),
             DaeError::WaveCaptureTooShort { covered, .. } => format!(
-                "Shorten the run to {covered} s, capture more data, or choose \
+                "Shorten the run to {covered}, capture more data, or choose \
                  `after=hold`/`repeat`/`zero` if a held, repeated or zero tail is what you meant",
                 covered = Seconds::exact(*covered)
             ),
@@ -938,7 +938,7 @@ impl DaeError {
             } => write!(
                 f,
                 "the adaptive step size collapsed: {steps_taken} steps reached only \
-                 {t_reached} s of the {t_final} s asked for",
+                 {t_reached} of the {t_final} asked for",
                 t_reached = Seconds::exact(*t_reached),
                 t_final = Seconds::exact(*t_final)
             ),
@@ -981,8 +981,8 @@ impl DaeError {
                 t_final,
             } => write!(
                 f,
-                "block `{block}` reads `{source}`, which ends at {covered} s, but the run \
-                 goes to {t_final} s. Past its last sample a capture holds its final value, \
+                "block `{block}` reads `{source}`, which ends at {covered}, but the run \
+                 goes to {t_final}. Past its last sample a capture holds its final value, \
                  so the rest of the run would be driven by a flat line -- which is what \
                  `after=error` exists to refuse",
                 covered = Seconds::exact(*covered),
@@ -1051,7 +1051,7 @@ impl DaeError {
             DaeError::AtStep { at, inner } => {
                 let time = Seconds::significant(at.time, 7);
                 inner.write_fact(f)?;
-                write!(f, " -- at t = {time} s, step {}", at.step)?;
+                write!(f, " -- at t = {time}, step {}", at.step)?;
                 if !at.switches.is_empty() {
                     write!(
                         f,
@@ -1128,7 +1128,7 @@ mod located_sentence_tests {
         ));
         assert!(
             line.ends_with(
-                "at t = 5.000000e-4 s, step 4999, DSW1 was conducting and D1 was \
+                "at t = 500 us, step 4999, DSW1 was conducting and D1 was \
                             blocking"
             ),
             "{line}"
@@ -1156,7 +1156,7 @@ mod located_sentence_tests {
     #[test]
     fn an_unknown_configuration_ends_the_sentence_at_the_instant() {
         let line = sentence(SwitchConfiguration::unknown());
-        assert!(line.ends_with("at t = 5.000000e-4 s, step 4999"), "{line}");
+        assert!(line.ends_with("at t = 500 us, step 4999"), "{line}");
     }
 }
 

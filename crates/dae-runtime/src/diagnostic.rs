@@ -557,7 +557,7 @@ impl Diagnostic {
             when: Some(known.when),
             fields: known.fields,
             message: format!(
-                "abandoned at step {step} (t = {time} s): '{output}' is not a finite number. \
+                "abandoned at step {step} (t = {time}): '{output}' is not a finite number. \
                  Nothing in the waveform after this point means anything.",
                 time = Seconds::exact(time)
             ),
@@ -597,7 +597,7 @@ impl Diagnostic {
             when: Some(known.when),
             fields: known.fields,
             message: format!(
-                "block '{block}' was asked for a duty of {duty} at step {step} (t = {time} s), \
+                "block '{block}' was asked for a duty of {duty} at step {step} (t = {time}), \
                  outside [0, 1]: it uses a duty of {bound} instead, so its main output is held \
                  {held}. Reported once for this block",
                 time = Seconds::exact(time)
@@ -638,7 +638,7 @@ impl Diagnostic {
             when: Some(known.when),
             fields: known.fields,
             message: format!(
-                "block '{block}' was read at x = {x}{element} at step {step} (t = {time} s), \
+                "block '{block}' was read at x = {x}{element} at step {step} (t = {time}), \
                  {side} its {which} point x = {bound}: it answers that point's y, held rather \
                  than extrapolated, so the table does not cover the range it is used over. \
                  Reported once for this block",
@@ -1878,7 +1878,7 @@ mod tests {
             Some("Give that resistance a small finite value instead")
         );
         assert!(
-            d.message.ends_with("-- at t = 1.000000e-6 s, step 4"),
+            d.message.ends_with("-- at t = 1 us, step 4"),
             "{}",
             d.message
         );
@@ -1984,7 +1984,7 @@ mod tests {
         assert_eq!((when.step, when.time), (Some(499), Some(5e-4)));
         assert_eq!(
             d.message,
-            "abandoned at step 499 (t = 5e-4 s): 'ABC[2]' is not a finite number. Nothing in \
+            "abandoned at step 499 (t = 500 us): 'ABC[2]' is not a finite number. Nothing in \
              the waveform after this point means anything."
         );
     }

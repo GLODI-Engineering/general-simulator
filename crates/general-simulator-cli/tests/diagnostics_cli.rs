@@ -262,7 +262,7 @@ fn a_run_that_died_in_the_solver_records_which_step_and_which_switches() {
     assert!(stderr.contains("error: Linear: "), "{stderr}");
     assert!(
         stderr.contains(
-            "at t = 5.000000e-4 s, step 499, DSW1 and DSW2 were conducting and nothing was \
+            "at t = 500 us, step 499, DSW1 and DSW2 were conducting and nothing was \
              blocking"
         ),
         "{stderr}"
