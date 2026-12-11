@@ -1506,6 +1506,33 @@ fn classify_segments(point: &OperatingPoint) -> Vec<Segment> {
 /// unknown to [`unknown_is_ringing`]; `None` for either older state (the first two steps of a
 /// run) means there is not yet enough history to ask, and the existing unconditional
 /// backward-Euler first step plus its cooldown covers that window.
+/// Records a ringing catch where something can count it: the `PROBE` line's `ringing=` in a
+/// `probe_phases` build, and [`ringing_log`] in this crate's tests. Nothing otherwise.
+#[cfg_attr(not(test), allow(unused_variables))]
+pub(crate) fn note_ringing(ringing: bool, t: f64) {
+    #[cfg(feature = "probe_phases")]
+    if ringing {
+        probe::RINGING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(test)]
+    if ringing {
+        ringing_log::push(t);
+    }
+}
+
+/// The times at which the ringing detector fired on this thread, for this crate's tests.
+#[cfg(test)]
+pub(crate) mod ringing_log {
+    use std::cell::RefCell;
+    thread_local!(static TIMES: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) });
+    pub fn push(t: f64) {
+        TIMES.with(|times| times.borrow_mut().push(t));
+    }
+    pub fn take() -> Vec<f64> {
+        TIMES.with(|times| std::mem::take(&mut *times.borrow_mut()))
+    }
+}
+
 fn is_ringing(
     x_prev3: Option<&[f64]>,
     x_prev_prev: Option<&[f64]>,
@@ -1515,12 +1542,37 @@ fn is_ringing(
     let (Some(x_prev3), Some(x_prev_prev)) = (x_prev3, x_prev_prev) else {
         return false;
     };
+    #[cfg(feature = "probe_phases")]
+    let _start = std::time::Instant::now();
+    let ringing = is_ringing_given_history(x_prev3, x_prev_prev, x_prev, trial);
+    #[cfg(feature = "probe_phases")]
+    probe::add(&probe::RING_TEST, _start.elapsed());
+    ringing
+}
+
+fn is_ringing_given_history(
+    x_prev3: &[f64],
+    x_prev_prev: &[f64],
+    x_prev: &[f64],
+    trial: &[f64],
+) -> bool {
+    // The largest unknown anywhere in the four states, computed only once some unknown has
+    // passed every other condition: almost every step never needs it.
+    let system_scale = std::cell::OnceCell::new();
+    let system_scale = || {
+        *system_scale.get_or_init(|| {
+            [x_prev3, x_prev_prev, x_prev, trial]
+                .iter()
+                .flat_map(|x| x.iter())
+                .fold(0.0f64, |m, v| m.max(v.abs()))
+        })
+    };
     x_prev3
         .iter()
         .zip(x_prev_prev)
         .zip(x_prev)
         .zip(trial)
-        .any(|(((&w, &a), &b), &c)| unknown_is_ringing(w, a, b, c))
+        .any(|(((&w, &a), &b), &c)| unknown_is_ringing(w, a, b, c, system_scale))
 }
 
 /// One unknown's ringing test, on four consecutive samples `w`, `a`, `b`, `c` (oldest first).
@@ -1559,10 +1611,25 @@ fn is_ringing(
 ///   excluding the first. $10^{-6}$ sits a long way above a linear solve's own relative
 ///   error (nearer $10^{-12}$) and a long way below any oscillation worth a fallback.
 ///
-/// Both thresholds are dimensionless ratios, so unlike the floor they replace, neither
+/// - **The oscillation is above what the solve resolves** (`SYSTEM_FLOOR` of the largest
+///   unknown anywhere in the four states, `system_scale`). The relative floor above has
+///   nothing to stand on when an unknown sits at zero: its own scale is then round-off
+///   too, and round-off passes all three conditions. A linear solve's error in any one
+///   unknown is bounded relative to the whole solution, not to that unknown, so an
+///   oscillation below $10^{-10}\,\lVert x\rVert_\infty$ cannot be told from solve error
+///   whatever its unit. #262 measured it on the 304-unknown shielded line: an unknown at
+///   $10^{-23}$ alternating in its last bits fired the fallback 7 times on the dense fold and
+///   22 times on the sparse one, which rounds differently, so the two runs took different
+///   schemes and ended $1.6\times10^{-3}$ apart on a 1 V scale.
+///   $10^{-10}$ sits two orders above the $10^{-12}$ relative error of the solve quoted
+///   above, and is no limit on real ringing: an oscillation that small next to the largest
+///   unknown changes nothing a trapezoidal step gets wrong.
+///
+/// All three thresholds are dimensionless ratios, so, unlike the floor they replace, none
 /// depends on the unknown's unit or on $\Delta t$.
-fn unknown_is_ringing(w: f64, a: f64, b: f64, c: f64) -> bool {
+fn unknown_is_ringing(w: f64, a: f64, b: f64, c: f64, system_scale: impl Fn() -> f64) -> bool {
     const RELATIVE_FLOOR: f64 = 1e-6;
+    const SYSTEM_FLOOR: f64 = 1e-10;
     let (d1, d2, d3) = (a - w, b - a, c - b);
     if d1 == 0.0 || d2 == 0.0 || d3 == 0.0 {
         return false;
@@ -1570,8 +1637,10 @@ fn unknown_is_ringing(w: f64, a: f64, b: f64, c: f64) -> bool {
     let alternating = (d1 > 0.0) != (d2 > 0.0) && (d2 > 0.0) != (d3 > 0.0);
     let sustained = d2.abs() >= d1.abs() * 0.9 && d3.abs() >= d2.abs() * 0.9;
     let scale = w.abs().max(a.abs()).max(b.abs()).max(c.abs());
-    let above_floor = d2.abs() >= scale * RELATIVE_FLOOR;
-    alternating && sustained && above_floor
+    alternating
+        && sustained
+        && d2.abs() >= scale * RELATIVE_FLOOR
+        && d2.abs() >= system_scale() * SYSTEM_FLOOR
 }
 
 /// How many additional steps to keep using backward Euler after a ringing catch, before
@@ -1643,6 +1712,7 @@ fn step_with_fallback(
     let trial_segments = classify_segments(&trial);
     let segments_changed = Some(&trial_segments) != ctx.prev_segments.as_ref();
     let ringing = is_ringing(ctx.x_prev3, ctx.x_prev_prev, ctx.x_prev, &trial.x);
+    note_ringing(ringing, t);
     if segments_changed || ringing {
         fold_and_solve(ctx, Scheme::BackwardEuler { dt }, t).map(|point| (point, true))
     } else {
@@ -1945,6 +2015,10 @@ pub mod probe {
     /// outside `TOTAL`.
     pub static BLOCKS: AtomicU64 = AtomicU64::new(0);
     pub static TOTAL: AtomicU64 = AtomicU64::new(0);
+    /// Ringing catches: a count, not a time.
+    pub static RINGING: AtomicU64 = AtomicU64::new(0);
+    /// Time in the ringing test itself.
+    pub static RING_TEST: AtomicU64 = AtomicU64::new(0);
     /// `GSIM_PROBE_FORCE_DENSE=1` keeps a system above general-mna's crossover on the dense
     /// fold, so one probe binary can time both paths on one deck (general-mna#83).
     pub fn force_dense() -> bool {
@@ -1958,7 +2032,7 @@ pub mod probe {
     pub fn report() {
         let g = |c: &AtomicU64| c.load(Ordering::Relaxed) as f64 / 1e9;
         eprintln!(
-            "PROBE eval={:.2} aeff={:.2} factor={:.2} subst={:.2} lookup={:.2} x0={:.2} mbuild={:.2} lcp={:.2} finite={:.4} period={:.4} range={:.4} blocks={:.4} | solve_region={:.2} fold={:.2}",
+            "PROBE eval={:.2} aeff={:.2} factor={:.2} subst={:.2} lookup={:.2} x0={:.2} mbuild={:.2} lcp={:.2} finite={:.4} period={:.4} range={:.4} blocks={:.4} ring_test={:.4} ringing={} | solve_region={:.2} fold={:.2}",
             g(&EVAL),
             g(&AEFF),
             g(&FACTOR),
@@ -1971,6 +2045,8 @@ pub mod probe {
             g(&PERIOD),
             g(&RANGE),
             g(&BLOCKS),
+            g(&RING_TEST),
+            RINGING.load(Ordering::Relaxed),
             g(&SOLVE),
             g(&TOTAL)
         );
@@ -2858,6 +2934,67 @@ mod sparse_fold_tests {
             factored <= 3 * topologies + 2,
             "{factored} factorisations for {topologies} topologies of {EDGE_EVERY} steps: the \
              factorisation is not being kept between edges"
+        );
+    }
+}
+
+/// #262: the detector against real ringing and against round-off, on whole runs.
+#[cfg(test)]
+mod ringing_floor_tests {
+    use super::*;
+
+    /// The samples #262 caught on the 304-unknown line: one unknown at $10^{-23}$ moving in its
+    /// last bits, next to a node at 1 V. Its own scale is round-off, so only the system's
+    /// scale can tell it from an oscillation.
+    #[test]
+    fn round_off_in_an_unknown_at_zero_is_not_ringing() {
+        let samples = [
+            8.336631118688086e-24,
+            1.487965101529776e-23,
+            -1.046911420375126e-24,
+            3.523638310155492e-23,
+        ];
+        let state = |noise: f64| vec![1.0, noise];
+        assert!(!is_ringing(
+            Some(&state(samples[0])),
+            Some(&state(samples[1])),
+            &state(samples[2]),
+            &state(samples[3]),
+        ));
+        // The same four samples alone are, in their own terms, a growing alternation: it is
+        // the 1 V beside them that makes them round-off.
+        let alone = |v: f64| vec![v];
+        assert!(is_ringing(
+            Some(&alone(samples[0])),
+            Some(&alone(samples[1])),
+            &alone(samples[2]),
+            &alone(samples[3]),
+        ));
+    }
+
+    /// Real trapezoidal ringing on a whole run: a stiff $RC$ ($\tau = 1\text{ns}$ against
+    /// $\Delta t = 1\mu\text{s}$, an amplification factor near $-1$) kicked by a square wave
+    /// every $5\mu\text{s}$. The steps the detector fires at are pinned as they were before
+    /// the system floor existed (measured on main at fece681), so the floor costs no catch.
+    #[test]
+    fn real_ringing_is_caught_at_the_same_steps_as_before_the_system_floor() {
+        ringing_log::take();
+        simulate_transient(
+            "V1 in 0 PULSE(0 1 10u 0 0 5u 10u)\nR1 in out 1\nC1 out 0 1n\nR2 out 0 1k",
+            Dialect::Ngspice,
+            &BTreeMap::new(),
+            None,
+            100e-6,
+            TimeStep::Fixed(1e-6),
+        )
+        .unwrap();
+        let steps: Vec<u64> = ringing_log::take()
+            .iter()
+            .map(|t| (t / 1e-6).round() as u64)
+            .collect();
+        assert_eq!(
+            steps,
+            [12, 16, 22, 26, 32, 37, 43, 47, 53, 57, 63, 67, 73, 77, 83, 87, 93, 97]
         );
     }
 }
