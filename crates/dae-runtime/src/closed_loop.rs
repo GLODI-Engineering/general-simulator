@@ -106,7 +106,8 @@ where
         measure,
         pwm,
     } = callbacks;
-    let statements = general_mna::parse_and_flatten(source, dialect).map_err(DaeError::Parse)?;
+    let statements =
+        general_mna::parse_and_flatten_typed(source, dialect).map_err(DaeError::Parse)?;
 
     // A zero initial gate assignment (no measurement exists yet) just to learn `order` for the
     // default x_initial and to get a first OperatingPoint to seed `measure`/the loop with.

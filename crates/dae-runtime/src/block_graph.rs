@@ -2573,7 +2573,8 @@ where
     // Before anything is parsed or solved: a capture declared `after=error` that does not reach
     // the end of this run. Every deprecated wrapper delegates here, so one call covers them all.
     check_wave_coverage(blocks, t_final)?;
-    let statements = general_mna::parse_and_flatten(source, dialect).map_err(DaeError::Parse)?;
+    let statements =
+        general_mna::parse_and_flatten_typed(source, dialect).map_err(DaeError::Parse)?;
     let deck_hash = crate::checkpoint::deck_hash(&[
         &statements,
         &dialect,

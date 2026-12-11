@@ -291,8 +291,11 @@ fn parse_port(name: &str, line: usize, fields: &BTreeMap<&str, &str>) -> Result<
 ///
 /// A card's whole line goes; a rating is cut token by token, because the device it is written on
 /// still has to be there afterwards. See the module doc for why either is removed at all.
-pub fn extract(source: &str, dialect: Dialect) -> Result<Extracted, String> {
-    let statements = general_mna::parse_and_flatten(source, dialect)?;
+///
+/// The error is typed so that a syntax error keeps its line as a number (#194); a refused card
+/// is a sentence with no line.
+pub fn extract(source: &str, dialect: Dialect) -> Result<Extracted, general_mna::NetlistError> {
+    let statements = general_mna::parse_and_flatten_typed(source, dialect)?;
     let mut rules = Vec::new();
     let mut ports: BTreeMap<String, Port> = BTreeMap::new();
     // A switch's channel is assembled from two statements sharing a name, which may appear in
@@ -353,10 +356,15 @@ pub fn extract(source: &str, dialect: Dialect) -> Result<Extracted, String> {
             Some("port") => {
                 let port = parse_port(&bi.name, bi.span.start, &fields)?;
                 if let Some(first) = ports.insert(port.name.clone(), port) {
-                    return Err(format!(
-                        "line {}: port '{}' is declared twice -- two ports of one name would                          make a rule naming it ambiguous",
-                        bi.span.start, first.name
-                    ));
+                    // Typed, with the line beside the sentence rather than in it (#194).
+                    return Err(general_mna::NetlistError {
+                        line: Some(bi.span.start),
+                        message: format!(
+                            "port '{}' is declared twice -- two ports of one name would make a \
+                             rule naming it ambiguous",
+                            first.name
+                        ),
+                    });
                 }
             }
             Some("rule") => pending.push((bi.name.clone(), bi.span.start, fields)),
@@ -1741,7 +1749,9 @@ mod tests {
     }
 
     fn rating_error(source: &str) -> String {
-        extract(source, Dialect::Ngspice).expect_err("the deck should be rejected")
+        extract(source, Dialect::Ngspice)
+            .expect_err("the deck should be rejected")
+            .to_string()
     }
 
     #[test]

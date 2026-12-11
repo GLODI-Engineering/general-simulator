@@ -957,11 +957,20 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
     // original ones, so every other statement keeps its own line number) is what actually goes
     // to `build_system`; the collected `MeasureSpec`s are evaluated once the transient trace is
     // complete, see below.
-    let (devices_for_build, measurements) =
-        measure::extract(&devices_source, dialect).map_err(|e| UsageError::Parse {
-            what: "parsing kind=measure declarations".into(),
-            reason: e,
-        })?;
+    // A netlist the parser refused keeps its line as a number beside the sentence, and the file
+    // it is a line of, so the L4 record can carry both without reading the sentence (#194).
+    let devices_file = devices_path.as_deref().unwrap_or(netlist_path.as_str());
+    let refused = |what: &str, file: &str| {
+        let (what, file) = (what.to_string(), file.to_string());
+        move |e: general_mna::NetlistError| UsageError::Parse {
+            what,
+            reason: e.to_string(),
+            line: e.line,
+            file: Some(file),
+        }
+    };
+    let (devices_for_build, measurements) = measure::extract(&devices_source, dialect)
+        .map_err(refused("parsing kind=measure declarations", devices_file))?;
     // `kind=rule` cards come out for the same reason, and for one more: the deck hash a
     // checkpoint is keyed by is taken over the parsed statements, so a rule left in them would
     // mean that editing a limit invalidates the checkpoint of the run that limit just stopped.
@@ -974,10 +983,10 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
         diodes: device_diode_curves,
         block_kinds: device_block_kinds,
         clamped: device_clamped,
-    } = rules::extract(&devices_for_build, dialect).map_err(|e| UsageError::Parse {
-        what: "parsing kind=rule cards, kind=port declarations and device ratings".into(),
-        reason: e,
-    })?;
+    } = rules::extract(&devices_for_build, dialect).map_err(refused(
+        "parsing kind=rule cards, kind=port declarations and device ratings",
+        devices_file,
+    ))?;
     // The solver re-parses the netlist *itself*, and the deck hash a checkpoint is keyed by is
     // taken over those statements -- so the cards have to be gone from this copy too, not only
     // from the one `build_system` sees. Without this, editing a limit changes the hash, and the
@@ -992,10 +1001,10 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
         clamped: netlist_clamped,
         // The netlist file's blocks are not the run's when `--devices` is given; see below.
         ..
-    } = rules::extract(&netlist, dialect).map_err(|e| UsageError::Parse {
-        what: "parsing kind=rule cards, kind=port declarations and device ratings".into(),
-        reason: e,
-    })?;
+    } = rules::extract(&netlist, dialect).map_err(refused(
+        "parsing kind=rule cards, kind=port declarations and device ratings",
+        netlist_path,
+    ))?;
     // With no `--devices`, both extractions ran over the same text and found the same cards;
     // with one, a rule may sit in either file and both sets count.
     let declared_rules = if devices_path.is_some() {
@@ -1047,6 +1056,8 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
         rules::check_clamped(&refs, &device_block_kinds).map_err(|e| UsageError::Parse {
             what: "parsing kind=rule cards".into(),
             reason: e,
+            line: None,
+            file: None,
         })?
     };
     let general_mna::System {
@@ -1059,6 +1070,8 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
     } = general_mna::build_system(&devices_for_build, dialect).map_err(|e| UsageError::Parse {
         what: "parsing device/block declarations".into(),
         reason: e,
+        line: None,
+        file: None,
     })?;
 
     // Checks that can be made from the declaration alone, before a transient that may take
@@ -1075,11 +1088,8 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
     // `run_transient` -- is what makes `--mode dc` fail on it too: that
     // path never enters the block-graph engine at all (`solve_dc` takes no blocks), so it would
     // otherwise still report the silent `V(<name>) = 0` this check exists to prevent.
-    let statements =
-        general_mna::parse_and_flatten(&netlist, dialect).map_err(|e| UsageError::Parse {
-            what: "parsing netlist".into(),
-            reason: e,
-        })?;
+    let statements = general_mna::parse_and_flatten_typed(&netlist, dialect)
+        .map_err(refused("parsing netlist", netlist_path))?;
     // The event-file overrides, resolved once. `None` keeps the `<netlist stem>.events.*`
     // convention a person running the binary by hand expects.
     let event_paths = rules::EventPaths {
