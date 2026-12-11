@@ -7669,6 +7669,20 @@ the run to 1.999e-3 s, capture more data, or choose `after=hold`/`repeat`/`zero`
 repeated or zero tail is what you meant
 ```
 
+### Where the capture ends is in the result
+
+A run that is allowed past its capture still records where the capture ended. With
+`--format samples`, the container's footer lists every file source and the span its capture
+covers, after `tshift`, in seconds:
+
+```json
+"sources": [{"block": "SCOPE", "covered": [0.0, 0.001999]}]
+```
+
+It is there for every file source, whether or not the run outlasts it, and the list is empty for
+a run with none. The editor uses it to draw the measurement up to `covered[1]` and stop there,
+instead of drawing the held, repeated or zero tail as if an instrument had recorded it.
+
 ## Grading the run: `type=error`
 
 [`kind=measure`](measurements.md) has had `err1`, `err2` and `error` all along, and until a
@@ -12409,6 +12423,15 @@ a second header line is data to every plain CSV reader; the rawfile carries its 
 derived from the same classification, with `signal` flattened onto `voltage` because the format
 has no other type. No writer fills `block`/`port`. The GUI's `.gsim_sim_result` v2 document has
 all four fields (`signals[].unit`, `.quantity`, `.block`, `.port`) and is where they belong.
+
+**A file source's covered span.** The container's footer also carries `sources`: one
+`{"block": ..., "covered": [t_start, t_end]}` per `kind=filewave` block, in declaration order,
+giving the span its capture covers after `tshift`, in seconds
+([#233](https://github.com/GLODI-Engineering/general-simulator/issues/233)). Past `t_end` the
+source is driven by its `after=` rule, which the solver needs and no instrument measured. The
+key is always written, as `[]` for a run with no file source, so a reader never infers "the
+capture covers the whole run" from a missing entry. A footer from before the field existed reads
+as `[]`. CSV and the rawfile have nowhere to put it.
 
 ---
 

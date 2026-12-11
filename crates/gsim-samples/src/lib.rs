@@ -81,7 +81,7 @@ pub mod format;
 pub mod read;
 pub mod write;
 
-pub use format::{Index, VectorMeta, LEVEL_FACTOR, STRIPE_ROWS, VERSION};
+pub use format::{Index, SourceWindow, VectorMeta, LEVEL_FACTOR, STRIPE_ROWS, VERSION};
 pub use read::{Bytes, Detail, Reader, Window};
 pub use write::Writer;
 

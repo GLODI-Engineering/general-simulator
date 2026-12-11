@@ -586,6 +586,57 @@ fn file_wave_at(points: &[(f64, f64)], t: f64, interp: WaveInterp, after: WaveAf
     }
 }
 
+/// The span of time a capture's columns cover, `(start, end)`, after `tshift`: the earliest
+/// first sample and the latest last sample. A capture with no samples at all is
+/// `(+inf, -inf)`, which no run is inside.
+fn capture_window(columns: &[Vec<(f64, f64)>]) -> (f64, f64) {
+    let start = columns
+        .iter()
+        .filter_map(|points| points.first().map(|(time, _)| *time))
+        .fold(f64::INFINITY, f64::min);
+    let end = columns
+        .iter()
+        .filter_map(|points| points.last().map(|(time, _)| *time))
+        .fold(f64::NEG_INFINITY, f64::max);
+    (start, end)
+}
+
+/// One file source and the span of time its capture covers (#233). See
+/// [`file_source_windows`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileSourceWindow {
+    /// The block's name, as the netlist declares it.
+    pub block: String,
+    /// When the capture's first sample lands, after `tshift`, in seconds.
+    pub start: f64,
+    /// When its last sample lands, after `tshift`, in seconds. Past this the source is
+    /// extended by its `after=` rule, which drives the circuit but was never measured.
+    pub end: f64,
+}
+
+/// Every `kind=filewave` block in `blocks`, in declaration order, with the span its capture
+/// covers (#233), whatever its `after=` says and whether or not the run outlasts it.
+///
+/// [`check_wave_coverage`] used to be the only place this was computed, and it reported the
+/// number only when an `after=error` capture refused the run. A run allowed to continue past
+/// its capture dropped it, so a viewer could not tell the measured span from the extension.
+pub fn file_source_windows(blocks: &[BlockInstance]) -> Vec<FileSourceWindow> {
+    blocks
+        .iter()
+        .filter_map(|block| match &block.kind {
+            BlockKind::FileWave { columns, .. } => {
+                let (start, end) = capture_window(columns);
+                Some(FileSourceWindow {
+                    block: block.name.clone(),
+                    start,
+                    end,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Refuses a run that would outlast a capture declared `after=error`, **before** the first step.
 ///
 /// A run that outlasts its data is driven by a held constant for the rest of its length, and
@@ -601,10 +652,7 @@ fn check_wave_coverage(blocks: &[BlockInstance], t_final: f64) -> Result<(), Dae
             ..
         } = &block.kind
         {
-            let covered = columns
-                .iter()
-                .filter_map(|points| points.last().map(|(time, _)| *time))
-                .fold(f64::NEG_INFINITY, f64::max);
+            let (_, covered) = capture_window(columns);
             if covered < t_final {
                 return Err(DaeError::WaveCaptureTooShort {
                     block: block.name.clone(),
