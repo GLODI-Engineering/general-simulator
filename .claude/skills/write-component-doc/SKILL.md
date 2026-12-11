@@ -256,7 +256,11 @@ differently-configured build to reproduce at all).
 ```bash
 python3 doc-verify/<kind>/test_<kind>.py           # must pass — this is the evidence
 python3 scripts/generate-component-reference.py    # regenerate component-reference.md
+python3 scripts/generate-block-library.py          # regenerate block-library.md's kind= table
 ```
+
+`scripts/gates.sh` reruns both with `--check` and fails when either committed page differs from
+what the doc comments and the parser generate, so commit both outputs with the doc comment.
 
 Then, from the touched repo(s):
 

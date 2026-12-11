@@ -22,7 +22,12 @@ errors (missing field, non-numeric field, unknown field with the accepted-key li
 `ic=` initial-condition contract. Everything from its `**Generic field-parsing errors**`
 paragraph to the end of that comment is rendered once, as a "Rules every `kind=` block shares"
 section ahead of the per-library entries.
+
+`--check` writes nothing: it exits 1 and prints a diff when the committed page is not what the
+doc comments generate, and fails as well when an input is missing, because a check that could
+not read its source has not compared anything. `scripts/gates.sh` runs it.
 """
+import difflib
 import re
 import sys
 from pathlib import Path
@@ -187,7 +192,8 @@ def render(entries, doc_refs, shared_rules):
     return "\n".join(out).rstrip() + "\n"
 
 
-def main():
+def main(argv):
+    check = "--check" in argv[1:]
     if not GENERAL_MNA_BLOCK_GRAPH.exists():
         print(f"error: {GENERAL_MNA_BLOCK_GRAPH} not found (expects general-mna as a sibling directory)",
               file=sys.stderr)
@@ -197,18 +203,35 @@ def main():
     if not entries:
         print("error: no `# Title`-marked doc comments found in block_graph.rs", file=sys.stderr)
         return 1
-
     doc_refs = extract_doc_refs(CRATES_DIR)
     shared_rules = extract_shared_rules(GENERAL_MNA_BLOCK_GRAPH)
     if not shared_rules:
+        if check:
+            print("error: BlockInstance's `**Generic field-parsing errors**` paragraph not found "
+                  "in general-mna; cannot check the shared-rules section", file=sys.stderr)
+            return 1
         print("warning: BlockInstance's `**Generic field-parsing errors**` paragraph not found; "
               "the shared-rules section is omitted", file=sys.stderr)
+    text = render(entries, doc_refs, shared_rules)
+    if check:
+        committed = OUT_PATH.read_text() if OUT_PATH.exists() else ""
+        if committed == text:
+            print(f"the Component Reference is what the doc comments generate ({len(entries)} components)")
+            return 0
+        rel = OUT_PATH.relative_to(REPO_ROOT)
+        sys.stdout.writelines(difflib.unified_diff(
+            committed.splitlines(keepends=True), text.splitlines(keepends=True),
+            f"{rel} (committed)", f"{rel} (generated)"))
+        print(f"\n✗ {rel} differs from what general-mna's doc comments generate. Rerun "
+              "`python3 scripts/generate-component-reference.py` and commit the result; never "
+              "edit the page by hand.", file=sys.stderr)
+        return 1
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    OUT_PATH.write_text(render(entries, doc_refs, shared_rules))
+    OUT_PATH.write_text(text)
     print(f"wrote {OUT_PATH} ({len(entries)} component(s)"
           f"{', shared rules included' if shared_rules else ''})")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv))

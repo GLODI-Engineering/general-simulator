@@ -77,6 +77,15 @@ if [ "$part" != python ]; then
   ./scripts/check-documented-gate-is-ci.sh
   ./scripts/check-no-tracked-ignored-files.sh
   ./scripts/check-llms-current.sh
+  ./scripts/check-glodi-links.sh
+  ./scripts/check-readme-crates.sh
+
+  # Pages generated from the code, each rerun and compared with what is committed (#265). Both
+  # read general-mna's sources from the sibling checkout.
+  step "the Component Reference is the doc comments"
+  python3 scripts/generate-component-reference.py --check
+  step "the block index is the parser's kinds"
+  python3 scripts/generate-block-library.py --check
 fi
 
 if [ "$part" != default ]; then

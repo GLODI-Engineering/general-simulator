@@ -1377,15 +1377,14 @@ flow," and change that particular reference from a plain block name to `prev:<bl
 
 # Block library overview
 
-Every `kind=` value the parser accepts is one entry in the table below: the electrical PWL
+Every `kind=` value the parser accepts is one row of the table below: the electrical PWL
 devices, the signal-domain blocks, the two physical/signal converters that cross between them,
-and — a special case handled at the CLI level, never by the solver — `kind=measure`. The
-authoritative list is the `match kind { ... }` dispatch in
-`general-mna/src/system_builder.rs`'s `build_kind` (plus `crates/general-simulator-cli/src/measure.rs`,
-which recognizes and strips `kind=measure` lines before `general-mna` ever sees them — see
-`measurements.md`); the one-line descriptions and field signatures are the Component Reference
-entries generated from `general-mna/src/block_graph.rs`'s doc comments. Where the two ever
-disagree, the parser is right.
+and the three kinds the CLI reads itself and strips before the solver sees the file (`rule`,
+`port` and `measure`). The table is generated from the parser by
+`scripts/generate-block-library.py`, and `scripts/gates.sh` fails when a kind is added to the
+parser without a row, so the list cannot fall behind it. Each row links to the kind's entry in
+the [Component Reference](component-reference.md), which has its parameters, its inputs and
+outputs, its errors and a worked example.
 
 The organizing idea, stated once so it doesn't surprise you later: **each block does one job
 and is wired to the others by the caller.** An error signal is a `sum` block's own output, a
@@ -1396,51 +1395,59 @@ is the one thing the block graph exists to avoid. The same idea is why the wavef
 function library (`cos`, `sin`, `atan2`, `if`, `limit`, ...) is one row of this table rather
 than one row per function — see `sources-and-math.md`.
 
-"Inputs" counts block-graph inputs (named by `in=`/`inputs=`/`in1=`...). An electrical device's
-"inputs" are its netlist nodes, not block signals; a `sig2phys` converter's output is consumed
-by *name* (as a `V`/`I` source's literal or a gate's `ctrl=`), never wired into a node.
+A `sig2phys` converter's output is consumed by *name* (as a `V`/`I` source's literal or a
+gate's `ctrl=`), never wired into a node.
 
-| `kind=` | What it is | Inputs | Outputs | Detail chapter |
-|---|---|---|---|---|
-| `ideal_diode` | 3-segment PWL diode (breakdown / leakage / forward), the default when `kind=` is omitted | — (device: 2 nodes) | — (device) | `pwl-devices.md` |
-| `ideal_switch` | gated-on channel (`r_on`) falling back to its body diode when gated off | — (device: 2 nodes, `gate=block ctrl=<name>`) | — (device) | `pwl-devices.md`, `gate-bindings.md` |
-| `const` | fixed scalar or vector value | 0 | 1 | `sources-and-math.md` |
-| `time` | the current step's simulated time (seconds) | 0 | 1 | `sources-and-math.md` |
-| `pwc` | piecewise-**constant** source (step schedules), optional `repeat=true` | 0 | 1 | `sources-and-math.md` |
-| `pwl` | piecewise-**linear** source (real SPICE PWL semantics), optional `repeat=true` | 0 | 1 | `sources-and-math.md` |
-| `sinwave` / `pulsewave` / `expwave` / `sffmwave` | the electrical domain's `SIN`/`PULSE`/`EXP`/`SFFM` source forms as signal references | 0 | 1 | `sources-and-math.md` |
-| `sum` | weighted sum, one `signs=` entry per `inputs=` entry | N (one per term) | 1 | `sources-and-math.md` |
-| `gain` | scale factor, or `M x N` matrix-vector product | 1 | 1 | `sources-and-math.md` |
-| `product` | multiplies all inputs | N | 1 | `sources-and-math.md` |
-| `saturation` | clamps to `[-limit, limit]` | 1 | 1 | `sources-and-math.md` |
-| `table` | linear interpolation through a fixed `(x, y)` table | 1 | 1 | `sources-and-math.md` |
-| `abs`, `cos`, `sin`, `tan`, `exp`, `ln`, `log10`, `sqrt`, `sinh`, `cosh`, `tanh`, `asin`, `acos`, `atan`, `asinh`, `acosh`, `atanh`, `floor`, `ceil`, `round`, `int`, `sgn`, `u`, `uramp`, `buf`, `inv` | unary waveform-arithmetic functions (`in=`) | 1 | 1 | `sources-and-math.md` |
-| `atan2`, `anglewrap`, `hypot`, `pow`, `pwr`, `pwrs`, `min`, `max` | binary waveform-arithmetic functions (`in1=`, `in2=`) | 2 | 1 | `sources-and-math.md` |
-| `if`, `limit` | ternary: threshold select; clamp to the span of two bounds (`in1=`, `in2=`, `in3=`) | 3 | 1 | `sources-and-math.md` |
-| `pid` | PID with filtered derivative and anti-windup (fixed or dynamic clamp) | 1 (`Fixed` clamp) or 3 (`Dynamic`: `error, clamp_lo, clamp_hi`) | 1 | `dynamic-blocks.md` |
-| `statespace` | arbitrary `(A, B, C, D)` block, genuinely MIMO | flattened concatenation of its declared inputs | 1 per `C` row | `dynamic-blocks.md` |
-| `tf` | rational `N(s)/D(s)`, compiled to state space | 1 | 1 | `dynamic-blocks.md` |
-| `discretestatespace` / `discretetf` / `discretepid` | the discrete-domain counterparts of the three above (`ts=`/`freq=` required) | same as their continuous counterparts | same | `dynamic-blocks.md` |
-| `vco` | bare `[0, 1)` oscillator ramp from a frequency command | 1 | 1 | `dynamic-blocks.md` |
-| `pwm` | PWM Modulator 1: fixed frequency, block-driven duty, active-high complementary pair with dead time | 1 (`duty`) | 2 (`main`, `complement`) | `gate-bindings.md` |
-| `pspwm` | PWM Modulator 2: frequency+phase+duty block-driven, own phase-integration state; `phase` is a *lead* (see `gate-bindings.md`) | 3 (`freq`, `phase`, `duty`) | 2 (`main`, `complement`) | `gate-bindings.md` |
-| `hysteresis` | Schmitt-trigger comparator (bang-bang current-mode control) | 1 | 1 | `dynamic-blocks.md` |
-| `and`, `or`, `xor`, `nand`, `nor`, `xnor` | N-input combinational logic gate (`inputs=`) | >= 2 | 1 | Component Reference |
-| `not` | 1-input logic inversion (`in=`) | 1 | 1 | Component Reference |
-| `srlatch` | level-triggered set/reset latch | 2 (`set`, `reset`) | 1 | Component Reference |
-| `dff` / `tff` / `jkff` | edge-triggered D/T/JK flip-flop (`clk=` plus `d=`/`t=`/`j=`+`k=`, optional synchronous `reset=`) | 2 (D/T), 3 (JK), +1 with `reset=` | 1 | Component Reference |
-| `counter` | clocked up/down counter (optional `up_down=`, `modulus=`, `reset=`) | 1 (`clk`), +1 each optional control input | 1 | Component Reference |
-| `cscript` | user-supplied precompiled C shared library, one call per step | 1 (`in=`) or N (`inputs=`) | 1..N (`outputs=`) | `cscript.md` |
-| `pyblock` | stateful Python function (`start`/`output`/optional `update`), Python-hosted `cscript` analog | 1 or N | 1..N | dev guide `python-blocks.md` |
-| `pyfunc` | stateless pure Python function, one call per step | N (each a positional argument) | 1 | dev guide `pyfunc-blocks.md` |
-| `octfunc` / `octblock` | the Octave-hosted stateless/stateful analogs (`octave-cli` subprocess, no linking) | 1..N | 1..N | dev guide `octave-blocks.md` |
-| `clarke` / `clarkeinv` | abc <-> alpha/beta/zero transforms | 3 | 3 | `coordinate-transforms.md` |
-| `park` / `parkinv` / `clarkepark` / `clarkeparkinv` | rotating-frame transforms | 4 | 3 | `coordinate-transforms.md` |
-| `pmsm` | permanent-magnet synchronous motor in the rotor d/q frame, own RK4 stepper | 3 (`vd`, `vq`, `t_load`) | 4 (`id`, `iq`, `omega_m`, `theta_e`) | `pmsm.md` |
-| `phys2sig` | the only way a circuit quantity (`V(node)`/`I(branch)`) enters the signal domain | 0 | 1 | `signals.md` |
-| `sig2phys` | the only legal target for a `V`/`I` source's magnitude or a gate's `ctrl=`; identity pass-through, consumed by name | 1 | 1 | `signals.md`, `gate-bindings.md` |
-| `measure` | ngspice `.measure`-style post-processing over a completed trace — stripped by the CLI before the solver sees the file; never a block | — | — (writes `<netlist stem>.log`) | `measurements.md` |
-| `rule` | a condition watched *during* the run — a rating, a bound, a balance — reported as a pair of edge events (enter and leave, the leave carrying duration, peak and the time of the peak), with a severity and an action; observes only, except `action=stop` | — (names a quantity) | — (writes the event stream; see `--events`) | `rules-and-ratings.md` |
+<!-- generated:block-kinds (scripts/generate-block-library.py) — do not edit by hand -->
+
+91 `kind=` values, generated from the parser by `scripts/generate-block-library.py`.
+
+| `kind=` | What it is | Library | Explained in |
+|---|---|---|---|
+| `ideal_diode` | a 3-segment PWL diode (breakdown / leakage / forward), the default when `kind=` is omitted. | Electrical devices | [PWL devices](pwl-devices.md) |
+| `ideal_switch` | a gated-on channel (`r_on`) that falls back to its body diode when gated off; its gate is bound by `gate=` (see Gate Binding). | Electrical devices | [PWL devices](pwl-devices.md), [Gate Binding](component-reference.md#gate-binding) |
+| `pid` | closed-loop error compensation with a filtered derivative and anti-windup. | Control / Continuous | [PID Controller](component-reference.md#pid-controller) |
+| `statespace` | an arbitrary continuous-time linear block given directly as `(A, B, C, D)` matrices. | Control / Continuous | [State-Space](component-reference.md#state-space) |
+| `tf` | a single-input single-output block given as a rational $N(s)/D(s)$. | Control / Continuous | [Transfer Function](component-reference.md#transfer-function) |
+| `vco` | a bare, standalone oscillator producing a `[0, 1)` ramp from a frequency input. | Control / Continuous | [VCO (Voltage-Controlled Oscillator)](component-reference.md#vco-voltage-controlled-oscillator) |
+| `discretepid` | the discrete-domain counterpart to `PID Controller`. | Control / Discrete | [Discrete PID Controller](component-reference.md#discrete-pid-controller) |
+| `discretestatespace` | the discrete-domain counterpart to `StateSpace` — a plain linear recursion. | Control / Discrete | [Discrete State-Space](component-reference.md#discrete-state-space) |
+| `discretetf` | the discrete-domain counterpart to `Transfer Function` — $Y(z)/U(z) = N(z)/D(z)$. | Control / Discrete | [Discrete Transfer Function](component-reference.md#discrete-transfer-function) |
+| `clarke`, `clarkeinv`, `park`, `parkinv`, `clarkepark`, `clarkeparkinv` | one of the six Clarke/Park three-phase coordinate transforms. | Coordinate Transforms | [Coordinate Transform (Clarke/Park)](component-reference.md#coordinate-transform-clarkepark) |
+| `phys2sig` | the only way a circuit quantity enters the signal domain. | Electrical Interface | [Phys2Sig (Physical-to-Signal Converter)](component-reference.md#phys2sig-physical-to-signal-converter) |
+| `sig2phys` | the only legal way a signal-domain block's output drives a `V`/`I` source's magnitude or an ideal switch's gate. | Electrical Interface | [Sig2Phys (Signal-to-Physical Converter)](component-reference.md#sig2phys-signal-to-physical-converter) |
+| `cscript` | call into a user-supplied, precompiled native shared library once per (block-local) step — an escape hatch for stateful behavior no existing block covers. | Extensibility | [CScript](component-reference.md#cscript) |
+| `octblock` | call into a user-supplied, *stateful* Octave-compatible function once per step -- the Octave-hosted counterpart to `BlockKind::PyBlock`, and the stateful sibling of `BlockKind::OctFunc` (not a mode of it -- see that variant's own doc comment for the stateless contract this one deliberately does not share). | Extensibility | [OctBlock](component-reference.md#octblock) |
+| `octfunc` | call a plain, stateless, named Octave-compatible function once per step. | Extensibility | [OctFunc](component-reference.md#octfunc) |
+| `pyblock` | call into a user-supplied, stateful Python function once per step — the Python-hosted counterpart to `BlockKind::CScript`. | Extensibility | [PyBlock](component-reference.md#pyblock) |
+| `pyfunc` | call a plain, stateless, named Python function once per step. | Extensibility | [PyFunction](component-reference.md#pyfunction) |
+| `counter` | a clocked up/down counter. | Logic | [Counter](component-reference.md#counter) |
+| `dff`, `jkff`, `tff` | an edge-triggered D/JK/T flip-flop. | Logic | [Flip-Flop](component-reference.md#flip-flop) |
+| `hysteresis` | a bang-bang/hysteresis-band comparator. | Logic | [Hysteresis (Schmitt Trigger)](component-reference.md#hysteresis-schmitt-trigger) |
+| `and`, `or`, `xor`, `nand`, `nor`, `xnor`, `not` | a combinational digital logic gate. | Logic | [Logic Gate](component-reference.md#logic-gate) |
+| `srlatch` | a level-triggered set/reset latch. | Logic | [SR Latch](component-reference.md#sr-latch) |
+| `pmsm` | a nonlinear permanent-magnet synchronous motor model. | Machines | [PMSM (Permanent-Magnet Synchronous Motor)](component-reference.md#pmsm-permanent-magnet-synchronous-motor) |
+| `pwm` | fixed-frequency, duty-driven, active-high complementary PWM. | Power Electronics | [PWM Modulator 1](component-reference.md#pwm-modulator-1) |
+| `pspwm` | frequency+phase+duty-driven, active-high complementary PWM with its own internal oscillator. | Power Electronics | [PWM Modulator 2 (Phase-Shift PWM)](component-reference.md#pwm-modulator-2-phase-shift-pwm) |
+| `const` | a fixed reference value — a setpoint, bias, or offset that doesn't vary with time. | Sources | [Constant](component-reference.md#constant) |
+| `filewave` | a measured waveform — an oscilloscope capture, or a table a microcontroller printed over a serial link — as a source the solver can drive a circuit with, and as a reference a run can be graded against. | Sources | [File-Backed Source (filewave)](component-reference.md#file-backed-source-filewave) |
+| `pwc` | a time schedule that holds a constant value between its breakpoints — reference schedules and step tests. | Sources | [Piecewise-Constant Source (pwc)](component-reference.md#piecewise-constant-source-pwc) |
+| `pwl` | a time waveform linearly interpolated between breakpoints — real SPICE PWL semantics in the signal domain. | Sources | [Piecewise-Linear Source (pwl)](component-reference.md#piecewise-linear-source-pwl) |
+| `time` | the current simulated time as a signal — the block-diagram "clock" source. | Sources | [Time](component-reference.md#time) |
+| `sinwave`, `pulsewave`, `expwave`, `sffmwave` | the electrical domain's four non-PWL time-varying source forms, reusable as zero-input signal references. | Sources | [Waveform Sources (sinwave / pulsewave / expwave / sffmwave)](component-reference.md#waveform-sources-sinwave--pulsewave--expwave--sffmwave) |
+| `gain` | scales its single input — a plain factor, or a full matrix-vector product. | Sources / Math operations | [Gain](component-reference.md#gain) |
+| `product` | multiplies all its inputs together. | Sources / Math operations | [Product](component-reference.md#product) |
+| `saturation` | clamps its single input to a symmetric ±limit. | Sources / Math operations | [Saturation](component-reference.md#saturation) |
+| `sum` | weighted sum of its inputs, one sign per input — e.g. an error junction. | Sources / Math operations | [Sum](component-reference.md#sum) |
+| `table` | linear interpolation through a fixed `(x, y)` table. | Sources / Math operations | [Table Lookup](component-reference.md#table-lookup) |
+| `atan2`, `anglewrap`, `hypot`, `max`, `min`, `pow`, `pwr`, `pwrs` | one of the eight two-argument real functions — `atan2`/`hypot`/`pow` family, `min`/`max`, `anglewrap` — as a stateless block. | Sources / Math operations | [Waveform Arithmetic Functions (binary)](component-reference.md#waveform-arithmetic-functions-binary) |
+| `if`, `limit` | a threshold select (`if`) and a clamp (`limit`) — the two three-argument functions. | Sources / Math operations | [Waveform Arithmetic Functions (ternary: if, limit)](component-reference.md#waveform-arithmetic-functions-ternary-if-limit) |
+| `abs`, `acos`, `acosh`, `asin`, `asinh`, `atan`, `atanh`, `buf`, `ceil`, `cos`, `cosh`, `exp`, `floor`, `int`, `inv`, `ln`, `log10`, `round`, `sgn`, `sin`, `sinh`, `sqrt`, `tan`, `tanh`, `u`, `uramp` | one of the 26 single-argument real functions — trig, exponential/log, rounding, sign, step — as a stateless block. | Sources / Math operations | [Waveform Arithmetic Functions (unary)](component-reference.md#waveform-arithmetic-functions-unary) |
+| `rule` | a condition watched during the run (a rating, a bound, a balance), reported as a pair of edge events with a severity and an action; observes only, except `action=stop`. | Run checks (read by the CLI, never by the solver) | [Rules and ratings](rules-and-ratings.md) |
+| `port` | a declared power port, a voltage and a current, that a run's power and efficiency are computed from. | Run checks (read by the CLI, never by the solver) | [Ports and efficiency](ports-and-efficiency.md) |
+| `measure` | an ngspice `.measure`-style computation over the completed trace, written to `<netlist stem>.log`. | Run checks (read by the CLI, never by the solver) | [`kind=measure`](measurements.md) |
+
+<!-- /generated:block-kinds -->
 
 Two rows are worth reading before you write your first netlist: `ideal_switch` (its
 `(drain, source)` node-order convention — `pwl-devices.md` says "read this before wiring a
@@ -1448,16 +1455,18 @@ switch") and `sig2phys` (nothing else may appear in a gate's `ctrl=` or a source
 field; `gate-bindings.md`'s "Two real errors worth knowing before you hit them" section is the
 short version).
 
-## Source material this was adapted from
+## Where the table comes from
 
-- `general-mna/src/system_builder.rs` — `build_kind`'s match arms, the authoritative
-  `kind=` list (every row of the table was checked against a match arm, not assumed).
-- `general-mna/src/block_graph.rs` — the `BlockInstance` doc comment's input-count
-  conventions and the module doc's "each block does one job" organizing idea.
-- `book/user-guide/src/component-reference.md` — the generated one-line Purpose per component.
-- `crates/general-simulator-cli/src/measure.rs` — `kind=measure` recognized and stripped at
-  the CLI level, never seen by `general-mna`.
-- The `book/user-guide/src/*.md` detail chapters named in the table's last column.
+- the `match kind` in general-mna's `build_kind` (`src/system_builder.rs`): one arm per kind,
+  and the fall-through that resolves the math functions, logic gates and flip-flops by name
+  through `continuous-blocks`;
+- the `BlockKind` variant each arm builds, and the `<!-- component -->` doc comment on that
+  variant in general-mna's `src/block_graph.rs`, which gives the row its purpose, its library
+  and its Component Reference link;
+- `crates/general-simulator-cli/src/rules.rs` and `measure.rs`, for the three kinds the CLI
+  strips;
+- a short hand-written list in the generator for the kinds no Component Reference entry
+  documents, which the generator checks against the parser in both directions.
 
 
 <!-- User Guide / Component Reference -->
@@ -12294,10 +12303,10 @@ a subtly wrong answer here, and this test would catch it.
 
 **The specification is not in this repository.** The output contract (what a run produces, and
 what a displayer may rely on) is
-[`docs/contract/output-contract.md`](https://github.com/GLODI-Engineering/gsim-core/blob/main/docs/contract/output-contract.md)
+[`docs/contract/output-contract.md`](https://github.com/GLODI-Engineering/gsim-core/blob/master/docs/contract/output-contract.md)
 in `gsim-core`. That document defines L0 to L3, step numbering, versioning, and what an engine
 must provide to join. Beside it,
-[`l4-diagnostics.md`](https://github.com/GLODI-Engineering/gsim-core/blob/main/docs/contract/l4-diagnostics.md)
+[`l4-diagnostics.md`](https://github.com/GLODI-Engineering/gsim-core/blob/master/docs/contract/l4-diagnostics.md)
 defines L4. The contract moved there because a specification stored inside one of its
 implementations drifts from the others without anything turning red
 ([gsim-core#157](https://github.com/GLODI-Engineering/gsim-core/issues/157)). This chapter used
@@ -12467,7 +12476,7 @@ It asserts that the following name the same steps in both halves as in the strai
 Why a run refused, as a record rather than a sentence.
 
 **The specification is not in this repository.** It is
-[`docs/contract/l4-diagnostics.md`](https://github.com/GLODI-Engineering/gsim-core/blob/main/docs/contract/l4-diagnostics.md)
+[`docs/contract/l4-diagnostics.md`](https://github.com/GLODI-Engineering/gsim-core/blob/master/docs/contract/l4-diagnostics.md)
 in `gsim-core`, with the vocabulary in `docs/contract/codes.json` and recorded examples in
 `docs/contract/fixtures/`, because the layer spans producers: the compiler refuses a drawing and
 the engine refuses a netlist, and a consumer has to read one shape for both. What follows is this
