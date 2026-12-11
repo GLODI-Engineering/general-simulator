@@ -121,10 +121,9 @@ where
         &initial_states,
         shared_r_on,
     )?;
-    // Held for as long as `system0` is, including the priming step below -- that one does the
-    // very evaluation and factorisation the first loop iteration will want. See `SystemCaches`
-    // for why both halves are validated rather than keyed.
-    let mut caches = SystemCaches::for_system(&system0);
+    // `system0`'s own caches, for the priming step only. The loop below builds its own systems,
+    // and each one gets its own caches in the same slot (#190).
+    let mut caches0 = SystemCaches::for_system(&system0);
     let mut x_prev = crate::resolve_initial_state(&system0, &all_diodes0, x_initial)?;
     let (mut point_prev, _) = step_with_fallback(
         &mut StepContext::without_history(
@@ -132,7 +131,7 @@ where
             &statements,
             &all_diodes0,
             &x_prev,
-            &mut caches,
+            &mut caches0,
         ),
         dt,
         true,
@@ -147,6 +146,23 @@ where
     let mut prev_segments: Option<Vec<Segment>> = None;
     let mut prev_gate_states: Option<BTreeMap<String, GateState>> = None;
     let mut ringing_cooldown: u32 = 0;
+    // The assembled system and its caches, kept across steps and replaced together (#190).
+    //
+    // `SystemCaches` must not outlive the system it was made for: `EvaluationCache` validates
+    // against the symbols it was told to watch, so a system whose `A` reads a symbol outside
+    // that list would get the previous system's conductances back with nothing erroring. Until
+    // #190 this loop built one `caches` for `system0` and handed it to a system rebuilt every
+    // step. That was benign only by coincidence: a gated-off switch's `{name}_G` is present
+    // when it is off and absent when it is on, so the gate edge happened to invalidate the
+    // entry. Holding the system and its caches in one slot, as
+    // `simulate_transient_with_ideal_switches` and the block-graph loop do, makes replacing one
+    // replace the other. And between gate edges the build is not repeated, since its only
+    // time-varying input is the gate states (#176).
+    let mut built: Option<(
+        general_mna::MnaSystem,
+        BTreeMap<String, crate::IdealDiode>,
+        SystemCaches,
+    )> = None;
 
     let steps = (t_final / dt).round() as usize;
     let mut trace = Vec::with_capacity(steps);
@@ -190,15 +206,49 @@ where
         let fresh_reason = step_index == 0 || gate_changed;
         let forced = fresh_reason || ringing_cooldown > 0;
 
-        let (system, all_diodes) =
-            crate::build_with_ideal_switches(&statements, dialect, diodes, &states, shared_r_on)
-                .map_err(|error| error.at_step(crate::SolveLocation::at(step_index, t)))?;
+        if built.is_none() || gate_changed {
+            let (fresh_system, fresh_all_diodes) = crate::build_with_ideal_switches(
+                &statements,
+                dialect,
+                diodes,
+                &states,
+                shared_r_on,
+            )
+            .map_err(|error| error.at_step(crate::SolveLocation::at(step_index, t)))?;
+            let fresh_caches = SystemCaches::for_system(&fresh_system);
+            built = Some((fresh_system, fresh_all_diodes, fresh_caches));
+        }
+        let (system, all_diodes, caches) = built
+            .as_mut()
+            .expect("built on the first step and on a gate change");
+        let system = &*system;
+        let all_diodes = &*all_diodes;
+
+        // Checked, not trusted, as in `simulate_transient_with_ideal_switches`: in a debug build
+        // the system is rebuilt and compared, so an input that varies without moving a gate is
+        // caught here rather than in somebody's results.
+        debug_assert!(
+            {
+                let (fresh, fresh_diodes) = crate::build_with_ideal_switches(
+                    &statements,
+                    dialect,
+                    diodes,
+                    &states,
+                    shared_r_on,
+                )
+                .expect("the same build that succeeded above");
+                &fresh == system && &fresh_diodes == all_diodes
+            },
+            "the cached MNA system differs from a freshly built one at t = {t}: something \
+             other than the gate states feeds the build"
+        );
+
         let (point, used_backward_euler) = step_with_fallback(
             &mut StepContext {
                 step: Some(step_index),
-                system: &system,
+                system,
                 statements: &statements,
-                diodes: &all_diodes,
+                diodes: all_diodes,
                 x_prev: &x_prev,
                 x_prev_prev: x_prev_prev.as_deref(),
                 x_prev3: x_prev3.as_deref(),
@@ -207,7 +257,7 @@ where
                 extra_values: &NO_BLOCK_OUTPUTS,
                 extra_values_prev: &NO_BLOCK_OUTPUTS,
                 gates: &gate_states,
-                caches: &mut caches,
+                caches,
             },
             dt,
             forced,
