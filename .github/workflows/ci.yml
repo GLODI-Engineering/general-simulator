@@ -127,6 +127,15 @@ jobs:
           GATES_ONLY: default
         run: ./scripts/gates.sh
 
+      # A gate that rewrites a tracked file leaves every clean checkout dirty, and a later
+      # `git add -A` commits whatever it wrote (#219). So the tree must be as the gate found it.
+      - name: The gate left the tree as it found it
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            exit 1
+          fi
+
   rust-python:
     name: Gates, python half (scripts/gates.sh -- clippy, test, doc-verify with kind=pyblock/kind=pyfunc)
     runs-on: ubuntu-latest
@@ -250,6 +259,15 @@ jobs:
         env:
           GATES_ONLY: python
         run: ./scripts/gates.sh
+
+      # A gate that rewrites a tracked file leaves every clean checkout dirty, and a later
+      # `git add -A` commits whatever it wrote (#219). So the tree must be as the gate found it.
+      - name: The gate left the tree as it found it
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            exit 1
+          fi
 
   llms-fresh:
     # `book/llms.txt` and `book/llms-full.txt` are committed, and the docs workflow regenerates
