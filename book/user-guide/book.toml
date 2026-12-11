@@ -1,7 +1,7 @@
 [book]
 title = "general-simulator User Guide"
 description = "Educational piecewise-linear circuit and block-diagram simulator: netlist grammar, block library, and worked examples."
-authors = ["general-simulator contributors"]
+authors = ["GLODI-Engineering"]
 language = "en"
 src = "src"
 
