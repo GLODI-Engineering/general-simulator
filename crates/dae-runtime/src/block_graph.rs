@@ -961,9 +961,9 @@ pub(crate) fn sample_period_below_step_message(
     let ratio = format!("{:.3}", dt / period);
     let ratio = ratio.trim_end_matches('0').trim_end_matches('.');
     format!(
-        "block '{block}' has a sample period of {period} s, shorter than the solver step of \
-         {dt} s taken at step {step} (t = {t} s): it runs at most once per step, {ratio}x \
-         slower than its period asks for. Use a step no longer than {period} s for it to run \
+        "block '{block}' has a sample period of {period}, shorter than the solver step of \
+         {dt} taken at step {step} (t = {t}): it runs at most once per step, {ratio}x \
+         slower than its period asks for. Use a step no longer than {period} for it to run \
          on its own clock",
         period = Seconds::exact(period),
         dt = Seconds::exact(dt),

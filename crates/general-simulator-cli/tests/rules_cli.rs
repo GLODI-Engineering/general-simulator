@@ -615,7 +615,7 @@ fn an_on_pulse_shorter_than_the_device_allows_is_reported_with_its_length() {
     ]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("DSW was on for"), "{stderr}");
-    assert!(stderr.contains("6.0000e-6 s required"), "{stderr}");
+    assert!(stderr.contains("6 us required"), "{stderr}");
 
     let events = fs::read_to_string(netlist.with_extension("events.jsonl")).expect("the log");
     assert!(events.contains("\"kind\":\"instant\""), "{events}");
@@ -643,13 +643,12 @@ fn a_switching_frequency_is_measured_and_held_to_its_band() {
         "1e-7",
     ]);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("below 2.0000e5 Hz"), "{stderr}");
+    // With an SI prefix since #248: a frequency in the kHz range read `2.0000e5 Hz` before.
+    assert!(stderr.contains("below 200 kHz"), "{stderr}");
+    assert!(!stderr.contains("e5 Hz"), "{stderr}");
     // 100 kHz asked for, 100 kHz measured: the figure has to be trustworthy or the band is
-    // meaningless. A 1 kHz window on a 100 kHz measurement is a 1% tolerance.
-    assert!(
-        stderr.contains("1.0003e5 Hz") || stderr.contains("1.0000e5 Hz"),
-        "{stderr}"
-    );
+    // meaningless. `switched at 100.0x kHz` is 100.00 to 100.09 kHz, a 0.1% tolerance.
+    assert!(stderr.contains("switched at 100.0"), "{stderr}");
 
     // And inside a band that contains it, the same deck passes.
     let ok = write(
@@ -986,7 +985,7 @@ fn a_late_non_finite_output_names_its_own_step_without_a_rule_card() {
     // reported every non-finite value at step 0, whatever the instant.
     let stderr = late_nan_stderr(LATE_NAN, "late_nan.cir");
     assert!(
-        stderr.contains("abandoned at step 499 (t = 5.000000000000056e-4 s): 'BAD'"),
+        stderr.contains("abandoned at step 499 (t = 500.0000000000056 us): 'BAD'"),
         "{stderr}"
     );
 }
@@ -997,7 +996,7 @@ fn a_late_non_finite_output_names_the_same_step_with_a_rule_card() {
     let deck = format!("{LATE_NAN}R_v kind=rule type=above target=V(a) max=1e9\n");
     let stderr = late_nan_stderr(&deck, "late_nan_rule.cir");
     assert!(
-        stderr.contains("abandoned at step 499 (t = 5.000000000000056e-4 s): 'BAD'"),
+        stderr.contains("abandoned at step 499 (t = 500.0000000000056 us): 'BAD'"),
         "{stderr}"
     );
 }

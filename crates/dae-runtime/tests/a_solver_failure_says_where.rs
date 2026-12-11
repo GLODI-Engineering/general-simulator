@@ -138,7 +138,7 @@ fn the_sentence_a_user_reads_is_the_failure_then_the_instant_then_the_switches()
         error.to_string(),
         "the circuit matrix is singular at column 1: some node or branch is not determined by \
          the netlist (a floating node, a shorted voltage source, or two inductors in series \
-         with no path to ground) -- at t = 5.000000e-4 s, step 4999, DSW1 and DSW2 were conducting \
+         with no path to ground) -- at t = 500 us, step 4999, DSW1 and DSW2 were conducting \
          and nothing was blocking"
     );
 }

@@ -162,7 +162,7 @@ can build. The report carries the pulse that was actually delivered:
 
 ```text
 [14.4000 us] WARN DSW.T_sw  at 4.4000 us  limit 6.0000 us
-             [DSW was on for 4.4000e-6 s, 6.0000e-6 s required]
+             [DSW was on for 4.4 us, 6 us required]
 ```
 
 An interval already in progress at the first step is not judged — it began before anything was
@@ -327,7 +327,7 @@ plant can never get there, because its output is at most the clamp's 5, and ever
 reports:
 
 ```text
-[5.0010 ms] ERROR clamped(PI).CLAMP  at     1.0000  limit 0.8000  [mean of clamped(PI) over the period 1e-6 s .. 5.001e-3 s]
+[5.0010 ms] ERROR clamped(PI).CLAMP  at     1.0000  limit 0.8000  [mean of clamped(PI) over the period 1 us .. 5.001 ms]
 ```
 
 With a reference of 2 the PI is clamped only at start-up, for 7.1% of the first 5 ms, and the
@@ -437,7 +437,7 @@ So the finite check is on by default, on every step of every deck, and it needs 
 [100.0000 ns] FATAL BAD.finite  at NaN  limit inf
               [BAD is not a number, so every later value is meaningless and every
                rule comparing one is false. The run stops here.]
-abandoned at step 0 (t = 1e-7 s): 'BAD' is not a finite number.
+abandoned at step 0 (t = 100 ns): 'BAD' is not a finite number.
 ```
 
 It covers both the solved state and the block outputs. A non-finite **solved state** is caught
@@ -463,7 +463,7 @@ sentence above, word for word. For the example above, run with `--events`:
 ```json
 {"record":"diagnostic","stage":"solve","code":"non-finite-block-output","severity":"error",
  "where":{"element":"BAD"},"when":{"time":1e-7,"step":0},"fields":{"output":"BAD"},
- "message":"abandoned at step 0 (t = 1e-7 s): 'BAD' is not a finite number. Nothing in the waveform after this point means anything."}
+ "message":"abandoned at step 0 (t = 100 ns): 'BAD' is not a finite number. Nothing in the waveform after this point means anything."}
 ```
 
 With a rule card, the stream also keeps the `FATAL BAD.finite` event the rules reporter writes,
@@ -499,8 +499,8 @@ Neither clamp has changed: the block computes exactly what it did before. What i
 the first time each block is asked for such a value, the run says so, once:
 
 ```text
-warning: block 'PWM1' was asked for a duty of 1.4 at step 0 (t = 1e-5 s), outside [0, 1]: it uses a duty of 1 instead, so its main output is held on for the whole period, less any dead time. Reported once for this block
-warning: block 'TBL' was read at x = 4 at step 3 (t = 4e-5 s), above its last point x = 3.5: it answers that point's y, held rather than extrapolated, so the table does not cover the range it is used over. Reported once for this block
+warning: block 'PWM1' was asked for a duty of 1.4 at step 0 (t = 10 us), outside [0, 1]: it uses a duty of 1 instead, so its main output is held on for the whole period, less any dead time. Reported once for this block
+warning: block 'TBL' was read at x = 4 at step 3 (t = 40 us), above its last point x = 3.5: it answers that point's y, held rather than extrapolated, so the table does not cover the range it is used over. Reported once for this block
 ```
 
 With an event stream (`--events`, or a deck with a `kind=rule` card), each is also a diagnostic

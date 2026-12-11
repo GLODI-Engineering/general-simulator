@@ -240,7 +240,7 @@ The sentence on stderr ends with the same thing in words, after a `--`:
 ```text
 error: Linear: the circuit matrix is singular at column 1: some node or branch is not
 determined by the netlist (a floating node, a shorted voltage source, or two inductors in
-series with no path to ground) -- at t = 5.000000e-4 s, step 499, DSW1 and DSW2 were conducting
+series with no path to ground) -- at t = 500 us, step 499, DSW1 and DSW2 were conducting
 and nothing was blocking
 ```
 

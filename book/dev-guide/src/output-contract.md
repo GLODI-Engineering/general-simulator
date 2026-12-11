@@ -347,7 +347,7 @@ So the record for the issue's own example reads:
  "when":{"time":5.0e-4,"step":499},
  "fields":{"pivot_column":1,"conducting":["DSW1","DSW2"],"blocking":[],
            "gated_on":["DSW1","DSW2"]},
- "message":"the circuit matrix is singular at column 1: ... -- at t = 5.000000e-4 s, step 499, DSW1 and DSW2 were conducting and nothing was blocking"}
+ "message":"the circuit matrix is singular at column 1: ... -- at t = 500 us, step 499, DSW1 and DSW2 were conducting and nothing was blocking"}
 ```
 
 and a displayer has an instant to mark. `code` is unchanged, `where` is unchanged, and a
@@ -423,7 +423,7 @@ pivot search used to rank a `NaN` or infinite candidate like any other — and s
  "when":{"time":5.0e-4,"step":4999},
  "fields":{"column":0,"row":0,"unknown":"V(a)","conducting":["DSW1","DSW2"],
            "blocking":[],"gated_on":["DSW1","DSW2"]},
- "message":"the circuit matrix holds a non-finite entry (NaN or infinity) at column 0, the unknown `V(a)`: an infinite conductance reached it, usually a conducting zero-valued resistance (an ideal switch with `r_on = 0`, or a zero-ohm resistor) -- at t = 5.000000e-4 s, step 4999, DSW1 and DSW2 were conducting and nothing was blocking",
+ "message":"the circuit matrix holds a non-finite entry (NaN or infinity) at column 0, the unknown `V(a)`: an infinite conductance reached it, usually a conducting zero-valued resistance (an ideal switch with `r_on = 0`, or a zero-ohm resistor) -- at t = 500 us, step 4999, DSW1 and DSW2 were conducting and nothing was blocking",
  "hint":"Give that resistance a small finite value instead"}
 ```
 
@@ -457,7 +457,7 @@ would change what an existing reader of the event shape sees:
 {"record":"diagnostic","stage":"solve","code":"non-finite-block-output","severity":"error",
  "where":{"element":"BAD"},"when":{"time":5.000000000000056e-4,"step":499},
  "fields":{"output":"BAD"},
- "message":"abandoned at step 499 (t = 5.000000000000056e-4 s): 'BAD' is not a finite number. Nothing in the waveform after this point means anything."}
+ "message":"abandoned at step 499 (t = 500.0000000000056 us): 'BAD' is not a finite number. Nothing in the waveform after this point means anything."}
 ```
 
 Its own code rather than `non-finite-state`, because that code's `fields.unknowns` names solved
@@ -538,7 +538,7 @@ on, but it is a decision the simulator made for the user, and until this it was 
 {"record":"diagnostic","stage":"solve","code":"sample-period-below-step","severity":"warning",
  "where":{"element":"CTRL"},"when":{"time":1.0e-5,"step":0},
  "fields":{"dt":1.0e-5,"ts":1.0e-6},
- "message":"block 'CTRL' has a sample period of 1e-6 s, shorter than the solver step of 1e-5 s ..."}
+ "message":"block 'CTRL' has a sample period of 1 us, shorter than the solver step of 10 us ..."}
 ```
 
 Once per block, at the first accepted step that overran its period. Under adaptive stepping

@@ -2177,7 +2177,7 @@ fn run_transient_streamed(
     // consequence rather than a finding.
     if let Some((name, step, when, _)) = non_finite {
         eprintln!(
-            "abandoned at step {step} (t = {when} s): '{name}' is not a finite number. \
+            "abandoned at step {step} (t = {when}): '{name}' is not a finite number. \
              Nothing in the waveform after this point means anything.",
             when = Seconds::exact(when)
         );

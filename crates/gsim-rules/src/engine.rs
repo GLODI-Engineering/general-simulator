@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 
 use crate::event::{format_magnitude, Action, EventKind, EventRecord, Severity};
 use crate::rule::{PeriodBoundary, PeriodMeasure, Rule, Watch};
+use crate::seconds::{Seconds, Si};
 use crate::summary::RuleSummary;
 
 /// What the engine reads each step.
@@ -833,7 +834,11 @@ impl RuleEngine {
                 length,
                 limit,
                 "s",
-                format!("{switch} was {what} for {length:.4e} s, {limit:.4e} s required"),
+                format!(
+                    "{switch} was {what} for {}, {} required",
+                    Seconds::significant(length, 5),
+                    Seconds::significant(limit, 5)
+                ),
             );
             self.state[index].instants += 1;
             self.emit(index, record, out);
@@ -1173,8 +1178,10 @@ impl RuleEngine {
                 limit,
                 &unit,
                 format!(
-                    "{} over the period {started:e} s .. {ends_at:e} s",
-                    describe_measure(measure, &quantity)
+                    "{} over the period {} .. {}",
+                    describe_measure(measure, &quantity),
+                    Seconds::exact(started),
+                    Seconds::exact(ends_at)
                 ),
             );
             self.state[index].instants += 1;
@@ -1251,9 +1258,11 @@ impl RuleEngine {
                 &unit,
                 format!(
                     "mean {numerator} / mean {denominator} = {} / {} over the period \
-                     {started:e} s .. {ends_at:e} s",
+                     {} .. {}",
                     format_magnitude(mean_top),
-                    format_magnitude(mean_bottom)
+                    format_magnitude(mean_bottom),
+                    Seconds::exact(started),
+                    Seconds::exact(ends_at)
                 ),
             );
             self.state[index].instants += 1;
@@ -1328,11 +1337,13 @@ impl RuleEngine {
             &unit,
             format!(
                 "in {} - out {} = {} deficit, model accounts for {}, over the period \
-                 {started:e} s .. {ends_at:e} s",
+                 {} .. {}",
                 format_magnitude(mean_in),
                 format_magnitude(mean_out),
                 format_magnitude(mean_in - mean_out),
-                format_magnitude(modelled)
+                format_magnitude(modelled),
+                Seconds::exact(started),
+                Seconds::exact(ends_at)
             ),
         );
         self.state[index].instants += 1;
@@ -1425,7 +1436,11 @@ impl RuleEngine {
                     findings.push((
                         frequency,
                         limit,
-                        format!("{switch} switched at {frequency:.4e} Hz, below {limit:.4e} Hz"),
+                        format!(
+                            "{switch} switched at {}, below {}",
+                            Si::significant(frequency, "Hz", 5),
+                            Si::significant(limit, "Hz", 5)
+                        ),
                     ));
                 }
             }
@@ -1434,7 +1449,11 @@ impl RuleEngine {
                     findings.push((
                         frequency,
                         limit,
-                        format!("{switch} switched at {frequency:.4e} Hz, above {limit:.4e} Hz"),
+                        format!(
+                            "{switch} switched at {}, above {}",
+                            Si::significant(frequency, "Hz", 5),
+                            Si::significant(limit, "Hz", 5)
+                        ),
                     ));
                 }
             }
