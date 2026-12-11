@@ -198,11 +198,15 @@ Rewording a message to be kinder broke a classifier in another repository and no
 ```json
 {"record": "diagnostic", "stage": "solve", "code": "sig2phys-used-as-circuit-node",
  "severity": "error", "where": {"net": "vdrv", "element": "V1"},
- "fields": {"block": "VDRV"}, "message": "element 'V1' wires node 'vdrv', but ..."}
+ "fields": {"block": "VDRV"}, "message": "element 'V1' wires node 'vdrv', but ...",
+ "hint": "A converter is consumed by name, never by a wire: ..."}
 ```
 
 `record`, `stage`, `code`, `severity` and `message` are always present; `where`, `when`, `fields`
-and `hint` are present when the producer has something to put in them. The fields and the five
+and `hint` are present when the producer has something to put in them. Here `message` is what
+happened and `hint` is what to do about it
+([#196](https://github.com/GLODI-Engineering/general-simulator/issues/196)): `DaeError::fact`
+and `DaeError::hint`, whose join is the sentence the error prints. The fields and the five
 rules are specified in `gsim-core`'s document, not restated here — a contract restated in two
 places is a contract with two versions.
 
@@ -419,7 +423,8 @@ pivot search used to rank a `NaN` or infinite candidate like any other — and s
  "when":{"time":5.0e-4,"step":4999},
  "fields":{"column":0,"row":0,"unknown":"V(a)","conducting":["DSW1","DSW2"],
            "blocking":[],"gated_on":["DSW1","DSW2"]},
- "message":"the circuit matrix holds a non-finite entry (NaN or infinity) at column 0, the unknown `V(a)`: an infinite conductance reached it, usually a conducting zero-valued resistance (an ideal switch with `r_on = 0`, or a zero-ohm resistor); give it a small finite value instead -- at t = 5.000000e-4 s, step 4999, DSW1 and DSW2 were conducting and nothing was blocking"}
+ "message":"the circuit matrix holds a non-finite entry (NaN or infinity) at column 0, the unknown `V(a)`: an infinite conductance reached it, usually a conducting zero-valued resistance (an ideal switch with `r_on = 0`, or a zero-ohm resistor) -- at t = 5.000000e-4 s, step 4999, DSW1 and DSW2 were conducting and nothing was blocking",
+ "hint":"Give that resistance a small finite value instead"}
 ```
 
 Its own code rather than `linear`, because the matrix is not singular and `linear`'s sentence

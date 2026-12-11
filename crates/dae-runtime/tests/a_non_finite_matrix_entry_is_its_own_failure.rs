@@ -169,10 +169,17 @@ fn the_sentence_names_the_entry_and_the_unknown_and_then_the_instant() {
         error.to_string(),
         "the circuit matrix holds a non-finite entry (NaN or infinity) at column 0, the unknown \
          `V(a)`: an infinite conductance reached it, usually a conducting zero-valued \
-         resistance (an ideal switch with `r_on = 0`, or a zero-ohm resistor); give it a small \
-         finite value instead -- at t = 5.000000e-4 s, step 4999, DSW1 and DSW2 were \
-         conducting and nothing was blocking"
+         resistance (an ideal switch with `r_on = 0`, or a zero-ohm resistor) -- at t = \
+         5.000000e-4 s, step 4999, DSW1 and DSW2 were conducting and nothing was blocking. \
+         Give that resistance a small finite value instead"
     );
+    // #196: the L4 record carries the two halves apart.
+    let record = Diagnostic::from_dae_error(&error);
+    assert_eq!(
+        record.hint.as_deref(),
+        Some("Give that resistance a small finite value instead")
+    );
+    assert!(!record.message.contains("Give"), "{}", record.message);
 }
 
 /// The *parallel* form of the same mistake now fails with the same code.

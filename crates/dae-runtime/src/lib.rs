@@ -643,8 +643,92 @@ impl DaeError {
 /// user shows them a Rust struct literal, which cannot be read by someone who does not write
 /// Rust and cannot be parsed into a file and a line by anything that wants to put the failure
 /// next to the code it is about.
+/// The sentence a person reads: the statement of what happened, then, where there is one, what
+/// to do about it. The L4 record carries the two apart, as `message` ([`DaeError::fact`]) and
+/// `hint` ([`DaeError::hint`]) (#196), and this is exactly those two joined, so a terminal shows
+/// what it showed before.
 impl std::fmt::Display for DaeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.write_fact(f)?;
+        match self.hint() {
+            Some(hint) => write!(f, ". {hint}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl DaeError {
+    /// What happened, with no advice: the L4 record's `message` (#196). [`Display`] is this
+    /// followed by [`hint`](Self::hint).
+    ///
+    /// [`Display`]: std::fmt::Display
+    pub fn fact(&self) -> String {
+        struct Fact<'a>(&'a DaeError);
+        impl std::fmt::Display for Fact<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.write_fact(f)
+            }
+        }
+        Fact(self).to_string()
+    }
+
+    /// What to do about it, when this engine has something to say: the L4 record's `hint`
+    /// (#196). `None` -- never an empty string -- where it does not.
+    ///
+    /// Only this crate's own sentences are split. A wrapped error (`Build`, `CScript`, `PyBlock`,
+    /// `Octave`, `Evaluate`) is another crate's sentence, carried whole as the fact. A failure
+    /// located at a step ([`DaeError::AtStep`]) has its inner error's hint.
+    pub fn hint(&self) -> Option<String> {
+        Some(match self {
+            DaeError::NonFiniteMatrix { .. } => {
+                "Give that resistance a small finite value instead".to_string()
+            }
+            DaeError::AlgebraicLoop { .. } => {
+                "Insert a one-sample delay somewhere in the loop (read the upstream block's \
+                 previous output instead of its current one) to turn the algebraic loop into a \
+                 sampled feedback path"
+                    .to_string()
+            }
+            DaeError::CScriptRequiresCloneForAdaptiveStep { .. } => {
+                "Run with a fixed step (`--dt`), or add `cscript_clone` to the library".to_string()
+            }
+            DaeError::PythonSupportNotCompiledIn { .. } => {
+                "Build one that can with `cargo build --release -p general-simulator-cli \
+                 --features python`, which needs a discoverable Python with its shared library"
+                    .to_string()
+            }
+            DaeError::OctBlockDoesNotSupportAdaptiveStep { .. } => {
+                "Run with a fixed step (`--dt`)".to_string()
+            }
+            DaeError::AdaptiveStepStalled { .. } => {
+                "Run with a fixed step (`--dt`), or loosen `--reltol`/`--abstol`".to_string()
+            }
+            DaeError::GateTargetNotSig2Voltage { .. } => {
+                "A gate must name a `sig2phys` converter in voltage mode".to_string()
+            }
+            DaeError::SourceNotSig2PhysicalConverter { expected_kind, .. } => {
+                format!("A source driven by a block must name a `{expected_kind}` converter")
+            }
+            DaeError::Sig2PhysUsedAsCircuitNode { block, .. } => format!(
+                "A converter is consumed by name, never by a wire: name it in an independent \
+                 source's own value field (e.g. `V1 a 0 {block}`) or in an ideal switch's \
+                 gate=/ctrl= field"
+            ),
+            DaeError::WaveCaptureTooShort { covered, .. } => format!(
+                "Shorten the run to {covered} s, capture more data, or choose \
+                 `after=hold`/`repeat`/`zero` if a held, repeated or zero tail is what you meant",
+                covered = Seconds::exact(*covered)
+            ),
+            DaeError::CheckpointDeckMismatch { .. } => {
+                "Resume from a checkpoint taken from this same netlist".to_string()
+            }
+            DaeError::AtStep { inner, .. } => return inner.hint(),
+            _ => return None,
+        })
+    }
+
+    /// The statement half of [`Display`](std::fmt::Display): see [`fact`](Self::fact).
+    fn write_fact(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DaeError::Parse(message) => write!(f, "could not read the netlist: {message}"),
             DaeError::Io(message) => write!(f, "writing this run's output failed: {message}"),
@@ -672,7 +756,7 @@ impl std::fmt::Display for DaeError {
                 "the circuit matrix holds a non-finite entry (NaN or infinity) at column \
                  {column}, the unknown `{unknown}`: an infinite conductance reached it, usually \
                  a conducting zero-valued resistance (an ideal switch with `r_on = 0`, or a \
-                 zero-ohm resistor); give it a small finite value instead"
+                 zero-ohm resistor)"
             ),
             // The three sentences differ in what a reader should do next, which is why the
             // pivot count and the before/after of a ray termination are in the sentence and
@@ -723,17 +807,14 @@ impl std::fmt::Display for DaeError {
             ),
             DaeError::AlgebraicLoop { cycle } => write!(
                 f,
-                "these blocks depend on each other within one timestep: {}. Insert a one-sample \
-                 delay somewhere in the loop (read the upstream block's previous output instead \
-                 of its current one) to turn the algebraic loop into a sampled feedback path",
+                "these blocks depend on each other within one timestep: {}",
                 cycle.join(" -> ")
             ),
             DaeError::CScript(inner) => write!(f, "{inner}"),
             DaeError::CScriptRequiresCloneForAdaptiveStep { block_name } => write!(
                 f,
                 "block `{block_name}` is a C-script library that does not export \
-                 `cscript_clone`, which an adaptive-step run needs in order to retry a step. \
-                 Run with a fixed step (`--dt`), or add `cscript_clone` to the library"
+                 `cscript_clone`, which an adaptive-step run needs in order to retry a step"
             ),
             DaeError::CScriptRequiresNextSampleHitForVariableSampleTime { block_name } => write!(
                 f,
@@ -773,9 +854,7 @@ impl std::fmt::Display for DaeError {
             DaeError::PythonSupportNotCompiledIn { block_name } => write!(
                 f,
                 "block `{block_name}` is a Python block, and this build of general-simulator \
-                 cannot run one: it was compiled without the optional `python` feature. Build \
-                 one that can with `cargo build --release -p general-simulator-cli --features \
-                 python`, which needs a discoverable Python with its shared library"
+                 cannot run one: it was compiled without the optional `python` feature"
             ),
             DaeError::Octave(inner) => write!(f, "{inner}"),
             DaeError::OctBlockMissingRequiredFile {
@@ -815,7 +894,7 @@ impl std::fmt::Display for DaeError {
                 f,
                 "block `{block_name}` is an Octave block, whose state lives inside the shared \
                  octave-cli session and cannot be rolled back when an adaptive step is \
-                 rejected. Run with a fixed step (`--dt`)"
+                 rejected"
             ),
             DaeError::AdaptiveStepStalled {
                 steps_taken,
@@ -824,8 +903,7 @@ impl std::fmt::Display for DaeError {
             } => write!(
                 f,
                 "the adaptive step size collapsed: {steps_taken} steps reached only \
-                 {t_reached} s of the {t_final} s asked for. Run with a fixed step \
-                 (`--dt`), or loosen `--reltol`/`--abstol`",
+                 {t_reached} s of the {t_final} s asked for",
                 t_reached = Seconds::exact(*t_reached),
                 t_final = Seconds::exact(*t_final)
             ),
@@ -835,19 +913,17 @@ impl std::fmt::Display for DaeError {
                 found_kind,
             } => write!(
                 f,
-                "a switch's `gate={gate}` names block `{block}`, which is a `{found_kind}`; a \
-                 gate must name a `sig2phys` converter in voltage mode"
+                "a switch's `gate={gate}` names block `{block}`, which is a `{found_kind}`"
             ),
             DaeError::SourceNotSig2PhysicalConverter {
                 source,
                 block,
-                expected_kind,
                 found_kind,
+                ..
             } => write!(
                 f,
                 "source `{source}` takes its value from block `{block}`, which is a \
-                 `{found_kind}`; a source driven by a block must name a `{expected_kind}` \
-                 converter"
+                 `{found_kind}`"
             ),
             DaeError::Sig2PhysUsedAsCircuitNode {
                 block,
@@ -858,9 +934,7 @@ impl std::fmt::Display for DaeError {
                 "element '{element}' wires node '{node}', but '{block}' is a kind=sig2phys \
                  converter, not a device with terminals -- it has no pins and stamps nothing \
                  into the circuit, so that node would be undriven and silently solve to \
-                 V({node}) = 0. A converter is consumed by name, never by a wire: name it in \
-                 an independent source's own value field (e.g. `V1 a 0 {block}`) or in an \
-                 ideal switch's gate=/ctrl= field."
+                 V({node}) = 0"
             ),
             DaeError::DuplicateBlockName(name) => {
                 write!(f, "two blocks in this netlist are both named `{name}`")
@@ -875,9 +949,7 @@ impl std::fmt::Display for DaeError {
                 "block `{block}` reads `{source}`, which ends at {covered} s, but the run \
                  goes to {t_final} s. Past its last sample a capture holds its final value, \
                  so the rest of the run would be driven by a flat line -- which is what \
-                 `after=error` exists to refuse. Shorten the run to {covered} s, capture more \
-                 data, or choose `after=hold`/`repeat`/`zero` if a held, repeated or zero tail \
-                 is what you meant",
+                 `after=error` exists to refuse",
                 covered = Seconds::exact(*covered),
                 t_final = Seconds::exact(*t_final)
             ),
@@ -893,7 +965,7 @@ impl std::fmt::Display for DaeError {
             } => write!(
                 f,
                 "this checkpoint was taken from a different netlist: it holds {} unknown(s) \
-                 and this deck has {}. Resume from a checkpoint taken from this same netlist",
+                 and this deck has {}",
                 unknowns_in_checkpoint.len(),
                 unknowns_in_deck.len()
             ),
@@ -943,7 +1015,8 @@ impl std::fmt::Display for DaeError {
             // can put a marker on. `when.time` on the L4 record carries the full `f64`.
             DaeError::AtStep { at, inner } => {
                 let time = Seconds::significant(at.time, 7);
-                write!(f, "{inner} -- at t = {time} s, step {}", at.step)?;
+                inner.write_fact(f)?;
+                write!(f, " -- at t = {time} s, step {}", at.step)?;
                 if !at.switches.is_empty() {
                     write!(
                         f,
