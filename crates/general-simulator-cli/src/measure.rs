@@ -180,6 +180,13 @@ pub enum MeasureKind {
         reference: String,
         norm: Norm,
     },
+    /// $\eta = \overline{p_{out}} / \overline{p_{in}}$ over one window (#271): the ratio of two
+    /// averages, the same quantity the `type=efficiency` rule bounds, as a number in the log.
+    Efficiency {
+        input: String,
+        output: String,
+        window: Window,
+    },
 }
 
 /// Every signal name (a CSV/raw column, keyed by `out=`/`*_ref=`/`trig_var=`/`targ_var=`/etc.)
@@ -270,9 +277,90 @@ pub fn referenced_signals(specs: &[MeasureSpec]) -> std::collections::BTreeSet<S
                 out.insert(o.clone());
                 out.insert(reference.clone());
             }
+            MeasureKind::Efficiency { input, output, .. } => {
+                out.insert(input.clone());
+                out.insert(output.clone());
+            }
         }
     }
     out
+}
+
+/// The waveform columns a declared port's power is computed from: the voltage of each of its
+/// nodes that is not ground, and its branch current (#271).
+pub fn port_columns(port: &crate::rules::Port) -> Vec<String> {
+    let mut columns = Vec::with_capacity(3);
+    for node in [&port.positive, &port.negative] {
+        if node != "0" {
+            columns.push(format!("V({node})"));
+        }
+    }
+    columns.push(format!("I({})", port.branch));
+    columns
+}
+
+/// [`referenced_signals`], with every name that is a declared port replaced by the columns its
+/// power is computed from ([`port_columns`]), so the streaming writer keeps those.
+pub fn referenced_columns(
+    specs: &[MeasureSpec],
+    ports: &BTreeMap<String, crate::rules::Port>,
+) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for name in referenced_signals(specs) {
+        match ports.get(&name) {
+            Some(port) => out.extend(port_columns(port)),
+            None => {
+                out.insert(name);
+            }
+        }
+    }
+    out
+}
+
+/// Appends a column for every declared port some measurement names and the waveform does not
+/// already carry under that name (#271): its instantaneous power,
+/// $p = V(\text{positive}, \text{negative}) \times I(\text{branch})$, negated when `i=` carried
+/// the minus -- the same product the rules engine reads, sample by sample.
+///
+/// A port whose columns are not all in the waveform gets no column, so the measurement naming
+/// it fails with the ordinary unknown-signal error rather than with a power made from part of
+/// the product.
+pub fn add_port_columns(
+    specs: &[MeasureSpec],
+    ports: &BTreeMap<String, crate::rules::Port>,
+    headers: &mut Vec<String>,
+    rows: &mut [Vec<f64>],
+) {
+    for name in referenced_signals(specs) {
+        let Some(port) = ports.get(&name) else {
+            continue;
+        };
+        if headers.contains(&name) {
+            continue;
+        }
+        let index = |column: String| headers.iter().position(|h| *h == column);
+        let node = |n: &str| -> Option<Option<usize>> {
+            if n == "0" {
+                Some(None)
+            } else {
+                index(format!("V({n})")).map(Some)
+            }
+        };
+        let (Some(positive), Some(negative), Some(current)) = (
+            node(&port.positive),
+            node(&port.negative),
+            index(format!("I({})", port.branch)),
+        ) else {
+            continue;
+        };
+        let sign = if port.negate { -1.0 } else { 1.0 };
+        for row in rows.iter_mut() {
+            let v = positive.map_or(0.0, |i| row[i]) - negative.map_or(0.0, |i| row[i]);
+            let power = v * sign * row[current];
+            row.push(power);
+        }
+        headers.push(name);
+    }
 }
 
 /// Scans `source` for `kind=measure` `BlockInstance` lines, returning `(source with those exact
@@ -468,11 +556,16 @@ fn parse_measure_spec(
                 norm,
             }
         }
+        "efficiency" => MeasureKind::Efficiency {
+            input: get_str(fields, "in").map_err(ctx)?,
+            output: get_str(fields, "out").map_err(ctx)?,
+            window: window(fields, "").map_err(ctx)?,
+        },
         other => {
             return Err(ctx(format!(
                 "unknown measurement 'type' value '{other}' (expected one of: max, min, max_at, \
                  min_at, pp, avg, rms, integ, deriv, find, when, trig_targ, freq, on_time, \
-                 off_time, four, err1, err2, error)"
+                 off_time, four, err1, err2, error, efficiency)"
             )))
         }
     };
@@ -691,6 +784,22 @@ fn evaluate_one(
         MeasureKind::Avg { out, window } => {
             let s = samples_of(headers, rows, out)?;
             vec![(name.clone(), avg(&s, window).map_err(wrap)?)]
+        }
+        MeasureKind::Efficiency {
+            input,
+            output,
+            window,
+        } => {
+            let p_in = avg(&samples_of(headers, rows, input)?, window).map_err(wrap)?;
+            let p_out = avg(&samples_of(headers, rows, output)?, window).map_err(wrap)?;
+            if p_in == 0.0 || !p_in.is_finite() {
+                return Err(format!(
+                    "line {}: measurement '{name}': the average of '{input}' over the window is \
+                     {p_in}, so there is no ratio to report",
+                    spec.line
+                ));
+            }
+            vec![(name.clone(), p_out / p_in)]
         }
         MeasureKind::Rms { out, window } => {
             let s = samples_of(headers, rows, out)?;

@@ -2229,3 +2229,121 @@ fn every_line_of_the_log_says_which_shape_it_is() {
     }
     assert!(summaries[0].contains("\"entries\":"), "{}", summaries[0]);
 }
+
+/// Trapezoidal average of `f(row)` over `[from, to]`, from the CSV the run printed -- the hand
+/// computation a port measurement has to agree with.
+fn csv_average(csv: &str, from: f64, to: f64, f: impl Fn(&[f64], &[&str]) -> f64) -> f64 {
+    let mut lines = csv.lines();
+    let headers: Vec<&str> = lines.next().unwrap().split(',').collect();
+    let points: Vec<(f64, f64)> = lines
+        .map(|l| {
+            l.split(',')
+                .map(|v| v.parse::<f64>().unwrap())
+                .collect::<Vec<_>>()
+        })
+        .filter(|row| row[0] >= from && row[0] <= to)
+        .map(|row| (row[0], f(&row, &headers)))
+        .collect();
+    let area: f64 = points
+        .windows(2)
+        .map(|w| (w[1].0 - w[0].0) * (w[0].1 + w[1].1) / 2.0)
+        .sum();
+    area / (points.last().unwrap().0 - points[0].0)
+}
+
+/// #271: a declared port is a power a `kind=measure` can name, and `type=efficiency` reports
+/// the ratio of two of them, so a run's input power, output power and efficiency are numbers in
+/// the log without a `phys2sig`/`product` chain per port.
+#[test]
+fn a_port_is_measurable_and_efficiency_is_a_measurement() {
+    let deck = format!(
+        "{BUCK_WITH_PORTS}\
+         PIN_AVG kind=measure type=avg out=P_IN from=2m to=4m\n\
+         POUT_AVG kind=measure type=avg out=P_OUT from=2m to=4m\n\
+         ETA_M kind=measure type=efficiency in=P_IN out=P_OUT from=2m to=4m\n"
+    );
+    let path = write("port-measure.cir", &deck);
+    let out = run(&[
+        path.to_str().unwrap(),
+        "--mode",
+        "transient",
+        "--tfinal",
+        "4e-3",
+        "--dt",
+        "2e-7",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let csv = String::from_utf8_lossy(&out.stdout).into_owned();
+    // The port is not written as a column: the output is the deck's own, as before.
+    assert!(!csv.lines().next().unwrap().contains("P_IN"), "{csv}");
+
+    let log = fs::read_to_string(path.with_extension("log")).unwrap();
+    let value = |name: &str| -> f64 {
+        log.lines()
+            .find_map(|l| l.strip_prefix(&format!("{name} = ")))
+            .unwrap_or_else(|| panic!("no {name} in\n{log}"))
+            .parse()
+            .unwrap()
+    };
+    let col = |row: &[f64], headers: &[&str], name: &str| {
+        row[headers.iter().position(|h| *h == name).unwrap()]
+    };
+    let p_in = csv_average(&csv, 2e-3, 4e-3, |r, h| {
+        col(r, h, "V(in)") * -col(r, h, "I(VIN)")
+    });
+    let p_out = csv_average(&csv, 2e-3, 4e-3, |r, h| {
+        col(r, h, "V(out)") * col(r, h, "I(VSENSE)")
+    });
+    // The hand computation reads the printed (rounded) CSV and starts at the first sample inside
+    // the window rather than at its edge, so agreement is to the integration rule's error.
+    let close = |a: f64, b: f64| ((a - b) / b).abs() < 1e-4;
+    assert!(
+        close(value("PIN_AVG"), p_in),
+        "{} vs {p_in}",
+        value("PIN_AVG")
+    );
+    assert!(
+        close(value("POUT_AVG"), p_out),
+        "{} vs {p_out}",
+        value("POUT_AVG")
+    );
+    assert!(
+        close(value("ETA_M"), p_out / p_in),
+        "{} vs {}",
+        value("ETA_M"),
+        p_out / p_in
+    );
+    assert!(value("ETA_M") > 0.5 && value("ETA_M") < 1.0, "{log}");
+}
+
+#[test]
+fn an_efficiency_over_a_window_with_no_input_power_says_so() {
+    let deck = "VIN in 0 0\nR1 in 0 1\nVSENSE in load 0\nR2 load 0 1\n\
+                P_IN kind=port v=(in,0) i=-VIN\nP_OUT kind=port v=(in,0) i=VSENSE\n\
+                ETA_M kind=measure type=efficiency in=P_IN out=P_OUT\n";
+    let path = write("port-measure-zero.cir", deck);
+    let out = run(&[
+        path.to_str().unwrap(),
+        "--mode",
+        "transient",
+        "--tfinal",
+        "2e-6",
+        "--dt",
+        "1e-6",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let log = fs::read_to_string(path.with_extension("log")).unwrap();
+    assert!(
+        log.contains("measurement 'ETA_M' failed:")
+            && log.contains("so there is no ratio to report"),
+        "{log}"
+    );
+}

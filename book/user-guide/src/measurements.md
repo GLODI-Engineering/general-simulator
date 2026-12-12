@@ -21,29 +21,28 @@ mirroring ngspice/Xyce's own option names (`TRIG`/`TARG`/`VAL`/`AT`/`FROM`/`TO`/
 
 Every measurement reads one or more already-resolved trace columns by name — exactly the column
 names `--format csv`/`--format raw` already print (see
-[Reading the output](reading-output.md)): `V(<node>)` for a node voltage, or a declared block's
-own name (`SIG`, `PID1`, `PWM1_ON`, `MYBLOCK[0]` for a vector element, ...) for a block output.
-There is no other way to name a signal in a `kind=measure` line — in particular, no bare node
-name, and **no `I(branch)` support yet**.
+[Reading the output](reading-output.md)): `V(<node>)` for a node voltage, `I(<element>)` for a
+branch current the solver solves for (a `V`, `L`, `E` or `H`), or a declared block's own name
+(`SIG`, `PID1`, `PWM1_ON`, `MYBLOCK[0]` for a vector element, ...) for a block output. There is no
+bare node name.
 
-That last one needs stating precisely, because it is easy to misread. The *trace* does carry
-branch-current columns — `I(V1)`, `I(L1)` and so on, one per branch current the topology
-requires, exactly as [Reading the output](reading-output.md) describes. What is missing is
-`kind=measure`'s ability to *name* one in `out=`; a current measurement can be added the same
-way once a concrete need for it comes up.
-
-### Measuring a current today
-
-Route it through a `phys2sig` converter, which can read a branch by name, and measure the
-converter's own output column:
+One more name is accepted that is not a column: a declared
+[port](ports-and-efficiency.md). Its value is the port's instantaneous power,
+$p = V(\text{positive}, \text{negative}) \times I(\text{branch})$, computed from the run's own
+columns sample by sample after the run, so it carries no one-step lag:
 
 ```
-PI    kind=phys2sig branch=VIN
-P_AVG kind=measure  type=avg out=PI
+P_IN     kind=port    v=(in,0)  i=-VIN
+P_OUT    kind=port    v=(out,0) i=VSENSE
+PIN_AVG  kind=measure type=avg out=P_IN  from=2m to=4m
+POUT_AVG kind=measure type=avg out=P_OUT from=2m to=4m
+ETA      kind=measure type=efficiency in=P_IN out=P_OUT from=2m to=4m
 ```
 
-`out=` takes one column name and not an expression, so a *product* of two physical quantities —
-instantaneous power, say — needs the product formed in the netlist as well:
+A port is not written to the output; it is a name measurements and rules can read.
+
+`out=` takes one name and not an expression. A product of two quantities other than a port's —
+or a power at a place no port is declared — needs the product formed in the netlist:
 
 ```
 PV    kind=phys2sig node=in
@@ -52,7 +51,9 @@ PWR   kind=product  inputs=PV,PI
 E_SRC kind=measure  type=integ out=PWR from=0 to=0.02
 ```
 
-This is the pattern to reach for whenever a measurement's input is not already a single column.
+A block output is evaluated with a one-step lag, so this product trails the solved values by one
+step; [Ports and efficiency](ports-and-efficiency.md#ports-are-not-sugar-for-a-product-block)
+measures the difference.
 
 ## The measurement window: `from=`/`to=`/`td=`
 
@@ -293,6 +294,20 @@ this measurement's scope today).
 
 **Worked example** (`err.cir`, a constant `+3` offset between `out` and `ref` at every instant):
 `l1 = l2 = infnorm = 3` exactly (a constant-offset difference makes all three norms coincide).
+
+### `efficiency`
+
+```text
+ETA kind=measure type=efficiency in=P_IN out=P_OUT from=2m to=4m
+```
+
+$$\eta = \frac{\overline{p_\text{out}}}{\overline{p_\text{in}}}$$
+
+The ratio of the averages of `out` and `in` over the window, each averaged as `type=avg` does.
+`in`/`out` are usually [ports](ports-and-efficiency.md), but any two names work. An input that
+averages to zero over the window has no ratio, and the measurement fails saying so. It is the
+quantity the `type=efficiency` rule bounds, reported as a number; the same caution about stored
+energy applies, so choose a window long compared with the slowest energy-storage cycle.
 
 ## What's not supported
 

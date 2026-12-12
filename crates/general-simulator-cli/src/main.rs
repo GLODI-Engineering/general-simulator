@@ -1347,7 +1347,12 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
     // the CSV a downstream tool parses, and never mixes them with unrelated stderr diagnostics
     // either.
     if !measurements.is_empty() {
-        write_measurements_log(&measurements, &waveform, &default_log_path(netlist_path))?;
+        write_measurements_log(
+            &measurements,
+            &declared_ports,
+            &waveform,
+            &default_log_path(netlist_path),
+        )?;
     }
 
     Ok(exit::OK)
@@ -1597,7 +1602,9 @@ fn run_transient_streamed(
         }
     }
 
-    let referenced = measure::referenced_signals(measurements);
+    // A declared port a measurement names is computed from its node voltages and branch current
+    // after the run (#271), so those are the columns kept.
+    let referenced = measure::referenced_columns(measurements, declared_ports);
     // (name -> (ts, vs)), one entry per column any measurement spec actually names -- the only
     // per-row history this function keeps beyond the current row, and only for these columns.
     let mut measured: BTreeMap<String, (Vec<f64>, Vec<f64>)> = referenced
@@ -2183,7 +2190,12 @@ fn run_transient_streamed(
             headers: shadow_headers,
             rows: shadow_rows,
         };
-        write_measurements_log(measurements, &shadow, &default_log_path(netlist_path))?;
+        write_measurements_log(
+            measurements,
+            declared_ports,
+            &shadow,
+            &default_log_path(netlist_path),
+        )?;
     }
 
     // The run itself succeeded in every case that reaches here, including a rule stop: the
@@ -2249,13 +2261,27 @@ fn print_csv(waveform: &Waveform) {
 /// a `.log` file at all.
 fn write_measurements_log(
     measurements: &[measure::MeasureSpec],
+    ports: &BTreeMap<String, rules::Port>,
     waveform: &Waveform,
     log_path: &Path,
 ) -> Result<(), UsageError> {
     let file = fs::File::create(log_path)
         .map_err(|e| io_failure("creating measurement log", log_path, e))?;
     let mut writer = BufWriter::new(file);
-    let results = measure::evaluate_all(measurements, &waveform.headers, &waveform.rows);
+    // A declared port is a power a measurement can name (#271): its column is the product the
+    // rules engine reads, added here rather than written to the output.
+    // Copied only when a measurement names one, so a deck without ports pays nothing.
+    let names_a_port = measure::referenced_signals(measurements)
+        .iter()
+        .any(|name| ports.contains_key(name));
+    let results = if names_a_port {
+        let mut headers = waveform.headers.clone();
+        let mut rows = waveform.rows.clone();
+        measure::add_port_columns(measurements, ports, &mut headers, &mut rows);
+        measure::evaluate_all(measurements, &headers, &rows)
+    } else {
+        measure::evaluate_all(measurements, &waveform.headers, &waveform.rows)
+    };
     for (name, result) in results {
         match result {
             Ok(values) => {
