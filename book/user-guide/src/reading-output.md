@@ -120,7 +120,9 @@ IC_RMS  kind=measure type=rms out=I(C1)  from=1.6m to=2m
 ISW_RMS kind=measure type=rms out=I(DSW) from=1.6m to=2m
 ```
 
-A `kind=rule` and a `kind=port` cannot name them yet: they read only the solved unknowns.
+A `kind=rule` card, a current rating and a `kind=port` read them too, on every step, written or
+not, and with `--currents branches` as well. See [Rules and ratings](rules-and-ratings.md) and
+[Ports and efficiency](ports-and-efficiency.md).
 
 ## `NaN` / missing columns
 

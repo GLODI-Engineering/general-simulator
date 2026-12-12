@@ -30,16 +30,20 @@ P_OUT kind=port v=(out,0) i=VSENSE
 ```
 
 A **port** is a boundary with a voltage across it and a current through it. `v=(p,n)` is the node
-pair the voltage is measured across, where `0` is ground. `i=` names the element whose branch
-current is the port's current — one the solver actually solves a current for, which means a `V`,
-`L`, `E` or `H`. To put a port anywhere else, put a zero-volt source in series and name that:
+pair the voltage is measured across, where `0` is ground. `i=` names the element whose current
+is the port's current. That can be a branch (`V`, `L`, `E`, `H`), or any element whose current the
+run computes (a resistor, capacitor, diode, ideal switch, current source, or `G` or `F` source;
+see [Element currents](reading-output.md#element-currents)). So an output port can name the load
+itself:
 
 ```text
-VSENSE out load 0
-R1 load 0 5
+R1 out 0 5
+P_OUT kind=port v=(out,0) i=R1
 ```
 
-A zero-volt source changes nothing about the circuit and gives the solver a branch to report.
+The current is the element's own, from its first terminal to its second. That is the same
+direction a zero-volt sense source in series would report, and the port is the same as one
+declared on such a source.
 
 Once declared, a port's name **is** a quantity, so every existing rule type can watch it. A
 power limit is an ordinary `type=above` card:
