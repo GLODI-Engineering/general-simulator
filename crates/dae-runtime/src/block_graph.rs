@@ -2736,7 +2736,11 @@ where
         let Some(&idx) = block_names.get(sym.as_str()) else {
             continue;
         };
-        let expected = match name.chars().next() {
+        // The device letter of the source's own name, not of its path: inside a `.subckt` the
+        // flattened name is `X1.Vs`, whose first letter is the instance's `X` (#264). The last
+        // segment is the card's own name.
+        let device = name.rsplit('.').next().unwrap_or(name);
+        let expected = match device.chars().next() {
             Some('V') | Some('v') => (
                 BlockKind::Sig2Phys {
                     domain: PhysicalDomain::Voltage,
