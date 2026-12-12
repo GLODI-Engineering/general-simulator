@@ -165,6 +165,11 @@
       "stage": "solve",
       "summary": "An octfunc block's function file is missing."
     },
+    "oct-function-name-differs": {
+      "severity": "warning",
+      "stage": "solve",
+      "summary": "An octfunc block names one function and its file defines another, which Octave runs under the file's name."
+    },
     "oct-function-resolves-to-another-file": {
       "severity": "error",
       "stage": "solve",
@@ -321,6 +326,7 @@
         "oct-block-missing-required-file",
         "oct-block-requires-next-sample-hit-for-variable-sample-time",
         "oct-function-file-missing",
+        "oct-function-name-differs",
         "oct-function-resolves-to-another-file",
         "octave",
         "py-block",

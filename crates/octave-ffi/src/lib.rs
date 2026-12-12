@@ -382,6 +382,37 @@ fn parse_output_lines(
 /// Escapes `s` for embedding inside a single-quoted Octave string literal (`'...'`) -- Octave's
 /// own escape convention for a literal single quote inside a single-quoted string is to double
 /// it (`''`), the same convention SQL and several other languages use.
+/// The name of the function a `.m` file defines: its first function, which is the one Octave
+/// runs when the file is called by its name. `None` for a script file, whose first statement is
+/// not `function`, and for a file this cannot read that way.
+///
+/// Octave calls a function file by its **file** name and runs the first function in it under
+/// that name, whatever the `function` line says. So `function=foo` with `foo.m` defining
+/// `function y = bar(u)` runs `bar`'s body and says nothing (#276): this is what lets the caller
+/// say so. Comment lines (`%`, `#`) and blank lines before the `function` line are skipped;
+/// `function`, `function name`, `function y = name(...)` and `function [a, b] = name(...)` are
+/// read.
+pub fn defined_function_name(source: &str) -> Option<String> {
+    let line = source
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('%') && !l.starts_with('#'))?;
+    let rest = line.strip_prefix("function")?;
+    if !rest.starts_with(|c: char| c.is_whitespace() || c == '[') {
+        return None;
+    }
+    let after_outputs = match rest.find('=') {
+        Some(i) if !rest[..i].contains('(') => &rest[i + 1..],
+        _ => rest,
+    };
+    let name: String = after_outputs
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
 fn escape_octave_single_quoted(s: &str) -> String {
     s.replace('\'', "''")
 }
@@ -595,6 +626,30 @@ impl OctaveSession {
         self.write_and_flush(&script)?;
         let lines = read_until_marker(&mut self.stdout, call_id, &self.stderr_rx)?;
         Ok(lines.join("\n").trim().to_string())
+    }
+
+    /// How many parameters `function` declares -- `nargin('<function>')` -- or `None` when
+    /// Octave cannot say (the name resolves to nothing) or the function takes a variable number
+    /// (`varargin`, for which Octave answers a negative count).
+    ///
+    /// Asked only after a call has failed, so that the failure can say how many inputs the block
+    /// wires against how many the function takes (#276); never on the hot path.
+    pub fn nargin(&mut self, function: &str) -> Result<Option<usize>, OctaveError> {
+        let call_id = self.next_call_id;
+        self.next_call_id += 1;
+        let escaped = escape_octave_single_quoted(function);
+        let script = format!(
+            "try\n  disp(nargin('{escaped}'));\ncatch\n  disp('none');\nend\n\
+             printf(\"@@GS_OCT_{call_id}@@\\n\");\nfflush(stdout);\n"
+        );
+        self.write_and_flush(&script)?;
+        let lines = read_until_marker(&mut self.stdout, call_id, &self.stderr_rx)?;
+        Ok(lines
+            .join("\n")
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .and_then(|n| usize::try_from(n).ok()))
     }
 
     /// Calls `function`, an Octave function already on this session's own path (see
@@ -1010,5 +1065,45 @@ impl Drop for OctaveSession {
         // that's going away regardless.
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod defined_function_name_tests {
+    use super::defined_function_name;
+
+    #[test]
+    fn reads_the_name_in_every_form_of_the_function_line() {
+        assert_eq!(
+            defined_function_name("function y = bar(u)\n  y = u;\nend\n").as_deref(),
+            Some("bar")
+        );
+        assert_eq!(
+            defined_function_name("function [a, b] = two(u, v)\n").as_deref(),
+            Some("two")
+        );
+        assert_eq!(
+            defined_function_name("function noargs\n").as_deref(),
+            Some("noargs")
+        );
+        assert_eq!(
+            defined_function_name("function out=f_2(x)\n").as_deref(),
+            Some("f_2")
+        );
+    }
+
+    #[test]
+    fn skips_leading_comments_and_blank_lines() {
+        let source = "% a gain block\n# by someone\n\nfunction y = dbl(u)\n";
+        assert_eq!(defined_function_name(source).as_deref(), Some("dbl"));
+    }
+
+    #[test]
+    fn a_script_file_defines_no_function() {
+        assert_eq!(
+            defined_function_name("x = 1;\nfunction y = later(u)\n"),
+            None
+        );
+        assert_eq!(defined_function_name("functionality = 3;\n"), None);
     }
 }

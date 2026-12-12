@@ -1862,6 +1862,21 @@ fn run_transient_streamed(
                 notes.push(note);
                 continue;
             }
+            // The runtime saying an `octfunc` block names one function and its file defines
+            // another (#276): a diagnostic about the run, like the one above.
+            if report.name == dae_runtime::OCT_FUNCTION_NAME_DIFFERS
+                && blocks
+                    .iter()
+                    .any(|b| b.name == report.block && matches!(b.kind, BlockKind::OctFunc { .. }))
+            {
+                let note = diagnostic::Diagnostic::oct_function_name_differs(
+                    &report.block,
+                    &report.message,
+                );
+                eprintln!("warning: {}", note.message);
+                notes.push(note);
+                continue;
+            }
             // The one report no block made: the runtime saying a block's period is below the
             // step (#183). A diagnostic about the run, not a rule finding, so it is not an event,
             // does not reach `--fail-on` and does not change the exit code -- the block ran on

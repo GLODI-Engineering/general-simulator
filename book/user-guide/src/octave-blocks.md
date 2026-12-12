@@ -142,6 +142,26 @@ Every input must be a scalar (`SignalValue::Scalar`) — there is no vector-inpu
 support for `kind=octfunc`, since there's no natural Octave-literal spelling for an arbitrary
 vector argument worth the added protocol complexity (see "The call protocol" below).
 
+### When the function and the block disagree
+
+Octave calls a function file by its **file** name and runs the first function in it under that
+name, whatever its `function` line says. So `function=foo` with a `foo.m` that starts
+`function y = bar(u)` runs `bar`'s body. The run goes on, and says so once, before the first
+step, with an `oct-function-name-differs` warning:
+
+```text
+warning: block `F` names the function `foo`, and ./foo.m defines `bar`; Octave runs the file's function under the file's name, so `bar` is what runs
+```
+
+A function that takes a different number of parameters from the inputs the block wires fails
+with Octave's own error, prefixed with both counts:
+
+```text
+error: Octave(Runtime): Octave raised in ./two.m: block `F` wires 1 input(s); `two` takes 2. 'v' undefined near line 2, column 11 -- at t = 1 us, step 0
+```
+
+A function declared with `varargin` takes any number, and gets no prefix.
+
 ## `kind=octblock`: stateful blocks — `path=` names a directory, not a file
 
 ### The Octave-side contract, summarized

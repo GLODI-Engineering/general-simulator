@@ -46,7 +46,7 @@ pub use block_graph::{
     CheckpointControl, CheckpointSink, CompletedRun, ConstValue, FileSourceWindow, GainValue,
     GateBinding, Indicators, Phys2SigTarget, PhysicalDomain, PidClamp, SampleTimeSpec, Signal,
     SignalValue, TransientCallbacks, TransientRun, TransientWithBlocksStep, WaveAfter, WaveInterp,
-    ADAPTIVE_STEP_HARD_CAP, SAMPLE_PERIOD_BELOW_STEP,
+    ADAPTIVE_STEP_HARD_CAP, OCT_FUNCTION_NAME_DIFFERS, SAMPLE_PERIOD_BELOW_STEP,
 };
 // The entry points #189 replaced with `run_transient`, kept one release so a caller has time to
 // move. Re-exported under `allow(deprecated)` so the re-export itself does not warn; a use of

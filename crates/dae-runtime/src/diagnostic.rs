@@ -203,6 +203,7 @@ pub const REGISTRY: &[CodeSpec] = {
     spec("oct-block-missing-required-file", SOLVE, E, "An Octave block's required function file is missing."),
     spec("oct-block-requires-next-sample-hit-for-variable-sample-time", SOLVE, E, "An Octave block with ts=variable provides no next-sample-hit function."),
     spec("oct-function-file-missing", SOLVE, E, "An octfunc block's function file is missing."),
+    spec("oct-function-name-differs", SOLVE, W, "An octfunc block names one function and its file defines another, which Octave runs under the file's name."),
     spec("oct-function-resolves-to-another-file", SOLVE, E, "An octfunc block's function name resolves to a different file from the one named."),
     spec("octave", SOLVE, E, "The Octave interpreter failed while running a block."),
     spec("parse", PARSE, E, "The netlist, or a card in it, could not be parsed."),
@@ -505,6 +506,31 @@ impl Diagnostic {
         }
     }
 
+    /// The record for an `octfunc` block whose `function=` differs from the function its file
+    /// defines (#276): code `oct-function-name-differs`, severity `warning`.
+    ///
+    /// Octave calls a function file by its file name and runs the first function in it under
+    /// that name, so the block runs the function the file defines. Not refused: the run is
+    /// what the file says. Said once, before the first step. `message` is the runtime's own
+    /// report, verbatim.
+    pub fn oct_function_name_differs(block: &str, message: &str) -> Diagnostic {
+        let known = oct_function_name_differs_known(block);
+        Diagnostic {
+            record: record_tag(),
+            stage: known.stage,
+            code: known.code.to_string(),
+            severity: known.severity,
+            at: Some(known.at),
+            when: None,
+            fields: known.fields,
+            message: message.to_string(),
+            hint: Some(
+                "Make `function=` and the file's `function` line name the same function"
+                    .to_string(),
+            ),
+        }
+    }
+
     /// The record for a build record `expect=` asked to be checked and that could not be read
     /// (#155): code `c-script-build-record-unreadable`, severity `warning`.
     ///
@@ -775,6 +801,12 @@ fn c_script_build_record_unreadable_known(block: &str) -> Known {
         at_element(block),
         no_fields(),
     )
+}
+
+/// [`Diagnostic::oct_function_name_differs`]'s answer: not a [`DaeError`], so its own mapper,
+/// listed in `scripts/check_diagnostic_codes.py`'s `MAPPERS`.
+fn oct_function_name_differs_known(block: &str) -> Known {
+    known("oct-function-name-differs", at_element(block), no_fields())
 }
 
 /// [`Diagnostic::sample_period_below_step`]'s answer: its own mapper rather than an arm of
