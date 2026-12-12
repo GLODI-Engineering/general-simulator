@@ -453,6 +453,17 @@ not part of the solution, so nothing else examines it, and next step it reaches 
 through a gate or a source value. `sqrt` of a negative, `inv` of zero and `ln` of zero all
 produce one, and none of them refuses.
 
+When that block output drives the circuit, through a `kind=sig2phys` converter feeding a source
+value or a gate, it is caught before the circuit is solved with it, rather than after the solve
+has turned it into a non-finite state:
+
+```text
+error: NonFiniteDrive: 'BAD' is not a finite number, and it drives the circuit through the converter `VDRV`, so the run was stopped before solving with it -- at t = 500 us, step 499. Look at what `BAD` computes at this instant: ...
+```
+
+Its record is the same `non-finite-block-output` diagnostic, with `fields.converter` naming the
+converter, and the run exits **4**.
+
 A non-finite block output leaves a record on the event stream too, whether or not the deck has
 a `kind=rule` card: one `non-finite-block-output` diagnostic, naming the block in
 `where.element`, the step and instant in `when`, and the output column in `fields.output`. That

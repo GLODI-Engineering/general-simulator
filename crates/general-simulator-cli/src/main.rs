@@ -433,9 +433,11 @@ impl Failure {
             notes: Vec::new(),
             events,
             code: match error.unlocated() {
-                DaeError::NonFiniteState { .. } | DaeError::NonFiniteMatrix { .. } => {
-                    exit::NOT_FINITE
-                }
+                // A non-finite drive is the same failure as a non-finite block output the CLI
+                // finds itself, which exits 4: it is only found earlier (#273).
+                DaeError::NonFiniteState { .. }
+                | DaeError::NonFiniteMatrix { .. }
+                | DaeError::NonFiniteDrive { .. } => exit::NOT_FINITE,
                 _ => 1,
             },
         }

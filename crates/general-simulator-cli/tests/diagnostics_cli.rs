@@ -480,6 +480,31 @@ fn a_non_finite_block_output_leaves_the_same_record_with_a_rule_card() {
     assert_is_the_non_finite_output_record(&records, &stderr);
 }
 
+/// #273: the same late `NaN`, now driving a voltage source through `sig2phys`. It used to reach
+/// the matrix and stop the run as `non-finite-state`, whose sentence blames "a source or a gain"
+/// for overflowing the solve. It is the block's value, and is now reported as that block's,
+/// before the solve, with the converter that carried it.
+#[test]
+fn a_non_finite_block_output_that_drives_the_circuit_is_blamed_on_the_block() {
+    let deck = "V1 a 0 VDRV\nR1 a 0 1k\nT kind=time\nLIM kind=const value=4.995e-4\n\
+                GAP kind=sum inputs=LIM,T signs=1,-1\nBAD kind=sqrt in=GAP\n\
+                VDRV kind=sig2phys domain=voltage in=BAD\n";
+    let (records, stderr) = non_finite_output_run(deck, "late_nan_drive");
+    assert_is_the_non_finite_output_record(&records, &stderr);
+    assert_eq!(
+        records[0]["fields"]["converter"], "VDRV",
+        "{:#}",
+        records[0]
+    );
+    assert!(
+        stderr.contains(
+            "'BAD' is not a finite number, and it drives the circuit through the converter `VDRV`"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("a source or a gain"), "{stderr}");
+}
+
 /// #194: a netlist with a syntax error on line 4 leaves a `parse` record whose
 /// `where.netlist_line` is 4. Read from the record, never from stderr, and with a `kind=measure`
 /// line above the error, whose blanking must not move the numbering.

@@ -1290,7 +1290,19 @@ fn evaluate_blocks(
                 SignalValue::Scalar(phys2sig_value(target, point_prev))
             }
             (BlockKind::Sig2Phys { .. }, _) => {
-                SignalValue::Scalar(require_all_scalar(&block.name, &input_vals)?[0])
+                let value = require_all_scalar(&block.name, &input_vals)?[0];
+                // Refused here, before the circuit sees it, so a non-finite drive is blamed on
+                // the block that computed it rather than on the solve (#273).
+                if !value.is_finite() {
+                    return Err(DaeError::NonFiniteDrive {
+                        converter: block.name.clone(),
+                        input: match &block.inputs[0] {
+                            Signal::Block(name) => name.clone(),
+                            Signal::BlockPrev(name) => format!("prev:{name}"),
+                        },
+                    });
+                }
+                SignalValue::Scalar(value)
             }
             (BlockKind::Pwc { points, repeat }, _) => {
                 let t_eval = periodic_time(t, points, *repeat);

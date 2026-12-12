@@ -752,6 +752,7 @@ pub fn variant_path(error: &DaeError) -> &'static str {
         DaeError::VectorSignalNotSupported { .. } => "VectorSignalNotSupported",
         DaeError::VectorSignalSizeMismatch { .. } => "VectorSignalSizeMismatch",
         DaeError::NonFiniteState { .. } => "NonFiniteState",
+        DaeError::NonFiniteDrive { .. } => "NonFiniteDrive",
         // The inner variant's own path. A step index is not a kind of failure, and the stderr
         // line a user has been reading since before #187 must not change because a failure now
         // knows when it happened.
@@ -1336,6 +1337,18 @@ fn dae_known(error: &DaeError) -> Known {
         // The unknowns by the deck's own names, and not their values: a `NaN` is not a JSON
         // number, and which of `NaN` or infinity it was says nothing a reader can act on that
         // the names do not (#199). The step, instant and switch set arrive through `AtStep`.
+        // The block output's own code: the cause is the block's value, not the solve (#273).
+        // `where.element` is the block that produced it, as for the CLI's own record of a
+        // non-finite output that feeds nothing physical; `fields.converter` adds which
+        // `sig2phys` carried it into the circuit.
+        DaeError::NonFiniteDrive { converter, input } => {
+            let block = input.strip_prefix("prev:").unwrap_or(input);
+            known(
+                "non-finite-block-output",
+                at_element(block),
+                fields([("output", json!(input)), ("converter", json!(converter))]),
+            )
+        }
         DaeError::NonFiniteState { unknowns } => known(
             "non-finite-state",
             nowhere(),
