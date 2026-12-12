@@ -86,6 +86,9 @@ if [ "$part" != python ]; then
   python3 scripts/generate-component-reference.py --check
   step "the block index is the parser's kinds"
   python3 scripts/generate-block-library.py --check
+  # Runs the release binary `cargo test --release` above has already built (#266).
+  step "the CLI reference is the help text"
+  python3 scripts/generate-cli-reference.py --check
 fi
 
 if [ "$part" != default ]; then
