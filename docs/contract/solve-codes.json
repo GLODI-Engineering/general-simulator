@@ -80,6 +80,11 @@
       "stage": "solve",
       "summary": "A block's state cannot be saved in a checkpoint."
     },
+    "diode-without-parameters": {
+      "severity": "error",
+      "stage": "solve",
+      "summary": "A D element has no kind=ideal_diode card naming it, so it has no piecewise-linear parameters."
+    },
     "duplicate-block-name": {
       "severity": "error",
       "stage": "solve",
@@ -233,7 +238,7 @@
     "unknown-diode-input": {
       "severity": "error",
       "stage": "solve",
-      "summary": "A diode in the netlist has no piecewise-linear parameters."
+      "summary": "A kind=ideal_diode card gives parameters for a device the netlist has no diode element for."
     },
     "unknown-flag": {
       "severity": "error",
@@ -312,6 +317,7 @@
         "checkpoint-deck-mismatch",
         "checkpoint-format",
         "checkpoint-unsupported-block",
+        "diode-without-parameters",
         "duplicate-block-name",
         "duty-out-of-range",
         "evaluate",

@@ -7466,7 +7466,7 @@ Where a code appears:
 - **On stderr**, as a line starting `error:` or `warning:` that carries the message and the hint, but not the code.
 - **In the editor**, before a run starts: the build and compile codes are gsim-core's, raised while a drawn sheet is turned into a netlist.
 
-This page lists all 115 codes: 52 raised by general-simulator (`docs/contract/solve-codes.json`) and 63 by gsim-core (`docs/contract/codes.json` at [`c92bab8`](https://github.com/GLODI-Engineering/gsim-core/blob/c92bab836e9ced612c11005d6df73913f7afabea/docs/contract/codes.json)). Both files are generated from their producers' code, and this page from them, by `scripts/generate-messages.py`. *What usually causes it* is written by hand, per code, in `book/user-guide/messages-causes.md`. A word in braces in a hint, such as `{candidates}`, is filled in from the failure's own values when the hint is shown.
+This page lists all 116 codes: 53 raised by general-simulator (`docs/contract/solve-codes.json`) and 63 by gsim-core (`docs/contract/codes.json` at [`c92bab8`](https://github.com/GLODI-Engineering/gsim-core/blob/c92bab836e9ced612c11005d6df73913f7afabea/docs/contract/codes.json)). Both files are generated from their producers' code, and this page from them, by `scripts/generate-messages.py`. *What usually causes it* is written by hand, per code, in `book/user-guide/messages-causes.md`. A word in braces in a hint, such as `{candidates}`, is filled in from the failure's own values when the hint is shown.
 
 ## Build: the sheet cannot be read as a document
 
@@ -8124,6 +8124,23 @@ saved: a `kind=cscript` whose library exports none of `cscript_state_size`, `csc
 and `cscript_state_read`, so its state is a C object only that library can lay out. Add the
 three functions, or run without a checkpoint. Nothing is written partially.
 
+### `diode-without-parameters`
+
+**error** · stage solve · raised by general-simulator
+
+A D element has no kind=ideal_diode card naming it, so it has no piecewise-linear parameters.
+
+**What usually causes it.** A `D` element has no `kind=ideal_diode` card naming it, so it has no piecewise-linear
+parameters. A `D` line carries only its two nodes; the parameters are on a separate card with
+the same name:
+
+```text
+D1 2 0 idealdiodemodel
+D1 kind=ideal_diode g_on=100 g_off=0 v_f=0.4 v_breakdown=-100 g_breakdown=0
+```
+
+The record names the element and its line. The run is refused before any step, in both modes.
+
 ### `duplicate-block-name`
 
 **error** · stage solve · raised by general-simulator
@@ -8153,8 +8170,7 @@ An expression in the netlist could not be evaluated.
 **What usually causes it.** An expression in the netlist could not be evaluated: it names a symbol that nothing defines (a
 misspelt `.param`, or a parameter whose own default reads an undefined name; the message follows
 the chain to the name to fix), it divides by zero, or it takes the square root of a negative
-number. A `D` element with no `kind=ideal_diode` parameters on its line reports this too, as a
-missing symbol named after the diode (`D1_Ioff`).
+number.
 
 ### `gate-target-not-sig2-voltage`
 
@@ -8404,10 +8420,13 @@ in the file does not matter.
 
 **error** · stage solve · raised by general-simulator
 
-A diode in the netlist has no piecewise-linear parameters.
+A kind=ideal_diode card gives parameters for a device the netlist has no diode element for.
 
-**What usually causes it.** A device declaration matches no element in the circuit: typically a `--devices` file naming a
-device the netlist does not have, or a `kind=ideal_diode` line written without its two nodes.
+**What usually causes it.** A `kind=ideal_diode` card gives parameters for a device the netlist has no `D` element for:
+usually a misspelt name, a `--devices` file naming a device the netlist does not have, or a
+diode element that was deleted while its card was kept. The record names the card and, when the
+card is in the netlist, its line. The opposite case, a diode with no card, is
+`diode-without-parameters`.
 
 ### `vector-signal-not-supported`
 

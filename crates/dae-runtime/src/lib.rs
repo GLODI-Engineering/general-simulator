@@ -41,7 +41,7 @@ mod step_control;
 mod topology;
 
 pub use block_graph::{
-    block_sample_period, clamped_indicator, file_source_windows,
+    block_sample_period, clamped_indicator, file_source_windows, reject_diode_declaration_mismatch,
     reject_sig2phys_wired_into_circuit, run_transient, BlockInstance, BlockKind, BlockReport,
     CheckpointControl, CheckpointSink, CompletedRun, ConstValue, FileSourceWindow, GainValue,
     GateBinding, Indicators, Phys2SigTarget, PhysicalDomain, PidClamp, SampleTimeSpec, Signal,
@@ -166,7 +166,18 @@ pub enum DaeError {
         unknown: String,
     },
     Lcp(LcpError),
-    UnknownDiodeInput(String),
+    /// A `kind=ideal_diode` card names a device the netlist has no `D` element for (#270).
+    /// `line` is the card's netlist line when the check that found it knew it.
+    UnknownDiodeInput {
+        name: String,
+        line: Option<usize>,
+    },
+    /// A `D` element with no `kind=ideal_diode` (or `kind=ideal_switch`) card naming it, so it
+    /// has no piecewise-linear parameters (#270). `line` is the element's netlist line.
+    DiodeWithoutParameters {
+        element: String,
+        line: Option<usize>,
+    },
     /// A [`block_graph::BlockInstance`]'s input, or a [`block_graph::GateBinding`], names a
     /// block that doesn't exist anywhere in the graph (a typo, or a genuinely undeclared name)
     /// — declaration *position* is no longer a possible cause: [`block_graph::topological_order`]
@@ -839,10 +850,16 @@ impl DaeError {
                      state it was solving from had already diverged"
                 ),
             },
-            DaeError::UnknownDiodeInput(name) => write!(
+            DaeError::UnknownDiodeInput { name, .. } => write!(
                 f,
-                "the netlist has a diode `{name}` with no piecewise-linear parameters supplied \
-                 for it"
+                "a `kind=ideal_diode` card gives parameters for `{name}`, and the netlist has no \
+                 diode element of that name"
+            ),
+            DaeError::DiodeWithoutParameters { element, .. } => write!(
+                f,
+                "diode `{element}` has no piecewise-linear parameters: add a card \
+                 `{element} kind=ideal_diode g_on=<S> g_off=<S> v_f=<V> v_breakdown=<V> \
+                 g_breakdown=<S>` naming it"
             ),
             DaeError::UnknownBlockInput(name) => write!(
                 f,
@@ -2250,7 +2267,9 @@ fn fold_and_solve_unlocated(
     } = caches
         .devices
         .get_or_build(system, statements, diodes)
-        .map_err(|topology::UnknownDiodeInput(name)| DaeError::UnknownDiodeInput(name))?;
+        .map_err(
+            |topology::UnknownDiodeInput(name)| DaeError::UnknownDiodeInput { name, line: None },
+        )?;
     // `probe::LOOKUP` still times index derivation, but it now times all of it rather than the
     // two `node_index` scans alone, and it is a hit on every fold but the first per system.
     // A run's `lookup=` is therefore what the whole table cost for the whole run.

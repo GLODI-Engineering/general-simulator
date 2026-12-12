@@ -635,3 +635,70 @@ fn a_dc_run_with_a_block_driven_source_is_refused_with_the_reason() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// Runs `deck` for two steps with an event stream; returns the diagnostic records and stderr.
+fn run_with_records(name: &str, deck: &str, mode: &str) -> (Vec<serde_json::Value>, String) {
+    let path = write(&format!("{name}.cir"), deck);
+    let events = scratch(&format!("{name}.jsonl"));
+    let _ = fs::remove_file(&events);
+    let mut args = vec![
+        path.to_str().unwrap().to_string(),
+        "--mode".into(),
+        mode.into(),
+        "--events".into(),
+        events.to_str().unwrap().to_string(),
+    ];
+    if mode == "transient" {
+        args.extend(["--tfinal", "2e-6", "--dt", "1e-6"].map(String::from));
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run(&args);
+    assert!(!out.status.success());
+    (
+        diagnostics(&events),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// #270: a `D` element with no `kind=ideal_diode` card is refused before any step, naming the
+/// element and its line, in both modes -- not as an unresolved `D1_Ioff` at the first step.
+#[test]
+fn a_diode_with_no_parameters_is_refused_naming_the_element_and_the_line() {
+    for mode in ["transient", "dc"] {
+        let (records, stderr) = run_with_records(
+            &format!("diode-no-params-{mode}"),
+            "V1 1 0 1\nR1 1 2 1k\nD1 2 0\n",
+            mode,
+        );
+        assert_eq!(records.len(), 1, "{mode}: {records:#?}");
+        let r = &records[0];
+        assert_eq!(r["code"], "diode-without-parameters", "{r:#}");
+        assert_eq!(r["where"]["element"], "D1", "{r:#}");
+        assert_eq!(r["where"]["netlist_line"], 3, "{r:#}");
+        assert!(r.get("when").is_none(), "refused before any step: {r:#}");
+        assert!(stderr.contains("kind=ideal_diode"), "{stderr}");
+        assert!(!stderr.contains("D1_Ioff"), "{stderr}");
+    }
+}
+
+/// #270: a `kind=ideal_diode` card naming no `D` element is `unknown-diode-input`, with the
+/// card's line, and its sentence says that case rather than the opposite one.
+#[test]
+fn diode_parameters_for_no_element_are_refused_naming_the_card_and_its_line() {
+    let deck = "V1 1 0 1\nR1 1 2 1k\nD1 2 0 idealdiodemodel\n\
+                D1 kind=ideal_diode g_breakdown=0 v_breakdown=-100 g_off=0 v_f=0.4 g_on=100\n\
+                D9 kind=ideal_diode g_breakdown=0 v_breakdown=-100 g_off=0 v_f=0.4 g_on=100\n";
+    let (records, stderr) = run_with_records("diode-params-no-element", deck, "transient");
+    assert_eq!(records.len(), 1, "{records:#?}");
+    let r = &records[0];
+    assert_eq!(r["code"], "unknown-diode-input", "{r:#}");
+    assert_eq!(r["where"]["element"], "D9", "{r:#}");
+    assert_eq!(r["where"]["netlist_line"], 5, "{r:#}");
+    assert!(
+        stderr.contains(
+            "a `kind=ideal_diode` card gives parameters for `D9`, and the netlist has no diode \
+             element of that name"
+        ),
+        "{stderr}"
+    );
+}

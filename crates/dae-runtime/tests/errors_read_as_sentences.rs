@@ -27,7 +27,14 @@ fn representative_errors() -> Vec<DaeError> {
         DaeError::Parse("unterminated .subckt".to_string().into()),
         DaeError::Io("broken pipe".to_string()),
         DaeError::StopRequested,
-        DaeError::UnknownDiodeInput("D1".to_string()),
+        DaeError::UnknownDiodeInput {
+            name: "D1".to_string(),
+            line: None,
+        },
+        DaeError::DiodeWithoutParameters {
+            element: "D1".to_string(),
+            line: Some(3),
+        },
         DaeError::UnknownBlockInput("CTRL".to_string()),
         DaeError::AlgebraicLoop {
             cycle: vec!["A".to_string(), "B".to_string(), "A".to_string()],

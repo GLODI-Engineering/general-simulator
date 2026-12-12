@@ -2266,6 +2266,58 @@ pub fn reject_sig2phys_wired_into_circuit(
     Ok(())
 }
 
+/// Refuses, before any step, a diode the netlist and its device cards disagree about (#270):
+///
+/// - a `D` element with no `kind=ideal_diode` or `kind=ideal_switch` card naming it has no
+///   piecewise-linear parameters, and used to reach the solver as an unresolved `<name>_Ioff`
+///   symbol ([`DaeError::DiodeWithoutParameters`]);
+/// - a `kind=ideal_diode` card naming no `D` element ([`DaeError::UnknownDiodeInput`]), which
+///   used to be found only at the first step, with no line.
+///
+/// Both carry the netlist line of the statement they are about. Names compare without case,
+/// as the netlist's do.
+pub fn reject_diode_declaration_mismatch<D, S>(
+    statements: &[general_spice_core::ast::Statement],
+    ideal_diodes: &BTreeMap<String, D>,
+    ideal_switches: &BTreeMap<String, S>,
+) -> Result<(), DaeError> {
+    use general_spice_core::ast::Statement;
+    let declared = |name: &str| {
+        ideal_diodes.keys().any(|k| k.eq_ignore_ascii_case(name))
+            || ideal_switches.keys().any(|k| k.eq_ignore_ascii_case(name))
+    };
+    let mut elements = Vec::new();
+    for statement in statements {
+        if let Statement::ElementInstance(element) = statement {
+            if element.device_letter == 'D' {
+                if !declared(&element.name) {
+                    return Err(DaeError::DiodeWithoutParameters {
+                        element: element.name.clone(),
+                        line: Some(element.span.start),
+                    });
+                }
+                elements.push(element.name.as_str());
+            }
+        }
+    }
+    for name in ideal_diodes.keys() {
+        if elements.iter().any(|e| e.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        let line = statements.iter().find_map(|statement| match statement {
+            Statement::BlockInstance(card) if card.name.eq_ignore_ascii_case(name) => {
+                Some(card.span.start)
+            }
+            _ => None,
+        });
+        return Err(DaeError::UnknownDiodeInput {
+            name: name.clone(),
+            line,
+        });
+    }
+    Ok(())
+}
+
 fn resolve_gates(
     gates: &BTreeMap<String, GateBinding>,
     outputs: &BTreeMap<String, SignalValue>,

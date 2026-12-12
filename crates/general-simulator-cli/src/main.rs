@@ -1125,6 +1125,13 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
         // where the library's other callers get it too, rather than only in this one call site.
         return Err(Failure::of(&e, diagnostics.clone()));
     }
+    // A diode with no parameters, or parameters for no diode (#270): both modes, before any
+    // step, with the line. The first used to fail at the first step as an unresolved `D1_Ioff`.
+    if let Err(e) =
+        dae_runtime::reject_diode_declaration_mismatch(&statements, &diodes, &ideal_switches)
+    {
+        return Err(Failure::of(&e, diagnostics.clone()));
+    }
 
     // What general-mna's build noticed and did not apply (#240): a `.param` nothing reads whose
     // value it could not parse, a `.NODESET` hint, a skipped element. The runtime builds the
