@@ -21,12 +21,13 @@ the commit will do, whatever it has checked out. To move the pin, set `GSIM_CORE
 gsim-core commit, rerun this script and commit both.
 
 **Severity, summary and hint of a gsim-core code.** Taken from `codes.json` when it exports
-them (gsim-core#249 adds them; `per_code_exports` reads the shapes that may land, so moving the
-pin is the only change needed). Until it does, the page shows no summary or hint, and the
-severity is `error` for every build and compile code, because gsim-core builds every such record with
-`severity: Severity::Error`; this script reads that line from `crates/gsim-core/src/
-diagnostic.rs` at the same revision and fails if it is no longer there, rather than go on
-saying it.
+them; `per_code_exports` reads the shapes that may land, so moving the pin is the only change
+needed. Since gsim-core#253 it exports hint templates, a `hints` map per stage with a list per
+code (one template per case). It exports no summary or severity yet, so the page shows none of
+the first, and `error` for every build and compile code, because gsim-core builds every such
+record with `severity: Severity::Error`; this script reads that line from
+`crates/gsim-core/src/diagnostic.rs` at the same revision and fails if it is no longer there,
+rather than go on saying it.
 
 `--check` writes nothing. It exits 1 when the committed page differs from the generated one,
 when the causes file has a section for a code no registry declares (an orphan, usually a code
@@ -43,8 +44,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SOLVE_CODES = REPO_ROOT / "docs" / "contract" / "solve-codes.json"
 GSIM_CORE = REPO_ROOT.parent / "gsim-core"
-# gsim-core master on 2026-12-12 (29b0e31, "docs: generated README numbers, ...").
-GSIM_CORE_REV = "29b0e3166d0a5ae758915ac0dec092990a79e636"
+# gsim-core master on 2026-12-12 (c92bab8, "feat(diagnostics): every code says what to do, from
+# one set of templates (#253)"), the first revision whose codes.json exports hints.
+GSIM_CORE_REV = "c92bab836e9ced612c11005d6df73913f7afabea"
 CAUSES = REPO_ROOT / "book" / "user-guide" / "messages-causes.md"
 OUT = REPO_ROOT / "book" / "user-guide" / "src" / "messages.md"
 
@@ -96,19 +98,35 @@ SEVERITIES = ("error", "warning")
 
 
 def exported_text(value, where):
-    """A hint or summary as gsim-core may export it: a string, a list of lines, or an object
-    holding one under `template`/`text`/`hint`/`summary`. `{placeholder}` fields of a template
-    are kept as written, since they name the values a real record fills in. None when absent."""
+    """A summary as gsim-core may export it: a string, or an object holding one under
+    `text`/`summary`. None when absent."""
     if value is None:
         return None
     if isinstance(value, str):
         return value.strip() or None
-    if isinstance(value, list) and all(isinstance(v, str) for v in value):
-        return " ".join(v.strip() for v in value).strip() or None
     if isinstance(value, dict):
-        for key in ("template", "text", "hint", "summary"):
+        for key in ("text", "summary"):
             if key in value:
                 return exported_text(value[key], where)
+    raise InputError(f"gsim-core codes.json: {where} is in a shape this page cannot read: "
+                     f"{json.dumps(value)[:120]}")
+
+
+def exported_hints(value, where):
+    """A code's hint templates, as a list: gsim-core#253 exports a list per code, one template
+    per case the code covers, and a record carries the one that applies. A single string or a
+    `{template: ...}` object is one template. `{name}` placeholders are kept as written: they
+    name the record's `fields` the real hint is filled from. None when absent."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = [value]
+    elif isinstance(value, dict) and ("template" in value or "templates" in value):
+        value = value.get("templates", value.get("template"))
+        return exported_hints(value, where)
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        hints = [v.strip() for v in value if v.strip()]
+        return hints or None
     raise InputError(f"gsim-core codes.json: {where} is in a shape this page cannot read: "
                      f"{json.dumps(value)[:120]}")
 
@@ -132,6 +150,8 @@ def per_code_exports(data):
             if value not in SEVERITIES:
                 raise InputError(f"gsim-core codes.json: {where} is {value!r}, not one of "
                                  f"{SEVERITIES}")
+        elif key == "hint":
+            value = exported_hints(value, where)
         else:
             value = exported_text(value, where)
         if value is not None:
@@ -280,7 +300,9 @@ def render(codes, n_engine, n_core):
         f"[`{GSIM_CORE_REV[:7]}`](https://github.com/GLODI-Engineering/gsim-core/blob/"
         f"{GSIM_CORE_REV}/docs/contract/codes.json)). Both files are generated from their "
         "producers' code, and this page from them, by `scripts/generate-messages.py`. *What "
-        "usually causes it* is written by hand, per code, in `book/user-guide/messages-causes.md`.",
+        "usually causes it* is written by hand, per code, in `book/user-guide/messages-causes.md`. "
+        "A word in braces in a hint, such as `{candidates}`, is filled in from the failure's own "
+        "values when the hint is shown.",
         "",
     ]
     for stage in STAGE_ORDER:
@@ -295,8 +317,14 @@ def render(codes, n_engine, n_core):
                     f"**{e['severity']}** · stage {stages} · raised by {e['producer']}", ""]
             if e["summary"]:
                 out += [e["summary"], ""]
-            if e["hint"]:
-                out += [f"**Hint:** {e['hint']}", ""]
+            hints = e["hint"]
+            if isinstance(hints, str):
+                hints = [hints]
+            if hints and len(hints) == 1:
+                out += [f"**Hint:** {hints[0]}", ""]
+            elif hints:
+                out += ["**Hints**, one per case; the record carries the one that applies:", ""]
+                out += [f"- {h}" for h in hints] + [""]
             if e["cause"]:
                 out += ["**What usually causes it.** " + e["cause"], ""]
     unknown = sorted(set(s for e in codes.values() for s in e["stages"]) - set(STAGE_ORDER))

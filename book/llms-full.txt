@@ -7373,7 +7373,7 @@ Where a code appears:
 - **On stderr**, as a line starting `error:` or `warning:` that carries the message and the hint, but not the code.
 - **In the editor**, before a run starts: the build and compile codes are gsim-core's, raised while a drawn sheet is turned into a netlist.
 
-This page lists all 114 codes: 51 raised by general-simulator (`docs/contract/solve-codes.json`) and 63 by gsim-core (`docs/contract/codes.json` at [`29b0e31`](https://github.com/GLODI-Engineering/gsim-core/blob/29b0e3166d0a5ae758915ac0dec092990a79e636/docs/contract/codes.json)). Both files are generated from their producers' code, and this page from them, by `scripts/generate-messages.py`. *What usually causes it* is written by hand, per code, in `book/user-guide/messages-causes.md`.
+This page lists all 114 codes: 51 raised by general-simulator (`docs/contract/solve-codes.json`) and 63 by gsim-core (`docs/contract/codes.json` at [`c92bab8`](https://github.com/GLODI-Engineering/gsim-core/blob/c92bab836e9ced612c11005d6df73913f7afabea/docs/contract/codes.json)). Both files are generated from their producers' code, and this page from them, by `scripts/generate-messages.py`. *What usually causes it* is written by hand, per code, in `book/user-guide/messages-causes.md`. A word in braces in a hint, such as `{candidates}`, is filled in from the failure's own values when the hint is shown.
 
 ## Build: the sheet cannot be read as a document
 
@@ -7381,69 +7381,110 @@ This page lists all 114 codes: 51 raised by general-simulator (`docs/contract/so
 
 **error** · stage build · raised by gsim-core
 
+**Hint:** Route through a converter, routing, hierarchy or annotation block.
+
 ### `cyclic-subckt-def`
 
 **error** · stage build · raised by gsim-core
+
+**Hint:** Break the loop: a definition cannot hold an instance of itself, directly or through another definition.
 
 ### `dangling`
 
 **error** · stage build · raised by gsim-core
 
+**Hint:** Add the block first, or correct the block id the wire names.
+
 ### `duplicate`
 
 **error** · stage build · raised by gsim-core
+
+**Hint:** Give one of the two blocks another id.
 
 ### `duplicate-bus-type`
 
 **error** · stage build, compile · raised by gsim-core
 
+**Hint:** Remove one of the two declarations, or rename one and the blocks that use it.
+
 ### `duplicate-param`
 
 **error** · stage build · raised by gsim-core
+
+**Hint:** Rename the new sheet parameter, or change the existing '{name}' instead of adding a second.
 
 ### `duplicate-subckt-def`
 
 **error** · stage build · raised by gsim-core
 
+**Hint:** Give the new subcircuit definition an id no other definition uses.
+
 ### `duplicate-wire`
 
 **error** · stage build · raised by gsim-core
+
+**Hint:** Give the new wire an id no other wire uses, or leave its id out and one is chosen.
 
 ### `invalid-block`
 
 **error** · stage build · raised by gsim-core
 
+**Hints**, one per case; the record carries the one that applies:
+
+- Give the block an id that starts with a letter and holds only letters, digits, '_' and '-'.
+- Use a type name as the component library spells it: lower case, dotted, for example 'passive.resistor'.
+- Set the rotation to 0, 90, 180 or 270.
+
 ### `invalid-subckt`
 
 **error** · stage build · raised by gsim-core
+
+**Hints**, one per case; the record carries the one that applies:
+
+- Give the definition an id that starts with a letter and holds only letters, digits, '_' and '-'.
+- Give the port one of the subcircuit port kinds the message lists.
 
 ### `port-dim-mismatch`
 
 **error** · stage build · raised by gsim-core
 
+**Hint:** Make both ends carry the same dimension: reshape the signal, or connect a port of the matching width.
+
 ### `port-fan-in-on-signal`
 
 **error** · stage build · raised by gsim-core
+
+**Hint:** Remove wire '{existing_wire}' or this one. To combine two signals, wire both into a block that sums or selects them.
 
 ### `port-kind-mismatch`
 
 **error** · stage build · raised by gsim-core
 
+**Hint:** Insert a converter, or correct the wire's kind.
+
 ### `port-reserved-kind`
 
 **error** · stage build · raised by gsim-core
+
+**Hint:** Use a port kind of the current schema version in place of '{kind}'.
 
 ### `unknown-block`
 
 **error** · stage build · raised by gsim-core
 
+**Hint:** Correct the block id, or add the block first.
+
 ### `unknown-subckt-def`
 
 **error** · stage build, compile · raised by gsim-core
 
+**Hint:** Add subcircuit definition '{def_ref}' to the sheet, or point the instance at one it has.
+
 ### `wrong-number-form`
 
 **error** · stage build · raised by gsim-core
+
+**Hint:** Write '{param}' in the form the component declares for it, for example a whole number for an integer parameter.
 
 ## Compile: the sheet cannot be turned into a netlist
 
@@ -7451,185 +7492,305 @@ This page lists all 114 codes: 51 raised by general-simulator (`docs/contract/so
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Give each routing.goto its own tag, or keep only one of {candidates}.
+
 ### `bad-code-build`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Correct {at} in the sheet's build plan.
 
 ### `bad-initial-condition`
 
 **error** · stage compile · raised by gsim-core
 
+**Hints**, one per case; the record carries the one that applies:
+
+- Remove one of the two.
+- Write simulation.initial_conditions as a list of entries.
+- Give the entry at index {index} of simulation.initial_conditions a 'kind'.
+- Change the entry at index {index} to kind 'node' or 'block', or remove it.
+- Correct the block id in the entry at index {index}, or remove the entry.
+- Give the node entry at index {index} a node name and a number.
+
 ### `bad-params`
 
 **error** · stage compile · raised by gsim-core
+
+**Hints**, one per case; the record carries the one that applies:
+
+- Give one parameter of the loop a number, so the others can be computed from it.
+- Correct '{text}' at {site}.
+- Give sheet parameter '{name}' a number, a boolean or an array of them.
 
 ### `bad-promotion`
 
 **error** · stage compile · raised by gsim-core
 
+**Hints**, one per case; the record carries the one that applies:
+
+- Promote from a block inside '{def}', or correct the block id '{block}'.
+- Promote a parameter '{block}' has, or correct the name '{param}'.
+- Remove one of the two declarations of '{name}'.
+- Promote '{block}.{param}' under one name only.
+- Promote another parameter, or give '{block}.{param}' a value in place of its expression.
+- Rename '{name}' to a letter or underscore followed by letters, digits or underscores.
+
 ### `bad-rating`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Give rating '{field}' a value it accepts, or remove it.
 
 ### `bus-type-mismatch`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Give both blocks the same bus_type, or build a second bundle.
+
 ### `conflicting-measurement-point`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Remove one: the wire is the drawing, and the parameter is the older way of naming a net by hand.
 
 ### `cyclic-bus`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Wire the bundle in from a bus block upstream, not from the block's own output.
+
 ### `cyclic-from-tag`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Wire the connection directly, or put a block between the routing.goto and the routing.from.
 
 ### `duplicate-name`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Rename one of the two blocks.
+
 ### `duplicate-net`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Rename one net. A net name's non-alphanumeric characters each become '_', so 'V-OUT' and 'V_OUT' are the same name, and a hand-written net name shares its namespace with the generated 'n_<block>_<port>' form.
 
 ### `floating-port`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Wire the port to a node of the circuit.
+
 ### `indexed-ref-arity`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Wire all {expected} of the block's indexed '{field}' ports, or declare fewer.
 
 ### `invalid-bus-type`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Fix the sheet's declaration of bus type '{bus_type}'.
+
 ### `measures-a-net-nothing-stamps-into`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Wire it to a node a component is connected to.
 
 ### `missing-param`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Give the block a value for '{param}'.
+
 ### `not-a-bus-source`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Drive the port from a routing.bus_creator or a routing.bus_assignment.
 
 ### `pid-gain-not-a-number`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Give '{param}' a number, or a sheet parameter that resolves to one.
+
 ### `pid-integral-time-zero`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Give 'ti' a non-zero value, or choose structure 'p' or 'pd' for a controller without an integral term.
 
 ### `ref-not-an-output`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Fan out from the driving block's own output port instead of chaining from another consumer's input.
+
 ### `retired-param`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Set '{param}' to {accepted|or}.
 
 ### `routing-kind-unsupported`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Connect it through a named net instead.
+
 ### `sig2phys-drives-a-node`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** To drive a voltage or a current into the circuit, draw a source.voltage.signal or a source.current.signal between the two nets and wire the signal '{converter}' reads to its 'u' input. A converter.sig2phys only drives a switch's gate.
 
 ### `subsystem-bad-param`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Correct the declaration of '{name}' in the subsystem's parameters.
+
 ### `subsystem-boundary-missing`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Point port '{port}' at a hierarchy.inport or hierarchy.outport inside the subsystem, or add one with id '{boundary_block}'.
 
 ### `subsystem-bus-type-clash`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Declare the same members in the same order, or rename one of them.
+
 ### `subsystem-code-build-clash`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Change the id of one of them.
 
 ### `subsystem-duplicate-id`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Give one of the two an id used nowhere else in the sheet.
+
 ### `subsystem-param-clash`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Remove one of them.
 
 ### `subsystem-subckt-def-clash`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Change the id of one of them.
+
 ### `subsystem-unknown-port`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Add '{port}' to the subsystem's ports, or wire to a port it declares.
 
 ### `subsystem-unsupported-content`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Correct or remove the '{key}' inside the subsystem.
+
 ### `subsystem-wire-crosses-boundary`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Cross the boundary through a subsystem port: wire to its hierarchy.inport or hierarchy.outport inside, and to the subsystem block outside.
 
 ### `unconnected-ref`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Wire the port to the output of the block it should read.
+
 ### `unconnected-subckt-port`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Wire the port to the net the definition expects there.
 
 ### `undeclared-subckt-param`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Remove '{param}' from the instance, or declare it on definition '{def}'.
+
 ### `underivable-define`
 
 **error** · stage compile · raised by gsim-core
+
+**Hints**, one per case; the record carries the one that applies:
+
+- Declare a sheet parameter named '{param}', or change the define's 'from' to name one this sheet declares.
+- Give sheet parameter '{param}' a number, a boolean or an array of them.
 
 ### `unknown-bus-member`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Correct the name, or add '{member}' to the sheet's declaration of bus type '{bus_type}'.
+
 ### `unknown-bus-type`
 
 **error** · stage compile · raised by gsim-core
+
+**Hints**, one per case; the record carries the one that applies:
+
+- Declare bus type '{bus_type}' in the sheet, or name one it declares.
+- Set the block's bus_type to a bus type the sheet declares.
 
 ### `unknown-port`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Wire to one of the declared ports, {declared}, or correct the port name.
+
 ### `unknown-target`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Compile for 'general-simulator', the one target this version knows.
 
 ### `unknown-type`
 
 **error** · stage compile · raised by gsim-core
 
+**Hints**, one per case; the record carries the one that applies:
+
+- '{type}' is in the component library, but this engine cannot compile it yet. Replace the block with a component that compiles, or remove it.
+- Check the type name against the component library. The closest compilable types: {closest}.
+- Check the type name against the component library: no compilable type is close to '{type}'.
+
 ### `unknown-variant`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Choose one of the values the component offers for '{param}'.
 
 ### `unresolved-from-tag`
 
 **error** · stage compile · raised by gsim-core
 
+**Hint:** Add a routing.goto with tag '{tag}' on the same port kind, or correct the tag.
+
 ### `vector-output-port`
 
 **error** · stage compile · raised by gsim-core
+
+**Hint:** Wire from the block's first output port instead.
 
 ## Usage: the command line
 
