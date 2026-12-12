@@ -4561,6 +4561,22 @@ validate a shared library's actual exported signatures before trying to call the
 minimal example above working first, then extend it, rather than debugging a hand-written `.c`
 file and the netlist wiring simultaneously.
 
+## When the library crashes
+
+A library that reads through a bad pointer, or divides an integer by zero, crashes the whole
+process: the run cannot be resumed and no result file is completed. Before the process ends, one
+line on stderr names the block, the function that was running, the instant and the step:
+
+```text
+error: the C-script block `CTL` (./libseg) crashed with SIGSEGV (an invalid memory access) inside `cscript_output`, at t = 3e-6 s, step 2. The fault is in that library's code; the run cannot continue.
+```
+
+The process still ends by the signal, so the shell reports it as before (status 139 for
+`SIGSEGV`). The fault is in the library, at the step named: run that deck with the library built
+with `-g` under a debugger (`gdb --args general-simulator deck.cir ...`) to find the line. This
+line is written on Linux and macOS; on Windows a crash inside a DLL still ends the process with
+no message.
+
 ## Time inside a C block
 
 `cscript_output` receives `dt` — this step's size in seconds — and **not** the absolute
