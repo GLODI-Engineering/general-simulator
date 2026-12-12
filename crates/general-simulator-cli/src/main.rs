@@ -317,6 +317,7 @@ use std::process::ExitCode;
 use dae_runtime::checkpoint::Checkpoint;
 use dae_runtime::diagnostic;
 use dae_runtime::diagnostic::UsageError;
+use dae_runtime::element_currents::ElementCurrents;
 use dae_runtime::{
     run_transient, simulate_transient_streamed, solve_dc, AdaptiveConfig, BlockInstance, BlockKind,
     CheckpointControl, CheckpointSink, DaeError, GateBinding, TimeStep, TransientCallbacks,
@@ -341,6 +342,18 @@ struct Waveform {
 /// backward compatibility with this project's own existing tests and worked examples) prints to
 /// stdout exactly as before; `Raw` writes a SPICE rawfile (see `raw_format`'s own doc comment) to
 /// `--out <path>`, since a binary format has no sensible terminal rendering the way CSV does.
+/// Which currents a transient run writes (`--currents`, #291).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Currents {
+    /// Every element's: the branch currents the system solves for, and beside them the current
+    /// through every resistor, capacitor, diode, switch, current source and `G`/`F` (see
+    /// `dae_runtime::element_currents`). The default.
+    All,
+    /// Only the branch currents the system solves for (`V`, `L`, `E`, `H`), as before #291: one
+    /// column per element is a lot of columns on a large deck that only wants its voltages.
+    Branches,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OutputFormat {
     Csv,
@@ -679,6 +692,7 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
     let mut fail_on = gsim_rules::Severity::Error;
     let mut progress = false;
     let mut out_every: usize = 1;
+    let mut currents = Currents::All;
     let mut checkpoint_out: Option<String> = None;
     let mut checkpoint_every: Option<f64> = None;
     let mut resume: Option<String> = None;
@@ -744,6 +758,21 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
             }
             "--format" => {
                 format = value("--format", i)?;
+                i += 2;
+            }
+            "--currents" => {
+                currents = match value("--currents", i)?.as_str() {
+                    "all" => Currents::All,
+                    "branches" => Currents::Branches,
+                    other => {
+                        return Err(UsageError::BadValue {
+                            flag: "--currents".into(),
+                            value: other.to_string(),
+                            expected: "all or branches".into(),
+                        }
+                        .into())
+                    }
+                };
                 i += 2;
             }
             "--checkpoint-out" => {
@@ -1306,6 +1335,7 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
             max_steps.unwrap_or(ADAPTIVE_STEP_HARD_CAP),
             output_format,
             out_every,
+            currents,
             raw_out_path.as_deref(),
             samples_out_path.as_deref(),
             netlist_path,
@@ -1542,6 +1572,7 @@ fn run_transient_streamed(
     max_steps: usize,
     output_format: OutputFormat,
     out_every: usize,
+    currents: Currents,
     raw_out_path: Option<&Path>,
     samples_out_path: Option<&Path>,
     netlist_path: &str,
@@ -1590,11 +1621,27 @@ fn run_transient_streamed(
             })?),
             None => None,
         };
+    // The current through every non-branch element (#291), prepared on the first step, when the
+    // run's unknowns are known, and then fed every step -- not only the written ones, since a
+    // capacitor's current is the integrator's recursion over consecutive steps. A `RefCell`
+    // because the checkpoint writer below reads its state and the step closure advances it; the
+    // run loop calls the two in turn on one thread.
+    let element_currents: std::cell::RefCell<Option<ElementCurrents>> =
+        std::cell::RefCell::new(None);
+    // A checkpoint as the runtime built it, plus the capacitor currents the runtime does not
+    // know about, so a resumed run reports the same currents as the uninterrupted one.
+    let with_currents = |c: &Checkpoint| -> Checkpoint {
+        let mut c = c.clone();
+        if let Some(currents) = element_currents.borrow().as_ref() {
+            c.element_currents = currents.storage_state();
+        }
+        c
+    };
     // Written on every periodic hand-out and again at the end -- the same file, atomically
     // replaced (see `Checkpoint::write_to`), so what is on disk is always the latest complete one.
     let mut write_checkpoint = |c: &Checkpoint| -> Result<(), DaeError> {
         match checkpoints.out {
-            Some(path) => c.write_to(path),
+            Some(path) => with_currents(c).write_to(path),
             None => Ok(()),
         }
     };
@@ -1751,6 +1798,8 @@ fn run_transient_streamed(
         }),
     );
 
+    let mut current_values: Vec<f64> = Vec::new();
+
     let mut on_step = |t: f64,
                        point: dae_runtime::OperatingPoint,
                        outputs: BTreeMap<String, dae_runtime::SignalValue>|
@@ -1762,8 +1811,30 @@ fn run_transient_streamed(
             // book/dev-guide/src/vector-signals.md), so deriving each name's own column count
             // from the *first* row's resolved shape is exactly as valid as a separate static
             // analysis would be.
+            if currents == Currents::All {
+                let mut prepared = ElementCurrents::for_netlist(
+                    netlist,
+                    dialect,
+                    &point.unknowns,
+                    diodes,
+                    ideal_switches,
+                    shared_r_on,
+                )?;
+                if let Some(c) = &resume_from {
+                    prepared.resume_from(&c.point_prev.x, &c.element_currents);
+                }
+                *element_currents.borrow_mut() = Some(prepared);
+            }
+            let current_names: Vec<String> = element_currents
+                .borrow()
+                .as_ref()
+                .map_or_else(Vec::new, |c| c.names().to_vec());
+            // The circuit's columns: its unknowns, then the currents derived from them. Both
+            // are quantities of the circuit, which is what `signal_meta` is told below.
+            let circuit_columns = point.unknowns.len() + current_names.len();
             let mut h = vec!["t".to_string()];
             h.extend(point.unknowns.iter().cloned());
+            h.extend(current_names.iter().cloned());
             if !block_names.is_empty() {
                 h.extend(block_names.iter().flat_map(|name| {
                     match outputs.get(name) {
@@ -1789,13 +1860,13 @@ fn run_transient_streamed(
             // not known until the first row resolves: a vector-valued
             // block signal expands into one column per element, and its
             // arity comes from that row (see the comment above).
-            quantities = Some(signal_meta::quantities(&h, point.unknowns.len(), blocks));
+            quantities = Some(signal_meta::quantities(&h, circuit_columns, blocks));
             if let Some(path) = samples_out_path {
                 let file = fs::File::create(path)
                     .map_err(|e| DaeError::Io(io_failure("creating", path, e).to_string()))?;
                 let (sweep, signals) = signal_meta::vector_meta(
                     &h,
-                    point.unknowns.len(),
+                    circuit_columns,
                     blocks,
                     signal_meta::Analysis::Transient,
                 );
@@ -1820,6 +1891,24 @@ fn run_transient_streamed(
 
         let mut row = vec![t];
         row.extend(point.x.iter().copied());
+        if let Some(c) = element_currents.borrow_mut().as_mut() {
+            // Only a source a `kind=sig2phys` block drives reads the block outputs, so the map
+            // is built only for a deck that has one.
+            let scalars: BTreeMap<String, f64> = if c.needs_block_outputs() {
+                outputs
+                    .iter()
+                    .filter_map(|(name, value)| match value {
+                        dae_runtime::SignalValue::Scalar(x) => Some((name.clone(), *x)),
+                        dae_runtime::SignalValue::Vector(_) => None,
+                    })
+                    .collect()
+            } else {
+                BTreeMap::new()
+            };
+            current_values.clear();
+            c.push(t, &point, &scalars, &mut current_values);
+            row.extend_from_slice(&current_values);
+        }
         if !block_names.is_empty() {
             row.extend(block_names.iter().flat_map(|name| match outputs.get(name) {
                 Some(dae_runtime::SignalValue::Scalar(x)) => vec![*x],
@@ -2141,7 +2230,7 @@ fn run_transient_streamed(
     }
 
     if let (Some(path), Some(final_checkpoint)) = (checkpoints.out, final_checkpoint) {
-        final_checkpoint
+        with_currents(&final_checkpoint)
             .write_to(path)
             .map_err(|e| Failure::of(&e, diagnostics.clone()))?;
     }
@@ -2547,6 +2636,17 @@ OUTPUT
                               Cannot be combined with --format samples -- the stride would
                               remove the peaks before the pyramid could record them, and
                               the file would still look complete.
+    --currents all|branches   Which currents a transient run writes. `all` adds, after
+                              the solved unknowns, I(<name>) for every resistor,
+                              capacitor, diode, ideal switch, current source and G/F
+                              source: the current through it, first terminal to second,
+                              computed from each step's solution (a capacitor's by the
+                              step's own integration formula, so it agrees with the
+                              charge). `branches` writes only the currents the solver
+                              solves for (V, L, E, H), one column per element being a
+                              lot of columns on a large deck that only needs its
+                              voltages. kind=measure can name any column written.
+                              [default: all]
 
 EVENTS
     --events <path>           Where the JSONL event stream goes.
@@ -2614,7 +2714,7 @@ NOTES
 fn usage() -> String {
     "usage: general-simulator <netlist> [--devices <file>] [--mode dc|transient] [--tfinal T] \
      [--dt DT | --dt-max T --dt-min T --dt-init T --reltol R --abstol A] [--max-steps N] \
-     [--format csv|raw|samples] [--out <path>] [--out-every N]\n\
+     [--format csv|raw|samples] [--out <path>] [--out-every N] [--currents all|branches]\n\
      [--events <path>] [--events-text <path>] [--progress] [--fail-on <severity>]\n\
      [--checkpoint-out <file>] [--checkpoint-every T] [--resume <file>]\n\
      \n\
@@ -2640,7 +2740,9 @@ fn usage() -> String {
      \n\
      --format selects the output serialization: 'csv' (the default, unchanged from before this \
      flag existed) prints t,V(node1),V(node2),...,<block names> to stdout, one row per resolved \
-     point. 'raw' writes the same data as a binary SPICE rawfile instead (the format ngspice and \
+     point, with I(<element>) after the node voltages for every element's current unless \
+     --currents branches keeps only the solved ones. 'raw' writes the same data as a binary \
+     SPICE rawfile instead (the format ngspice and \
      the wider SPICE-tooling ecosystem, including Python readers such as PySpice, read and \
      write) -- since a binary format has nowhere sensible to go on a terminal, this always \
      writes to a file: --out <path> if given, otherwise <netlist stem>.raw next to the input \

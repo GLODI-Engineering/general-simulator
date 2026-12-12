@@ -72,15 +72,18 @@ came off a datasheet; exceeding it is not a matter of taste. The process exit co
 `2` after a run that violated one, and `0` after a run that did not — enough for a script to
 tell a trustworthy result from a plausible-looking one.
 
-**A current rating needs a device that has a current.** Only `V`, `L`, `E` and `H` contribute a
-branch current to the MNA unknowns; a resistor's, a capacitor's or an ideal switch's current is
-computed from the solution rather than solved for, so there is no `I(name)` column to watch.
-Writing `i_max=` on one of those is refused at load:
+**A current rating needs a device that has a solved current.** Only `V`, `L`, `E` and `H`
+contribute a branch current to the MNA unknowns; a resistor's, a capacitor's, a diode's or an
+ideal switch's current is computed from the solution rather than solved for. The run writes it as
+an `I(name)` column (see [Element currents](reading-output.md#element-currents)), but a rule reads
+only the solved unknowns, so there is nothing for it to watch. Writing `i_max=` on one of those is
+refused at load:
 
 ```text
 line 9: device 'RL': a current rating needs a branch current, and device R does not have one
 (only V, L, E and H do -- a resistor's or a switch's current is computed from the solution,
-not solved for). Write a `kind=rule` card naming a current you do have, or probe this one first.
+not solved for, and a rule reads only solved currents). Write a `kind=rule` card naming a
+current you do have, or put a zero-volt source in series and rate that.
 ```
 
 Refused rather than accepted-and-ignored, because in the end-of-run table a rating that was

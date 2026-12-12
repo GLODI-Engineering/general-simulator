@@ -108,6 +108,7 @@ mod tests {
             diode_names: Vec::new().into(),
             diode_z: Vec::new(),
             diode_raw_ioff: Vec::new(),
+            scheme: dae_runtime::Scheme::Dc,
         }
     }
 

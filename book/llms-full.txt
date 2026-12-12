@@ -211,18 +211,20 @@ general-simulator first.cir --mode transient --tfinal 0.5 --dt 0.01
 prints CSV to stdout, one row per resolved timestep:
 
 ```text
-t,V(a),V(b),V(c),I(V1)
-0.01,5,4.261261261261261,0.38738738738738737,-0.03873873873873874
-0.02,5,4.264915859255481,0.7565017848036715,-0.035084140744518086
+t,V(a),V(b),V(c),I(V1),I(D1),I(R1),I(C1)
+0.01,5,4.261261261261261,0.38738738738738737,-0.03873873873873874,0.03873873873873874,0.03873873873873873,0.03873873873873873
+0.02,5,4.264751237724211,0.7398750101452803,-0.035248762275789304,0.035248762275789304,0.03524876227578931,0.0352487622757893
 ...
-0.5000000000000002,5,4.299698388082447,4.269537196327209,-0.00030161191755269146
+0.5000000000000002,5,4.299694122466567,4.269106369123301,-0.0003058775334331242,0.0003058775334331242,0.00030587753343266216,0.0003058775334328044
 ```
 (the last row's `t` isn't exactly `0.5` — ordinary `f64` accumulation error from summing `0.01`
 fifty times, not a bug worth chasing)
 
 `t` is always first, then one column per circuit unknown (`V(node)` for every non-ground node,
-`I(branch)` for a branch whose current the topology needs, like this source's own). `V(c)` climbs
-from `0` toward its final value as the capacitor charges — see
+`I(branch)` for a branch whose current the topology needs, like this source's own), then the
+current through every other element, `I(D1)`, `I(R1)` and `I(C1)` here. In a series loop they are
+one current, and `I(V1)` is its negative because a source's current is counted flowing into its
+positive terminal. `V(c)` climbs from `0` toward its final value as the capacitor charges — see
 [Reading the output](reading-output.md) for the full column-layout rules, including what changes
 once a `kind=...` block is declared too.
 
@@ -255,8 +257,8 @@ block's own state only exists across a stepped run.
 
 # Reading the output
 
-`general-simulator` produces one waveform per run — the resolved circuit unknowns plus every
-declared block's own output(s), one row per point (`--mode transient`) or a single row
+`general-simulator` produces one waveform per run — the resolved circuit unknowns, the current
+through every other element (`--mode transient`), plus every declared block's own output(s), one row per point (`--mode transient`) or a single row
 (`--mode dc`) — serialized as either CSV (the default) or a SPICE rawfile (`--format raw`; see
 [Command-line flags](cli-reference.md)). Both are built from the *same* in-memory data, so the
 column layout described below applies to both, and running the same netlist with each `--format`
@@ -281,7 +283,10 @@ not. See [What a signal is, beside its name](signal-metadata.md).
   comment) is always first.
 - Then one column per circuit unknown, in the order `general-mna`'s solver assigned them:
   `V(node)` for each non-ground node voltage, `I(branch)` for each branch current the topology
-  requires (e.g. an independent voltage source's own current).
+  requires (an independent voltage source's, an inductor's, an `E`'s or an `H`'s).
+- Then, in a transient run, `I(name)` for every resistor, capacitor, diode, ideal switch,
+  independent current source and `G`/`F` source, in netlist order — see
+  [Element currents](#element-currents) below. `--currents branches` leaves these out.
 - Then one column per declared block, by name — a `kind=pid` block named `PID1` is a column
   literally named `PID1`, holding that block's own output value each step.
 - **A block's *extra* named outputs** — a multi-output block (`kind=cscript` with `outputs=`,
@@ -326,16 +331,53 @@ PROBE1 kind=phys2sig node=out
 ```
 
 ```text
-t,V(in),V(out),I(V1),PROBE1
-0.001,5,2.5,-0.0025,0
-0.002,5,2.5,-0.0025,2.5
-0.003,5,2.5,-0.0025,2.5
+t,V(in),V(out),I(V1),I(R1),I(R2),PROBE1
+0.001,5,2.5,-0.0025,0.0025,0.0025,0
+0.002,5,2.5,-0.0025,0.0025,0.0025,2.5
+0.003,5,2.5,-0.0025,0.0025,0.0025,2.5
 ```
 
 On a settled circuit this only shows in the first row, which is why it is easy to miss. On a
 switching or oscillating quantity it is a real one-sample phase shift in whatever loop is closed
 through it. There is no flag that removes it; choose `--dt` small enough that one step's lag is
 acceptable in that loop.
+
+## Element currents
+
+None of these currents is an unknown the solver solves for. Each is computed from the step's
+solution after the step, and each is **positive from the element's first terminal to its second,
+through the element** — the convention a branch current already follows, so `I(V1)` above is
+negative while the source delivers power. With every element's voltage and current taken that way,
+$\sum_k v_k i_k = 0$ at every row, to rounding: the currents satisfy Kirchhoff's current law at
+every node.
+
+| Element | `I(name)` |
+|---|---|
+| `R` | $i = (v_p - v_n)/R$ |
+| `C` | the current the step's own integration formula used, below |
+| `D` | the active segment's current, $i = g_\text{off}\,v + \delta_\text{on} z_2 - \delta_\text{br} z_1$ from the step's complementarity solution |
+| ideal switch | $v / r_\text{on}$ while gated on; its body diode's segment current while gated off |
+| `I` | its value at the row's time, from its first terminal through it to its second |
+| `G`, `F` | their controlled current, $g\,(v_{c+} - v_{c-})$ or $k\,I(\text{control})$ |
+
+`V`, `L`, `E` and `H` are not in the list because their `I(name)` is already a solved unknown.
+
+**A capacitor's current is the integrator's, not a finite difference of its voltage.** A
+backward-Euler step reports $i_{n+1} = C\,(v_{n+1} - v_n)/\Delta t$ and a trapezoidal one
+$i_{n+1} = 2C\,(v_{n+1} - v_n)/\Delta t - i_n$, which are the currents those steps solved with.
+So the charge balance holds row by row: over each step, $C\,\Delta v$ equals that step's own
+quadrature of the reported current, $i_{n+1}\Delta t$ or $\tfrac{\Delta t}{2}(i_n + i_{n+1})$.
+A run resumed from a checkpoint carries the last capacitor currents in the checkpoint and reports
+the same numbers as a run that never stopped.
+
+`kind=measure` reads these columns like any other:
+
+```text
+IC_RMS  kind=measure type=rms out=I(C1)  from=1.6m to=2m
+ISW_RMS kind=measure type=rms out=I(DSW) from=1.6m to=2m
+```
+
+A `kind=rule` and a `kind=port` cannot name them yet: they read only the solved unknowns.
 
 ## `NaN` / missing columns
 
@@ -428,10 +470,11 @@ worse than an absent one: nobody checks the one that looks right.
 
 What a column is comes from what it is *in the run*. The sweep axis is the sweep axis. An unknown
 of the circuit's MNA system is a node potential or a branch current, and `general-mna` writes
-which one it generated into the name (`V(...)` for each node, then `I(...)` for each branch), so
-reading that is reading a name this toolchain wrote to a fixed shape — not guessing at a name a
-user chose. A column is never classified by its prefix before its position has already
-established that it is a circuit unknown at all.
+which one it generated into the name (`V(...)` for each node, then `I(...)` for each branch); the
+element currents that follow the unknowns are named `I(...)` by the engine too. So reading that
+prefix is reading a name this toolchain wrote to a fixed shape — not guessing at a name a user
+chose. A column is never classified by its prefix before its position has already established
+that it is a circuit column at all.
 
 ## What each column reports
 
@@ -440,6 +483,7 @@ established that it is a circuit unknown at all.
 | the sweep axis, `t` | `time` | `s` |
 | a node voltage, `V(node)` | `voltage` | `V` |
 | a branch current, `I(branch)` | `current` | `A` |
+| an element current, `I(element)` | `current` | `A` |
 | `kind=phys2sig node=<n>` | `voltage` | `V` |
 | `kind=phys2sig branch=<b>` | `current` | `A` |
 | `kind=sig2phys domain=voltage` | `voltage` | `V` |
@@ -5650,7 +5694,7 @@ and not here. The sections after them explain the flags that need more than a li
 
 <!-- generated:cli-flags (scripts/generate-cli-reference.py) — do not edit by hand -->
 
-Generated from `general-simulator --help` by `scripts/generate-cli-reference.py`: 27 arguments, in the help text's own groups and words.
+Generated from `general-simulator --help` by `scripts/generate-cli-reference.py`: 28 arguments, in the help text's own groups and words.
 
 ### Usage
 
@@ -5683,6 +5727,7 @@ Fixed or adaptive -- these two groups are mutually exclusive.
 | `--format csv\|raw\|samples` | `csv` prints to stdout; `raw` writes a binary SPICE rawfile, which ngspice and PySpice read; `samples` writes a .gsim_samples container. Pick `samples` for a long run you intend to look at. The other two are row-major, so plotting five of seventy signals means reading and parsing all seventy, and showing one millisecond out of two hundred means scanning from the start. `samples` stores each signal separately with a min/max pyramid over it, so a viewer reads a screen's worth of points whatever the run's length. | `csv` |
 | `--out <path>` | Destination for --format raw and --format samples. Ignored for csv, which always goes to stdout -- redirect it. |  |
 | `--out-every N` | Write only every Nth resolved point. Thins the file, never the computation: every step is still taken and kind=measure still sees every point. A stride is safe when it is far narrower than the narrowest feature you intend to see, and lossy in a way nothing can detect when it is not: an overshoot between two kept points is simply absent from the file. Resolving a 46 ns transition at a 40 fs step, --out-every 1000 still leaves 2500 points across it and loses nothing real. Thinning a 20 ms run of a switching converter by the same factor loses the switching. When the feature is comparable to the step, or you do not know, use --format samples: it keeps both extremes of every interval, at about 3% of the run's size. Cannot be combined with --format samples -- the stride would remove the peaks before the pyramid could record them, and the file would still look complete. | `1` |
+| `--currents all\|branches` | Which currents a transient run writes. `all` adds, after the solved unknowns, I(&lt;name&gt;) for every resistor, capacitor, diode, ideal switch, current source and G/F source: the current through it, first terminal to second, computed from each step's solution (a capacitor's by the step's own integration formula, so it agrees with the charge). `branches` writes only the currents the solver solves for (V, L, E, H), one column per element being a lot of columns on a large deck that only needs its voltages. kind=measure can name any column written. | `all` |
 
 ### Events
 
@@ -6300,7 +6345,9 @@ backward-Euler step), every diode's segment and every switch's gate state, the r
 cooldown, the adaptive controller's next step size, what every `prev:` signal will read, and
 every block's own state — integrator values, sample-time accumulators and held outputs, VCO and
 PWM phases, PMSM states, logic bits, counts. A `kind=pyblock`'s state object travels as
-`pickle` bytes, with no change to the block's own code.
+`pickle` bytes, with no change to the block's own code. It also holds each capacitor's last
+reported current, so the `I(name)` columns of a resumed run continue exactly too (see
+[Element currents](reading-output.md#element-currents)).
 
 It does **not** hold the netlist. A checkpoint is loaded *into* the deck you pass, and it
 refuses a deck that is not the one it came from — an edited value, a renamed node, an added
@@ -6353,7 +6400,10 @@ so the resumed run is bit-identical exactly as it is for the built-in blocks.
 A small binary file: a `GSCK` magic, a format version, then the state in `postcard` encoding,
 chosen because it round-trips every `f64` bit-exactly. It is not meant to be edited by hand and
 is not stable across format versions — a file from another version is refused up front, not
-misread. Size is a few hundred bytes to a few kilobytes for typical decks.
+misread. The one exception is the version before the current one, which still loads: it is the
+current layout without the capacitor currents, and a run resumed from it reports a capacitor's
+current as `NaN` until the next backward-Euler step re-anchors it: the next switching event or
+diode segment change, which on a deck that never switches does not come. Size is a few hundred bytes to a few kilobytes for typical decks.
 
 
 ## Rules and diagnostics
@@ -6435,15 +6485,18 @@ came off a datasheet; exceeding it is not a matter of taste. The process exit co
 `2` after a run that violated one, and `0` after a run that did not — enough for a script to
 tell a trustworthy result from a plausible-looking one.
 
-**A current rating needs a device that has a current.** Only `V`, `L`, `E` and `H` contribute a
-branch current to the MNA unknowns; a resistor's, a capacitor's or an ideal switch's current is
-computed from the solution rather than solved for, so there is no `I(name)` column to watch.
-Writing `i_max=` on one of those is refused at load:
+**A current rating needs a device that has a solved current.** Only `V`, `L`, `E` and `H`
+contribute a branch current to the MNA unknowns; a resistor's, a capacitor's, a diode's or an
+ideal switch's current is computed from the solution rather than solved for. The run writes it as
+an `I(name)` column (see [Element currents](reading-output.md#element-currents)), but a rule reads
+only the solved unknowns, so there is nothing for it to watch. Writing `i_max=` on one of those is
+refused at load:
 
 ```text
 line 9: device 'RL': a current rating needs a branch current, and device R does not have one
 (only V, L, E and H do -- a resistor's or a switch's current is computed from the solution,
-not solved for). Write a `kind=rule` card naming a current you do have, or probe this one first.
+not solved for, and a rule reads only solved currents). Write a `kind=rule` card naming a
+current you do have, or put a zero-volt source in series and rate that.
 ```
 
 Refused rather than accepted-and-ignored, because in the end-of-run table a rating that was
@@ -7969,6 +8022,11 @@ be read: a syntax error, an unknown `kind=`, a field a kind does not accept, or 
 required field. The message names the line. See [Grammar overview](netlist-grammar.md) and the
 [Component Reference](component-reference.md).
 
+A current rating (`i_max=`, `i_sat=`) on a resistor, capacitor, diode or ideal switch is refused
+the same way. The run writes that element's current as an `I(name)` column, but a rule reads only
+the currents the solver solves for (`V`, `L`, `E`, `H`). Rate a zero-volt source in series with
+the element instead. See [Rules and ratings](rules-and-ratings.md).
+
 ## Solve: the run
 
 ### `adaptive-step-stalled`
@@ -8487,8 +8545,10 @@ mirroring ngspice/Xyce's own option names (`TRIG`/`TARG`/`VAL`/`AT`/`FROM`/`TO`/
 
 Every measurement reads one or more already-resolved trace columns by name — exactly the column
 names `--format csv`/`--format raw` already print (see
-[Reading the output](reading-output.md)): `V(<node>)` for a node voltage, `I(<element>)` for a
-branch current the solver solves for (a `V`, `L`, `E` or `H`), or a declared block's own name
+[Reading the output](reading-output.md)): `V(<node>)` for a node voltage, `I(<element>)` for an
+element's current — a branch current the solver solves for (a `V`, `L`, `E` or `H`) or, in a
+transient run, the current through a resistor, capacitor, diode, ideal switch, current source or
+`G`/`F` source (see [Element currents](reading-output.md#element-currents)) — or a declared block's own name
 (`SIG`, `PID1`, `PWM1_ON`, `MYBLOCK[0]` for a vector element, ...) for a block output. There is no
 bare node name.
 
@@ -12082,6 +12142,14 @@ numerically risky part of this project small enough to verify against hand-deriv
   `ADAPTIVE_STEP_HARD_CAP` (10,000,000 accepted adaptive steps — see `DaeError::
   AdaptiveStepStalled`). Causality and cycles are `block-graph-causality.md` /
   `block-graph-cycles.md`; the per-block RK4 convention is `block-graph-rk4.md`.
+- **`element_currents.rs`** — the current through every element that is not an MNA branch
+  (`R`, `C`, `D`, ideal switch, `I`, `G`, `F`), evaluated after each accepted step by whoever
+  writes the run (the CLI does). A linear element's current is read back from its own stamp,
+  built alone by `general-mna`, so no value is parsed twice; a capacitor's is the integrator's
+  companion current for the step's `Scheme`, which every `OperatingPoint` now records in its
+  `scheme` field; a diode's or a switch's is its active segment's, from the step's LCP solution.
+  The module doc derives why these satisfy KCL at every step, and so why
+  $\sum_k v_k i_k = 0$ row by row.
 - **`step_control.rs`** — how a run picks its step size: `TimeStep::Fixed(dt)` (unchanged
   since before this module existed) or `TimeStep::Adaptive(AdaptiveConfig)`,
   local-truncation-error-driven, with `reltol`/`abstol` forming the per-unknown error scale

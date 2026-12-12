@@ -670,14 +670,16 @@ fn get_f64_opt(fields: &BTreeMap<&str, &str>, key: &str) -> Result<Option<f64>, 
 }
 
 /// Extracts every real (`t`, `value`) sample of `name` from the resolved waveform. `name` must
-/// match a header exactly — `V(<node>)` for a node voltage, a declared block's own name (or
-/// `<name>[<i>]` for a vector-valued block output) otherwise, the same convention the CSV/raw
-/// output already uses.
+/// match a header exactly — `V(<node>)` for a node voltage, `I(<element>)` for an element's
+/// current (a branch the solver solves for, or one of the element currents #291 added), a
+/// declared block's own name (or `<name>[<i>]` for a vector-valued block output) otherwise, the
+/// same convention the CSV/raw output already uses.
 fn samples_of(headers: &[String], rows: &[Vec<f64>], name: &str) -> Result<Vec<Sample>, String> {
     let idx = headers.iter().position(|h| h == name).ok_or_else(|| {
         format!(
             "unknown signal '{name}' (not a column of the resolved waveform — expected \
-             'V(<node>)' for a node voltage, or a declared block's own name)"
+             'V(<node>)' for a node voltage, 'I(<element>)' for an element's current, or a \
+             declared block's own name)"
         )
     })?;
     Ok(rows.iter().map(|r| Sample::new(r[0], r[idx])).collect())

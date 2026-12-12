@@ -21,8 +21,10 @@ mirroring ngspice/Xyce's own option names (`TRIG`/`TARG`/`VAL`/`AT`/`FROM`/`TO`/
 
 Every measurement reads one or more already-resolved trace columns by name — exactly the column
 names `--format csv`/`--format raw` already print (see
-[Reading the output](reading-output.md)): `V(<node>)` for a node voltage, `I(<element>)` for a
-branch current the solver solves for (a `V`, `L`, `E` or `H`), or a declared block's own name
+[Reading the output](reading-output.md)): `V(<node>)` for a node voltage, `I(<element>)` for an
+element's current — a branch current the solver solves for (a `V`, `L`, `E` or `H`) or, in a
+transient run, the current through a resistor, capacitor, diode, ideal switch, current source or
+`G`/`F` source (see [Element currents](reading-output.md#element-currents)) — or a declared block's own name
 (`SIG`, `PID1`, `PWM1_ON`, `MYBLOCK[0]` for a vector element, ...) for a block output. There is no
 bare node name.
 

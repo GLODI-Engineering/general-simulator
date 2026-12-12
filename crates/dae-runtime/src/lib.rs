@@ -31,6 +31,7 @@ mod closed_loop;
 /// The L4 diagnostics half of the output contract: a failure as a record a tool can read, beside
 /// the sentence a person reads. See the module's own doc comment.
 pub mod diagnostic;
+pub mod element_currents;
 mod linsolve;
 /// Where in a run a solve-stage failure happened — the step, the instant and the switch
 /// configuration. See the module's own doc comment.
@@ -99,6 +100,12 @@ pub struct OperatingPoint {
     /// as `diode_names`/`diode_z`. Needed as history by [`simulate_transient`]'s trapezoidal
     /// step (see its doc comment); exposed here rather than recomputed by every caller.
     pub diode_raw_ioff: Vec<f64>,
+    /// The integration formula, and the step it was applied over, that produced this point
+    /// (#291). A capacitor's current is not an unknown of the system: it is the integrator's own
+    /// discretisation of $C\,dv/dt$, so reporting it consistently with the charge balance needs
+    /// to know which discretisation this step used — see [`element_currents`]. [`Scheme::Dc`]
+    /// for an operating point that is not the result of a time step.
+    pub scheme: Scheme,
 }
 
 impl OperatingPoint {
@@ -1233,7 +1240,7 @@ pub fn solve_dc(
 /// formula's, and lives in the [`StepContext`] the scheme is solved against: carrying it here
 /// too meant two answers to the same question travelling side by side into `fold_and_solve`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Scheme {
+pub enum Scheme {
     /// `A x = B u` directly (no time derivative at all) — an ordinary DC operating point.
     Dc,
     /// `dx/dt ~= (x_{n+1} - x_n) / dt`, giving `(A + K/dt) x_{n+1} = B u_{n+1} + (K/dt) x_n`.
@@ -2678,6 +2685,7 @@ fn fold_and_solve_unlocated(
         diode_names: Arc::clone(device_names),
         diode_z,
         diode_raw_ioff,
+        scheme,
     })
 }
 

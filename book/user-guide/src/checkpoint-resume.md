@@ -54,7 +54,9 @@ backward-Euler step), every diode's segment and every switch's gate state, the r
 cooldown, the adaptive controller's next step size, what every `prev:` signal will read, and
 every block's own state — integrator values, sample-time accumulators and held outputs, VCO and
 PWM phases, PMSM states, logic bits, counts. A `kind=pyblock`'s state object travels as
-`pickle` bytes, with no change to the block's own code.
+`pickle` bytes, with no change to the block's own code. It also holds each capacitor's last
+reported current, so the `I(name)` columns of a resumed run continue exactly too (see
+[Element currents](reading-output.md#element-currents)).
 
 It does **not** hold the netlist. A checkpoint is loaded *into* the deck you pass, and it
 refuses a deck that is not the one it came from — an edited value, a renamed node, an added
@@ -107,4 +109,7 @@ so the resumed run is bit-identical exactly as it is for the built-in blocks.
 A small binary file: a `GSCK` magic, a format version, then the state in `postcard` encoding,
 chosen because it round-trips every `f64` bit-exactly. It is not meant to be edited by hand and
 is not stable across format versions — a file from another version is refused up front, not
-misread. Size is a few hundred bytes to a few kilobytes for typical decks.
+misread. The one exception is the version before the current one, which still loads: it is the
+current layout without the capacitor currents, and a run resumed from it reports a capacitor's
+current as `NaN` until the next backward-Euler step re-anchors it: the next switching event or
+diode segment change, which on a deck that never switches does not come. Size is a few hundred bytes to a few kilobytes for typical decks.

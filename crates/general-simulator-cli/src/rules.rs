@@ -675,8 +675,9 @@ fn ratings_of(element: &ElementInstance) -> Result<(Vec<Rule>, Vec<String>), Str
 /// The waveform name of `element`'s own current, or why it does not have one.
 ///
 /// Only `V`, `L`, `E` and `H` carry a branch current as an MNA unknown. A resistor's,
-/// capacitor's or ideal switch's current is a product of the solution rather than part of it,
-/// so there is no `I(name)` column to watch -- as the CSV header of any switching deck shows.
+/// capacitor's, diode's or ideal switch's current is a product of the solution rather than part
+/// of it: the run writes it as an `I(name)` column after each step (#291), but a rule reads the
+/// solved unknowns, so it has nothing to watch (#292).
 ///
 /// This is an error rather than a warning because of what the alternative does: a rating that
 /// is accepted and never evaluated reads, in the summary table, exactly like a rating that was
@@ -687,8 +688,9 @@ fn branch_current(element: &ElementInstance) -> Result<String, String> {
         letter => Err(format!(
             "a current rating needs a branch current, and device {letter} does not have one \
              (only V, L, E and H do -- a resistor's or a switch's current is computed from the \
-             solution, not solved for). Write a `kind=rule` card naming a current you do have, \
-             or probe this one first."
+             solution, not solved for, and a rule reads only solved currents). Write a \
+             `kind=rule` card naming a current you do have, or put a zero-volt source in series \
+             and rate that."
         )),
     }
 }
@@ -2132,6 +2134,7 @@ G kind=sig2phys domain=voltage in=D
                     diode_names: Vec::new().into(),
                     diode_z: Vec::new(),
                     diode_raw_ioff: Vec::new(),
+                    scheme: dae_runtime::Scheme::Dc,
                 },
                 outputs: BTreeMap::new(),
                 gates: BTreeMap::new(),

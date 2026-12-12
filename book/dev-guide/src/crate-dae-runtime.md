@@ -74,6 +74,14 @@ numerically risky part of this project small enough to verify against hand-deriv
   `ADAPTIVE_STEP_HARD_CAP` (10,000,000 accepted adaptive steps — see `DaeError::
   AdaptiveStepStalled`). Causality and cycles are `block-graph-causality.md` /
   `block-graph-cycles.md`; the per-block RK4 convention is `block-graph-rk4.md`.
+- **`element_currents.rs`** — the current through every element that is not an MNA branch
+  (`R`, `C`, `D`, ideal switch, `I`, `G`, `F`), evaluated after each accepted step by whoever
+  writes the run (the CLI does). A linear element's current is read back from its own stamp,
+  built alone by `general-mna`, so no value is parsed twice; a capacitor's is the integrator's
+  companion current for the step's `Scheme`, which every `OperatingPoint` now records in its
+  `scheme` field; a diode's or a switch's is its active segment's, from the step's LCP solution.
+  The module doc derives why these satisfy KCL at every step, and so why
+  $\sum_k v_k i_k = 0$ row by row.
 - **`step_control.rs`** — how a run picks its step size: `TimeStep::Fixed(dt)` (unchanged
   since before this module existed) or `TimeStep::Adaptive(AdaptiveConfig)`,
   local-truncation-error-driven, with `reltol`/`abstol` forming the per-unknown error scale

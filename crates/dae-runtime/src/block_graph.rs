@@ -2824,6 +2824,7 @@ where
         diode_names: Arc::from([]),
         diode_z: Vec::new(),
         diode_raw_ioff: Vec::new(),
+        scheme: crate::Scheme::Dc,
     };
     let mut x_prev_prev: Option<Vec<f64>> = None;
     let mut x_prev3: Option<Vec<f64>> = None;
@@ -3480,6 +3481,7 @@ where
             diode_names: ckpt.point_prev.diode_names.as_slice().into(),
             diode_z: ckpt.point_prev.diode_z.clone(),
             diode_raw_ioff: ckpt.point_prev.diode_raw_ioff.clone(),
+            scheme: crate::Scheme::Dc,
         };
         prev_diode_raw_ioff = ckpt.prev_diode_raw_ioff.clone();
         prev_segments = ckpt.prev_segments.as_ref().map(|v| {
@@ -3578,6 +3580,7 @@ where
                 })
                 .collect(),
             blocks: snapshot_block_states(blocks, block_states)?,
+            element_currents: Vec::new(),
         })
     };
     let mut last_checkpoint_t = t;

@@ -67,7 +67,25 @@ fn transient_mode_reproduces_the_hand_verified_rc_through_diode_curve() {
     ]);
 
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines[0], "t,V(a),V(b),V(c),I(V1)");
+    // The circuit's unknowns, then the current through each element that is not a branch
+    // (#291), in netlist order.
+    assert_eq!(lines[0], "t,V(a),V(b),V(c),I(V1),I(D1),I(R1),I(C1)");
+
+    // A series loop carries one current: through the diode, the resistor and the capacitor
+    // alike, and out of the source's positive terminal (so `I(V1)`, which flows into it, is its
+    // negative). Each is computed a different way -- the diode's from its LCP segment, the
+    // resistor's from its stamp, the capacitor's from the integrator's recursion -- so their
+    // agreement on every row is KCL holding for the reported currents.
+    for line in &lines[1..] {
+        let f: Vec<f64> = line.split(',').map(|v| v.parse().unwrap()).collect();
+        let (i_v1, i_d1, i_r1, i_c1) = (f[4], f[5], f[6], f[7]);
+        let scale = 1e-9 * (1.0 + i_r1.abs());
+        assert!((i_d1 - i_r1).abs() < scale, "{line}");
+        assert!((i_c1 - i_r1).abs() < scale, "{line}");
+        assert!((i_v1 + i_r1).abs() < scale, "{line}");
+        // Ohm's law across R1 = 1 ohm.
+        assert!((i_r1 - (f[2] - f[3])).abs() < scale, "{line}");
+    }
 
     // Row 2000 is t=2.0 (1-indexed data rows after the header, 1e-3 step size).
     let fields: Vec<&str> = lines[2000].split(',').collect();
