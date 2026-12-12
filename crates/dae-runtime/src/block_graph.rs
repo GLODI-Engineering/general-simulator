@@ -75,6 +75,32 @@ pub const ADAPTIVE_STEP_HARD_CAP: usize = 10_000_000;
 /// broadcast/flattening rule of its own (`Pid`, `Vco`, `Hysteresis`, `TransferFunction`, `Pwm`,
 /// `PhaseShiftPwm`, `Sig2Phys`). Returns the plain `f64` values in
 /// order, or a clear error naming the block the moment any input is a `Vector`.
+/// An `octfunc` call that failed, prefixed with how many inputs the block wires against how many
+/// parameters the function takes, when the two differ (#276). Octave's own error for that case
+/// (`'v' undefined`, `called with too many inputs`) is true but does not say the block is the
+/// one wiring the wrong number. Asked only on this failure path; a session that cannot answer
+/// leaves the error as it was.
+fn with_arity(
+    session: &mut octave_ffi::OctaveSession,
+    block: &str,
+    function: &str,
+    wired: usize,
+    error: octave_ffi::OctaveError,
+) -> octave_ffi::OctaveError {
+    let octave_ffi::OctaveError::Runtime { message, location } = error else {
+        return error;
+    };
+    match session.nargin(function) {
+        Ok(Some(takes)) if takes != wired => octave_ffi::OctaveError::Runtime {
+            message: format!(
+                "block `{block}` wires {wired} input(s); `{function}` takes {takes}. {message}"
+            ),
+            location,
+        },
+        _ => octave_ffi::OctaveError::Runtime { message, location },
+    }
+}
+
 fn require_all_scalar(block_name: &str, input_vals: &[SignalValue]) -> Result<Vec<f64>, DaeError> {
     input_vals
         .iter()
@@ -839,6 +865,11 @@ fn time_until_due(threshold: Option<f64>, time_since_sample: f64) -> Option<f64>
 /// before `on_step` -- which is the property this report needs too. Its
 /// [`BlockReport::severity`] is `GSIM_WARNING`, and its `block` is the block it is about.
 pub const SAMPLE_PERIOD_BELOW_STEP: &str = "sample-period-below-step";
+
+/// The name a [`BlockReport`] carries when an `octfunc` block's `function=` differs from the
+/// function its file defines (#276). The CLI turns it into the `oct-function-name-differs`
+/// warning.
+pub const OCT_FUNCTION_NAME_DIFFERS: &str = "oct-function-name-differs";
 
 /// The fixed sample period a block declared, or `None` for a block with no `ts=` and for one
 /// whose `ts=variable` asks for its own next hit.
@@ -2069,10 +2100,19 @@ fn evaluate_blocks(
                     // literal-numeric-argument protocol octave_ffi's own module doc comment
                     // documents), so every declared input must itself be a Scalar.
                     let flat_inputs = require_all_scalar(&block.name, &input_vals)?;
-                    *last_output = session
-                        .borrow_mut()
-                        .call(function, &flat_inputs, output_names.len())
-                        .map_err(DaeError::Octave)?;
+                    let called =
+                        session
+                            .borrow_mut()
+                            .call(function, &flat_inputs, output_names.len());
+                    *last_output = called.map_err(|error| {
+                        DaeError::Octave(with_arity(
+                            &mut session.borrow_mut(),
+                            &block.name,
+                            function,
+                            flat_inputs.len(),
+                            error,
+                        ))
+                    })?;
                 }
                 for (name, v) in output_names.iter().zip(last_output.iter()).skip(1) {
                     outputs.insert(name.clone(), SignalValue::Scalar(*v));
@@ -3160,6 +3200,30 @@ where
                         declared,
                         resolved,
                     });
+                }
+                // #276: Octave runs a function file's first function under the file's name,
+                // whatever its `function` line says, so `function=foo` on a `foo.m` defining
+                // `bar` ran `bar` and said nothing. Not refused -- the file is what runs -- but
+                // said, before the first step.
+                if let Some(defined) = std::fs::read_to_string(&declared)
+                    .ok()
+                    .as_deref()
+                    .and_then(octave_ffi::defined_function_name)
+                {
+                    if defined != *function {
+                        on_report(BlockReport {
+                            block: b.name.clone(),
+                            severity: 1,
+                            name: OCT_FUNCTION_NAME_DIFFERS.to_string(),
+                            message: format!(
+                                "block `{}` names the function `{function}`, and {} defines \
+                                 `{defined}`; Octave runs the file's function under the file's \
+                                 name, so `{defined}` is what runs",
+                                b.name,
+                                path.display()
+                            ),
+                        });
+                    }
                 }
                 BlockState::OctFunction {
                     session,

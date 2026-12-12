@@ -11,7 +11,7 @@ Where a code appears:
 - **On stderr**, as a line starting `error:` or `warning:` that carries the message and the hint, but not the code.
 - **In the editor**, before a run starts: the build and compile codes are gsim-core's, raised while a drawn sheet is turned into a netlist.
 
-This page lists all 114 codes: 51 raised by general-simulator (`docs/contract/solve-codes.json`) and 63 by gsim-core (`docs/contract/codes.json` at [`c92bab8`](https://github.com/GLODI-Engineering/gsim-core/blob/c92bab836e9ced612c11005d6df73913f7afabea/docs/contract/codes.json)). Both files are generated from their producers' code, and this page from them, by `scripts/generate-messages.py`. *What usually causes it* is written by hand, per code, in `book/user-guide/messages-causes.md`. A word in braces in a hint, such as `{candidates}`, is filled in from the failure's own values when the hint is shown.
+This page lists all 115 codes: 52 raised by general-simulator (`docs/contract/solve-codes.json`) and 63 by gsim-core (`docs/contract/codes.json` at [`c92bab8`](https://github.com/GLODI-Engineering/gsim-core/blob/c92bab836e9ced612c11005d6df73913f7afabea/docs/contract/codes.json)). Both files are generated from their producers' code, and this page from them, by `scripts/generate-messages.py`. *What usually causes it* is written by hand, per code, in `book/user-guide/messages-causes.md`. A word in braces in a hint, such as `{candidates}`, is filled in from the failure's own values when the hint is shown.
 
 ## Build: the sheet cannot be read as a document
 
@@ -817,6 +817,16 @@ An octfunc block's function file is missing.
 **What usually causes it.** A `kind=octfunc` block's `path=` names a file that does not exist, usually a typo. It is refused
 rather than run, because the function name alone might resolve to another file on Octave's path.
 
+### `oct-function-name-differs`
+
+**warning** · stage solve · raised by general-simulator
+
+An octfunc block names one function and its file defines another, which Octave runs under the file's name.
+
+**What usually causes it.** A warning, and the run goes on. A `kind=octfunc` block's `function=` names one function and its
+file's `function` line defines another. Octave runs a function file's first function under the
+file's name, so the file's function is what runs. Make the two names agree.
+
 ### `oct-function-resolves-to-another-file`
 
 **error** · stage solve · raised by general-simulator
@@ -835,7 +845,9 @@ The Octave interpreter failed while running a block.
 
 **What usually causes it.** The Octave interpreter failed: `octave-cli` is not on `PATH` (install Octave, or put it on
 `PATH`), the Octave process died, or the block's function raised an error, which the message
-quotes. See [The Octave escape hatch](octave-blocks.md).
+quotes. When an `octfunc` function takes a different number of parameters from the inputs the
+block wires, the message starts with both counts. See
+[The Octave escape hatch](octave-blocks.md).
 
 ### `py-block`
 

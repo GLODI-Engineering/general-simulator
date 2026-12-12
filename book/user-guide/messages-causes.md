@@ -234,11 +234,19 @@ A `kind=octfunc` block names one file, and Octave would run a different one with
 function name, usually a copy in the current working directory, which Octave searches first.
 Rename or remove the other file, or run from another directory.
 
+## oct-function-name-differs
+
+A warning, and the run goes on. A `kind=octfunc` block's `function=` names one function and its
+file's `function` line defines another. Octave runs a function file's first function under the
+file's name, so the file's function is what runs. Make the two names agree.
+
 ## octave
 
 The Octave interpreter failed: `octave-cli` is not on `PATH` (install Octave, or put it on
 `PATH`), the Octave process died, or the block's function raised an error, which the message
-quotes. See [The Octave escape hatch](octave-blocks.md).
+quotes. When an `octfunc` function takes a different number of parameters from the inputs the
+block wires, the message starts with both counts. See
+[The Octave escape hatch](octave-blocks.md).
 
 ## parse
 
