@@ -1201,6 +1201,25 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
         }
     }
 
+    // A block-driven source (#280): its value is a `kind=sig2phys` converter's output, which only
+    // exists once the block graph has been evaluated at a step. `solve_dc` takes no blocks, so
+    // the source reached the solver as an unresolved symbol and failed with "missing value for
+    // symbol". Refused here with the reason, the same way an ideal switch is just below.
+    if mode == "dc" {
+        if let Some((source, block)) = block_driven_source(&statements, &blocks) {
+            return Err(UsageError::BadValue {
+                flag: "--mode".into(),
+                value: mode,
+                expected: format!(
+                    "transient for this deck: source '{source}' takes its value from the \
+                     converter '{block}', a block output, and a DC operating point evaluates no \
+                     blocks. Run it in transient, or give the source a number for the DC point"
+                ),
+            }
+            .into());
+        }
+    }
+
     let (waveform, plot_name) = if mode == "dc" {
         let point = if ideal_switches.is_empty() {
             let point = solve_dc(&netlist, dialect, &diodes).map_err(|e| {
@@ -2316,6 +2335,33 @@ struct CheckpointArgs<'a> {
     out: Option<&'a Path>,
     every: Option<f64>,
     resume: Option<&'a Path>,
+}
+
+/// The first `V`/`I` source whose value names a `kind=sig2phys` converter, as
+/// `(source, converter)` (#280). Names compare without case, as the netlist's do.
+fn block_driven_source(
+    statements: &[general_spice_core::ast::Statement],
+    blocks: &[BlockInstance],
+) -> Option<(String, String)> {
+    let converters: Vec<&str> = blocks
+        .iter()
+        .filter(|b| matches!(b.kind, BlockKind::Sig2Phys { .. }))
+        .map(|b| b.name.as_str())
+        .collect();
+    statements.iter().find_map(|statement| {
+        let general_spice_core::ast::Statement::ElementInstance(element) = statement else {
+            return None;
+        };
+        if !matches!(element.device_letter, 'V' | 'I') {
+            return None;
+        }
+        element.raw_params.iter().find_map(|token| {
+            converters
+                .iter()
+                .find(|c| c.eq_ignore_ascii_case(token))
+                .map(|c| (element.name.clone(), (*c).to_string()))
+        })
+    })
 }
 
 /// `--version` output: the program name and version, one line, on stdout.
