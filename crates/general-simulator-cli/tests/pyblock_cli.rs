@@ -137,3 +137,91 @@ fn a_block_imports_a_module_in_its_own_directory_end_to_end() {
         );
     }
 }
+
+/// Writes `source` as `<name>.py` beside a one-block deck reading a constant, runs it for two
+/// steps, and returns the exit code and stderr (#275).
+fn run_inline_block(name: &str, kind: &str, source: &str, extra: &str) -> (Option<i32>, String) {
+    let dir = std::env::temp_dir().join(format!("gsim-pyblock-275-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{name}.py")), source).unwrap();
+    std::fs::write(
+        dir.join("case.cir"),
+        format!(
+            "V1 a 0 1\nR1 a 0 1k\nU kind=const value=1\nP kind={kind} path=./{name}.py inputs=U {extra}\n"
+        ),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_general-simulator"))
+        .current_dir(&dir)
+        .args([
+            "case.cir",
+            "--mode",
+            "transient",
+            "--tfinal",
+            "2e-6",
+            "--dt",
+            "1e-6",
+        ])
+        .output()
+        .expect("failed to run general-simulator binary");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn returning_more_values_than_the_block_declares_is_reported_as_a_count_mismatch() {
+    let (code, stderr) = run_inline_block(
+        "ptwo",
+        "pyblock",
+        "def start():\n    return {}\ndef output(state, t, dt, inputs):\n    return (1.0, 2.0)\n",
+        "",
+    );
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("block `P` declares 1 output(s); `output` in ./ptwo.py returned 2"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("must be real number"), "{stderr}");
+}
+
+#[test]
+fn output_defined_with_the_wrong_parameters_names_the_ones_it_is_called_with() {
+    let (_, stderr) = run_inline_block(
+        "psig",
+        "pyblock",
+        "def start():\n    return {}\ndef output(state, t):\n    return 1.0\n",
+        "",
+    );
+    assert!(
+        stderr.contains("`output` is called as `output(state, t, dt, inputs)`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_type_error_inside_the_body_is_not_blamed_on_the_signature() {
+    let (_, stderr) = run_inline_block(
+        "pbody",
+        "pyblock",
+        "def start():\n    return {}\ndef output(state, t, dt, inputs):\n    return len(1.0)\n",
+        "",
+    );
+    assert!(stderr.contains("TypeError"), "{stderr}");
+    assert!(!stderr.contains("is called as"), "{stderr}");
+}
+
+#[test]
+fn a_pyfunc_with_the_wrong_number_of_parameters_says_how_it_is_called() {
+    let (_, stderr) = run_inline_block(
+        "pf",
+        "pyfunc",
+        "def f(a, b):\n    return a + b\n",
+        "function=f",
+    );
+    assert!(
+        stderr.contains("`f` is called with 1 argument(s), one per input"),
+        "{stderr}"
+    );
+}

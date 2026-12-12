@@ -204,6 +204,30 @@ pub enum PyBlockError {
         sibling: PathBuf,
         resolved: PathBuf,
     },
+    /// `output`/`output_xc` (or a `pyfunc`'s function) returned a different number of values
+    /// from the outputs the block declares (#275).
+    ///
+    /// Before this a block declaring one output whose `output` returned `(1.0, 2.0)` failed as
+    /// `TypeError: must be real number, not tuple`, which names a Python conversion rather than
+    /// the mismatch. `block` is filled in by the caller that knows the block's name (see
+    /// [`PyBlockError::in_block`]); `function` is the Python function that returned.
+    OutputCount {
+        path: PathBuf,
+        block: Option<String>,
+        function: String,
+        declared: usize,
+        returned: usize,
+    },
+}
+
+impl PyBlockError {
+    /// Names the block this error belongs to, for the variants whose sentence needs it.
+    pub fn in_block(mut self, name: &str) -> Self {
+        if let PyBlockError::OutputCount { block, .. } = &mut self {
+            *block = Some(name.to_string());
+        }
+        self
+    }
 }
 
 impl std::fmt::Display for PyBlockError {
@@ -235,6 +259,19 @@ impl std::fmt::Display for PyBlockError {
                 "Python block {} raised in `{function}`: {message}",
                 path.display()
             ),
+            PyBlockError::OutputCount {
+                path,
+                block,
+                function,
+                declared,
+                returned,
+            } => {
+                match block {
+                    Some(name) => write!(f, "block `{name}` declares {declared} output(s); ")?,
+                    None => write!(f, "the block declares {declared} output(s); ")?,
+                }
+                write!(f, "`{function}` in {} returned {returned}", path.display())
+            }
             PyBlockError::SiblingImportShadowed {
                 path,
                 module,
@@ -283,6 +320,13 @@ pub enum PyInput<'a> {
 /// Python's own `traceback` module does the work rather than a hand-walk of the frame objects:
 /// `format_exception` is what every Python programmer already recognises, and `extract_tb`
 /// returns the frames as data.
+/// Whether `err` is the `TypeError` Python raises while binding a call's arguments to the
+/// function's parameters: it has no traceback, because no frame of the function was entered.
+/// A `TypeError` raised inside the function's body has one.
+fn is_binding_error(py: Python<'_>, err: &PyErr) -> bool {
+    err.is_instance_of::<pyo3::exceptions::PyTypeError>(py) && err.traceback(py).is_none()
+}
+
 fn py_failure(py: Python<'_>, err: &PyErr) -> (String, Option<PyLocation>) {
     let text = formatted_traceback(py, err).unwrap_or_else(|| err.to_string());
     (text, innermost_frame(py, err))
@@ -358,15 +402,49 @@ fn build_args<'py>(
     Ok(list)
 }
 
+/// What a block's output function returned, when it is not what the block declares.
+enum OutputsError {
+    /// Python could not convert it (an element that is not a number, a `None`).
+    Python(PyErr),
+    /// A sequence of the wrong length: `returned` values for `declared` outputs (#275).
+    Count { declared: usize, returned: usize },
+}
+
+impl From<PyErr> for OutputsError {
+    fn from(e: PyErr) -> Self {
+        OutputsError::Python(e)
+    }
+}
+
 /// Extracts `output()`/`output_xc()`'s own return value: a bare `float` when the block
 /// declares exactly one output (the natural Python idiom -- `return x`, not `return [x]`), or a
-/// `tuple`/`list` of `float`s matching a multi-output block's own declared count.
-fn extract_outputs(result: pyo3::Bound<'_, PyAny>, out_len: usize) -> PyResult<Vec<f64>> {
-    if out_len <= 1 {
-        let v: f64 = result.extract()?;
-        return Ok(vec![v]);
+/// `tuple`/`list` of `float`s matching a multi-output block's own declared count. A one-element
+/// sequence is accepted for a one-output block too. A sequence of any other length is a
+/// [`OutputsError::Count`], so the mismatch is reported as one rather than as the `TypeError`
+/// converting it would raise.
+fn extract_outputs(
+    result: pyo3::Bound<'_, PyAny>,
+    out_len: usize,
+) -> Result<Vec<f64>, OutputsError> {
+    let declared = out_len.max(1);
+    if declared == 1 {
+        if let Ok(v) = result.extract::<f64>() {
+            return Ok(vec![v]);
+        }
+        // Not a number: a sequence of the wrong length is a count mismatch; anything else is
+        // Python's own conversion error, raised by extracting it as a number.
+        if result.is_instance_of::<pyo3::types::PyString>() || result.try_iter().is_err() {
+            return Ok(vec![result.extract::<f64>()?]);
+        }
     }
-    extract_vector(result)
+    let values = extract_vector(result)?;
+    if values.len() != declared {
+        return Err(OutputsError::Count {
+            declared,
+            returned: values.len(),
+        });
+    }
+    Ok(values)
 }
 
 /// Extracts `derivative()`'s own return value: always array-like (`dxc/dt`, one entry per `xc`
@@ -557,8 +635,8 @@ impl PyBlockInstance {
             let result = output_fn
                 .bind(py)
                 .call1((self.state.bind(py), t, dt, args))
-                .map_err(|e| self.exception(py, "output", e))?;
-            extract_outputs(result, out_len).map_err(|e| self.exception(py, "output", e))
+                .map_err(|e| self.call_failure(py, "output", "(state, t, dt, inputs)", e))?;
+            extract_outputs(result, out_len).map_err(|e| self.outputs_error(py, "output", e))
         })
     }
 
@@ -588,8 +666,8 @@ impl PyBlockInstance {
             let result = output_xc_fn
                 .bind(py)
                 .call1((self.state.bind(py), t, dt, args, xc_arr))
-                .map_err(|e| self.exception(py, "output_xc", e))?;
-            extract_outputs(result, out_len).map_err(|e| self.exception(py, "output_xc", e))
+                .map_err(|e| self.call_failure(py, "output_xc", "(state, t, dt, inputs, xc)", e))?;
+            extract_outputs(result, out_len).map_err(|e| self.outputs_error(py, "output_xc", e))
         })
     }
 
@@ -610,7 +688,7 @@ impl PyBlockInstance {
             update_fn
                 .bind(py)
                 .call1((self.state.bind(py), t, dt, args))
-                .map_err(|e| self.exception(py, "update", e))?;
+                .map_err(|e| self.call_failure(py, "update", "(state, t, dt, inputs)", e))?;
             Ok(())
         })
     }
@@ -635,7 +713,7 @@ impl PyBlockInstance {
             update_fn
                 .bind(py)
                 .call1((self.state.bind(py), t, dt, args, xc_arr))
-                .map_err(|e| self.exception(py, "update", e))?;
+                .map_err(|e| self.call_failure(py, "update", "(state, t, dt, inputs, xc)", e))?;
             Ok(())
         })
     }
@@ -674,7 +752,9 @@ impl PyBlockInstance {
             let result = f
                 .bind(py)
                 .call1((self.state.bind(py), t, dt, args))
-                .map_err(|e| self.exception(py, "next_sample_hit", e))?;
+                .map_err(|e| {
+                    self.call_failure(py, "next_sample_hit", "(state, t, dt, inputs)", e)
+                })?;
             result
                 .extract::<f64>()
                 .map_err(|e| self.exception(py, "next_sample_hit", e))
@@ -707,7 +787,9 @@ impl PyBlockInstance {
             let result = f
                 .bind(py)
                 .call1((self.state.bind(py), t, dt, args, xc_arr))
-                .map_err(|e| self.exception(py, "next_sample_hit", e))?;
+                .map_err(|e| {
+                    self.call_failure(py, "next_sample_hit", "(state, t, dt, inputs, xc)", e)
+                })?;
             result
                 .extract::<f64>()
                 .map_err(|e| self.exception(py, "next_sample_hit", e))
@@ -740,7 +822,7 @@ impl PyBlockInstance {
             let result = derivative_fn
                 .bind(py)
                 .call1((self.state.bind(py), t, args, xc_arr))
-                .map_err(|e| self.exception(py, "derivative", e))?;
+                .map_err(|e| self.call_failure(py, "derivative", "(state, t, inputs, xc)", e))?;
             extract_vector(result).map_err(|e| self.exception(py, "derivative", e))
         })
     }
@@ -838,6 +920,47 @@ impl PyBlockInstance {
             self.state = state.unbind();
             Ok(())
         })
+    }
+
+    /// A failure of the call itself. A `TypeError` with no traceback was raised by Python
+    /// while binding the arguments, before the function's body ran: the function is defined
+    /// with the wrong parameters, so the error says which ones it is called with (#275).
+    fn call_failure(
+        &self,
+        py: Python<'_>,
+        function: &'static str,
+        signature: &str,
+        err: PyErr,
+    ) -> PyBlockError {
+        let wrong_signature = is_binding_error(py, &err);
+        let mut failure = self.exception(py, function, err);
+        if wrong_signature {
+            if let PyBlockError::Exception { message, .. } = &mut failure {
+                message.push_str(&format!(
+                    "; `{function}` is called as `{function}{signature}`, so it must take \
+                     exactly those parameters"
+                ));
+            }
+        }
+        failure
+    }
+
+    fn outputs_error(
+        &self,
+        py: Python<'_>,
+        function: &'static str,
+        err: OutputsError,
+    ) -> PyBlockError {
+        match err {
+            OutputsError::Python(e) => self.exception(py, function, e),
+            OutputsError::Count { declared, returned } => PyBlockError::OutputCount {
+                path: self.path.clone(),
+                block: None,
+                function: function.to_string(),
+                declared,
+                returned,
+            },
+        }
     }
 
     fn exception(&self, py: Python<'_>, function: &'static str, err: PyErr) -> PyBlockError {
@@ -1165,13 +1288,36 @@ mod pure_function {
         pub fn call(&self, inputs: &[PyInput], out_len: usize) -> Result<Vec<f64>, PyBlockError> {
             Python::attach(|py| {
                 let args = build_positional_args(py, inputs).map_err(|e| self.exception(py, e))?;
-                let result = self
-                    .function
-                    .bind(py)
-                    .call1(args)
-                    .map_err(|e| self.exception(py, e))?;
-                extract_outputs(result, out_len).map_err(|e| self.exception(py, e))
+                let result = self.function.bind(py).call1(args).map_err(|e| {
+                    let wrong_signature = super::is_binding_error(py, &e);
+                    let mut failure = self.exception(py, e);
+                    if wrong_signature {
+                        if let PyBlockError::Exception { message, .. } = &mut failure {
+                            message.push_str(&format!(
+                                "; `{}` is called with {} argument(s), one per input, in the \
+                                 order `inputs=` lists them",
+                                self.function_name,
+                                inputs.len()
+                            ));
+                        }
+                    }
+                    failure
+                })?;
+                extract_outputs(result, out_len).map_err(|e| self.outputs_error(py, e))
             })
+        }
+
+        fn outputs_error(&self, py: Python<'_>, err: super::OutputsError) -> PyBlockError {
+            match err {
+                super::OutputsError::Python(e) => self.exception(py, e),
+                super::OutputsError::Count { declared, returned } => PyBlockError::OutputCount {
+                    path: self.path.clone(),
+                    block: None,
+                    function: self.function_name.clone(),
+                    declared,
+                    returned,
+                },
+            }
         }
 
         fn exception(&self, py: Python<'_>, err: PyErr) -> PyBlockError {

@@ -845,7 +845,10 @@ A Python block failed.
 
 **What usually causes it.** A `kind=pyblock` or `kind=pyfunc` block failed: its `.py` file could not be loaded, it does not
 define the function the block needs, or the function raised an exception, which the message
-quotes. See [The Python escape hatch](python-blocks.md).
+quotes. Two cases are named rather than quoted as Python's `TypeError`: `output` returning a
+different number of values from the outputs the block declares (`fields.reason` is
+`output-count`, with `declared` and `returned`), and a function defined with the wrong parameters,
+where the message adds how the engine calls it. See [The Python escape hatch](python-blocks.md).
 
 ### `py-block-requires-next-sample-hit-for-variable-sample-time`
 

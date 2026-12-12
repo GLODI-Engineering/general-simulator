@@ -1958,11 +1958,11 @@ fn evaluate_blocks(
                             .map_err(DaeError::PyBlock)?;
                         instance
                             .call_xc(t, elapsed, &py_inputs, xc, output_names.len())
-                            .map_err(DaeError::PyBlock)?
+                            .map_err(|e| DaeError::PyBlock(e.in_block(&block.name)))?
                     } else {
                         instance
                             .call(t, elapsed, &py_inputs, output_names.len())
-                            .map_err(DaeError::PyBlock)?
+                            .map_err(|e| DaeError::PyBlock(e.in_block(&block.name)))?
                     };
                     // Optional, always a no-op if update() wasn't defined -- see cscript's own
                     // arm above and pyblock_ffi's module doc comment, "The optional
@@ -2028,7 +2028,7 @@ fn evaluate_blocks(
                         .collect();
                     *last_output = instance
                         .call(&py_inputs, output_names.len())
-                        .map_err(DaeError::PyBlock)?;
+                        .map_err(|e| DaeError::PyBlock(e.in_block(&block.name)))?;
                 }
                 for (name, v) in output_names.iter().zip(last_output.iter()).skip(1) {
                     outputs.insert(name.clone(), SignalValue::Scalar(*v));
