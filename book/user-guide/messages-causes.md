@@ -120,6 +120,19 @@ saved: a `kind=cscript` whose library exports none of `cscript_state_size`, `csc
 and `cscript_state_read`, so its state is a C object only that library can lay out. Add the
 three functions, or run without a checkpoint. Nothing is written partially.
 
+## diode-without-parameters
+
+A `D` element has no `kind=ideal_diode` card naming it, so it has no piecewise-linear
+parameters. A `D` line carries only its two nodes; the parameters are on a separate card with
+the same name:
+
+```text
+D1 2 0 idealdiodemodel
+D1 kind=ideal_diode g_on=100 g_off=0 v_f=0.4 v_breakdown=-100 g_breakdown=0
+```
+
+The record names the element and its line. The run is refused before any step, in both modes.
+
 ## duplicate-block-name
 
 Two blocks share one name, so a reference to it could mean either. Usually a block copied and
@@ -137,8 +150,7 @@ per block. Usually a controller with no output limit; give the `pid` a clamp, or
 An expression in the netlist could not be evaluated: it names a symbol that nothing defines (a
 misspelt `.param`, or a parameter whose own default reads an undefined name; the message follows
 the chain to the name to fix), it divides by zero, or it takes the square root of a negative
-number. A `D` element with no `kind=ideal_diode` parameters on its line reports this too, as a
-missing symbol named after the diode (`D1_Ioff`).
+number.
 
 ## gate-target-not-sig2-voltage
 
@@ -317,8 +329,11 @@ in the file does not matter.
 
 ## unknown-diode-input
 
-A device declaration matches no element in the circuit: typically a `--devices` file naming a
-device the netlist does not have, or a `kind=ideal_diode` line written without its two nodes.
+A `kind=ideal_diode` card gives parameters for a device the netlist has no `D` element for:
+usually a misspelt name, a `--devices` file naming a device the netlist does not have, or a
+diode element that was deleted while its card was kept. The record names the card and, when the
+card is in the netlist, its line. The opposite case, a diode with no card, is
+`diode-without-parameters`.
 
 ## unknown-flag
 

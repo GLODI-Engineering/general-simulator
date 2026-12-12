@@ -186,6 +186,7 @@ pub const REGISTRY: &[CodeSpec] = {
     spec("checkpoint-format", SOLVE, E, "A checkpoint file is not one this engine can read."),
     spec("checkpoint-io", IO, E, "A checkpoint file could not be read or written."),
     spec("checkpoint-unsupported-block", SOLVE, E, "A block's state cannot be saved in a checkpoint."),
+    spec("diode-without-parameters", SOLVE, E, "A D element has no kind=ideal_diode card naming it, so it has no piecewise-linear parameters."),
     spec("duplicate-block-name", SOLVE, E, "Two blocks share one name."),
     spec("duty-out-of-range", SOLVE, W, "A modulator was asked for a duty outside [0, 1] and clamped it; reported once per block."),
     spec("evaluate", SOLVE, E, "An expression in the netlist could not be evaluated."),
@@ -216,7 +217,7 @@ pub const REGISTRY: &[CodeSpec] = {
     spec("stop-requested", SOLVE, W, "A rule asked the run to stop and it stopped cleanly."),
     spec("table-input-out-of-range", SOLVE, W, "A table was read outside its first and last point and held the endpoint; reported once per block."),
     spec("unknown-block-input", SOLVE, E, "A block reads a signal no block produces."),
-    spec("unknown-diode-input", SOLVE, E, "A diode in the netlist has no piecewise-linear parameters."),
+    spec("unknown-diode-input", SOLVE, E, "A kind=ideal_diode card gives parameters for a device the netlist has no diode element for."),
     spec("unknown-flag", USAGE, E, "A command-line argument is not a flag this program knows, or came before the netlist path."),
     spec("unreadable-file", IO, E, "An input file named on the command line could not be read."),
     spec("vector-signal-not-supported", SOLVE, E, "A block that takes a scalar was given a vector signal."),
@@ -718,7 +719,8 @@ pub fn variant_path(error: &DaeError) -> &'static str {
             LcpError::MaxIterationsExceeded { .. } => "Lcp(MaxIterationsExceeded)",
             LcpError::NonFiniteInput => "Lcp(NonFiniteInput)",
         },
-        DaeError::UnknownDiodeInput(_) => "UnknownDiodeInput",
+        DaeError::UnknownDiodeInput { .. } => "UnknownDiodeInput",
+        DaeError::DiodeWithoutParameters { .. } => "DiodeWithoutParameters",
         DaeError::UnknownBlockInput(_) => "UnknownBlockInput",
         DaeError::AlgebraicLoop { .. } => "AlgebraicLoop",
         DaeError::CScript(inner) => match inner {
@@ -1134,9 +1136,16 @@ fn dae_known(error: &DaeError) -> Known {
         // instant, and which configuration, arrive through `DaeError::AtStep` -- see this
         // match's last arm -- and `lcp_path_fields` adds what the tableau itself knows.
         DaeError::Lcp(inner) => known("lcp", nowhere(), lcp_path_fields(inner)),
-        DaeError::UnknownDiodeInput(name) => {
-            known("unknown-diode-input", at_element(name), no_fields())
-        }
+        DaeError::UnknownDiodeInput { name, line } => known(
+            "unknown-diode-input",
+            at_element_line(name, *line),
+            no_fields(),
+        ),
+        DaeError::DiodeWithoutParameters { element, line } => known(
+            "diode-without-parameters",
+            at_element_line(element, *line),
+            no_fields(),
+        ),
         // The name is in `fields`, not in `where`: it does not name anything in this netlist,
         // which is the whole complaint. A `where.element` a consumer could not find would look
         // like a lookup failure of its own.
@@ -1559,6 +1568,15 @@ fn nowhere() -> Where {
 fn at_element(element: &str) -> Where {
     Where {
         element: Some(element.to_string()),
+        ..Where::default()
+    }
+}
+
+/// [`at_element`], with the netlist line when the producer knew it.
+fn at_element_line(element: &str, line: Option<usize>) -> Where {
+    Where {
+        element: Some(element.to_string()),
+        netlist_line: line.map(|line| line as u64),
         ..Where::default()
     }
 }
