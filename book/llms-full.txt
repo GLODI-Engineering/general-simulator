@@ -1494,6 +1494,14 @@ ones documented in its own `## Parameters` (plus `ic=`/`y0=` below), and the esc
 (`cscript`/`pyblock`/`pyfunc`/`octfunc`/`octblock`) take no free-form parameters from the
 netlist line either.
 
+**Parameter expressions.** A numeric field may be written as an expression wrapped in
+`{...}` or `'...'`, as an element card's value may: `va={A}`, `freq='2*F'`. It is evaluated
+once, when the deck is built, against the deck's `.param` values, and inside a `.subckt`
+against that body's formal parameters, so each instance of a subcircuit can give its blocks
+their own values (general-mna#148). The expression must contain no spaces, since a space ends
+a field. One that names no `.param` or formal is refused: `line N: device '<name>' field
+'<key>' = {<expr>} does not evaluate: ...`. A field that is not wrapped is read as written.
+
 **Initial conditions.** Every block that carries state across steps accepts an optional
 `ic=` (each such variant's own `## Parameters` says what it means there); an `ic=` on any
 other kind is rejected rather than dropped — `line N: device '<name>' field 'ic': this kind
@@ -3060,8 +3068,8 @@ reference a run can be graded against.
 **Library:** Sources
 
 **Description**
-Reads a text table once, at build time, and becomes one output per value column. Between
-samples it is exactly [`BlockKind::Pwl`] (`interp=linear`, the default) or
+Reads a classic CSV file once, at build time, and becomes one output per value column.
+Between samples it is exactly [`BlockKind::Pwl`] (`interp=linear`, the default) or
 [`BlockKind::Pwc`] (`interp=hold`): the file supplies breakpoints and the existing
 interpolation answers every question about what the waveform is between them, so a
 capture and a hand-written `points=` list of the same numbers are the same waveform.
@@ -3080,9 +3088,8 @@ first channel) and `CH2` (the second), each nameable anywhere a signal is.
 That makes a header-derived name a claim on the signal namespace, so a capture whose
 second column is headed `OUT` claims `OUT`. A clash with a block that already has that
 name is a hard error (`DuplicateBlockName`) rather than one silently winning, and
-`outputs=` is how it is resolved. Two columns of one capture claiming the *same* name —
-what a units row above the data does, since `second,Volt,Volt` is a preamble line of the
-data's own width — is refused the same way, by
+`outputs=` is how it is resolved. Two columns of one capture claiming the *same* name are
+refused the same way, by
 [`crate::wave_file::WaveFileError::DuplicateOutputName`]: a `ref=` naming the pair could
 not say which channel it meant.
 
@@ -3091,11 +3098,9 @@ not say which channel it meant.
   directory**, not the netlist's directory: the same rule `kind=cscript`'s `lib=` and
   `kind=pyblock`'s `path=` already follow.
 - `outputs=<n1,n2,...>` — optional; names the outputs, overriding the file's header.
-- `time=<column>` / `cols=<c1,c2>` — optional; which column is time (default: the
-  first), and which become outputs (default: all the others). Either may be a 1-based
-  position or a name from the header. `time=none` says the file has **no** time column,
-  a file of pure amplitudes such as an ADC log: every column becomes an output, and
-  `tstep=` is required to give the time base.
+- `time=<column>` / `cols=<c1,c2>` — optional; which column is time, in seconds
+  (default: the first), and which become outputs (default: all the others). Either may
+  be a 1-based position or a name from the header.
 - `interp=linear|hold` — optional (default `linear`).
 - `after=hold|repeat|zero|error` — optional (default `hold`); what the source does past
   the capture's last sample. `error` refuses a run that would outlast the data, which is
@@ -3104,35 +3109,38 @@ not say which channel it meant.
   sample's time so the capture starts at `t = 0`). A scope export is centred on its
   trigger and starts negative; a capture that silently began at `t = -5 ms` would put a
   whole comparison half a window out of phase.
-- `tstep=<seconds>` / `tstart=<seconds>` — optional; the capture's time is
-  `tstart + tstep * row` and the time column's own values go unread. For the export
-  family that writes a sample **index** in the first column and the real time base only
-  in the header, as a `Start` and an `Increment`: nothing in the data rows can recover
-  it, so it is given here rather than inferred. `tstep=` turns this on, `tstart=`
-  defaults to 0 beside it, and `tstart=` alone is refused. `tshift=` then applies to the
-  synthesised times exactly as it does to a file's own.
 - `scale=` / `offset=` — optional; `scale * v + offset` per value, for a ×10 probe or a
   removed DC offset.
-- `skip=<n>` / `delim=<char>` — optional; override the preamble detection (any leading
-  line whose first field is not a number) and the separator detection.
+
+**File format**
+Only classic CSV is read (general-mna#149):
+- values separated by commas, with a decimal point in every number;
+- line 1 is the column header, one name per column;
+- every line after it is one sample, with one field per column.
+
+`LF` or `CRLF` line endings, blank lines at the very end and a UTF-8 byte-order mark
+are accepted. Nothing else is: a semicolon, tab or space separator, a decimal comma, a
+file with no header line, text between the header and the first sample (an instrument's
+metadata preamble, a units row), and a blank or comment line are each refused. The
+message says what classic CSV is, names what was found and on which line, and says to
+convert the file. The fields `skip=`, `delim=`, `tstart=`, `tstep=` and `time=none`,
+which configured an earlier, tolerant loader, are refused by name.
 
 **Errors**
-Every refusal names the file and, where there is one, the line: a missing file, a ragged
-row, a non-numeric field, a time column that decreases, a one-column file (naming
-`time=none` with `tstep=`, the way it loads if that column is the values), `time=none`
-without `tstep=`, a column that is not there (listing the ones that are), and a number
-written with a decimal comma —
-which is refused rather than guessed at, because `0,001;1,23` is four fields with a
-comma separator and two numbers without one. Two outputs that would share a name are
-refused too, as is a time column of consecutive integers from zero — a sample index read
-as seconds is a 10 ms capture stretched over 20 s with nothing on screen to show it, and
-`tstep=` is the answer the message names. See [`crate::wave_file::WaveFileError`].
+Every refusal names the file and, where there is one, the line. Beyond the format
+refusals above: a missing file, a ragged row, a non-numeric field, a time column that
+decreases, a one-column header, a column that is not there (listing the ones that
+are), two outputs that would share a name, a non-finite sample (`nan`, `inf`), and a
+time column of consecutive integers from zero. That last one is a sample index read as
+seconds, a 10 ms capture stretched over 20 s with nothing on screen to show it, and the
+message says to convert the column to seconds. See
+[`crate::wave_file::WaveFileError`].
 
 **Netlist form**
 ```text
-NAME kind=filewave path=<file> [outputs=<n1,n2>] [time=<col>|none] [cols=<c1,c2>]
+NAME kind=filewave path=<file> [outputs=<n1,n2>] [time=<col>] [cols=<c1,c2>]
      [interp=linear|hold] [after=hold|repeat|zero|error] [tshift=auto|none|<s>]
-     [tstart=<s>] [tstep=<s>] [scale=<k>] [offset=<v>] [skip=<n>] [delim=<char>]
+     [scale=<k>] [offset=<v>]
 ```
 
 **Example**
@@ -5856,7 +5864,8 @@ line — the failure as a record a tool can branch on, beside the sentence on st
 ```
 
 `code` is the stable part and the one to branch on; `message` is for a person and nothing parses
-it. The full specification, the vocabulary and recorded examples are the L4 diagnostics contract
+it. Every code, with what usually causes it, is listed in
+[Messages and diagnostic codes](messages.md). The full specification, the vocabulary and recorded examples are the L4 diagnostics contract
 in `gsim-core`; this engine's own codes are declared in `docs/contract/solve-codes.json`, and the
 developer guide's [note on how this engine implements the output
 contract](../../dev-guide/src/output-contract.md) says where each record is written and which
@@ -7357,6 +7366,974 @@ things: a device is missing from `devices=`, a loss mechanism is not modelled at
 core loss), or a port is wired to the wrong node.
 
 
+<!-- User Guide / Messages and diagnostic codes -->
+
+<!-- AUTO-GENERATED by scripts/generate-messages.py -->
+<!-- Do not edit by hand: the codes come from docs/contract/solve-codes.json and gsim-core's docs/contract/codes.json, the causes from book/user-guide/messages-causes.md. -->
+
+# Messages and diagnostic codes
+
+Every failure and warning carries a **code**: a short, stable name such as `lcp` or `algebraic-loop`. The sentence beside it says what happened in this particular run and may be reworded at any time; the code never is, so it is what to search for, and what this page is keyed by. Each heading below is a code, so `messages.html#lcp` links straight to one.
+
+Where a code appears:
+
+- **In the event stream** (`--events`, or any run of a netlist that declares rules), as one JSON record per diagnostic: `{"record": "diagnostic", "stage": ..., "code": ..., "severity": ..., "message": ..., "hint": ...}`. `message` says what happened; `hint`, when present, says what to do about it. The record also carries `where` (the element, block or netlist line) and `fields` (the values involved) when the producer knows them.
+- **On stderr**, as a line starting `error:` or `warning:` that carries the message and the hint, but not the code.
+- **In the editor**, before a run starts: the build and compile codes are gsim-core's, raised while a drawn sheet is turned into a netlist.
+
+This page lists all 114 codes: 51 raised by general-simulator (`docs/contract/solve-codes.json`) and 63 by gsim-core (`docs/contract/codes.json` at [`c92bab8`](https://github.com/GLODI-Engineering/gsim-core/blob/c92bab836e9ced612c11005d6df73913f7afabea/docs/contract/codes.json)). Both files are generated from their producers' code, and this page from them, by `scripts/generate-messages.py`. *What usually causes it* is written by hand, per code, in `book/user-guide/messages-causes.md`. A word in braces in a hint, such as `{candidates}`, is filled in from the failure's own values when the hint is shown.
+
+## Build: the sheet cannot be read as a document
+
+### `cross-paradigm`
+
+**error** · stage build · raised by gsim-core
+
+**Hint:** Route through a converter, routing, hierarchy or annotation block.
+
+### `cyclic-subckt-def`
+
+**error** · stage build · raised by gsim-core
+
+**Hint:** Break the loop: a definition cannot hold an instance of itself, directly or through another definition.
+
+### `dangling`
+
+**error** · stage build · raised by gsim-core
+
+**Hint:** Add the block first, or correct the block id the wire names.
+
+### `duplicate`
+
+**error** · stage build · raised by gsim-core
+
+**Hint:** Give one of the two blocks another id.
+
+### `duplicate-bus-type`
+
+**error** · stage build, compile · raised by gsim-core
+
+**Hint:** Remove one of the two declarations, or rename one and the blocks that use it.
+
+### `duplicate-param`
+
+**error** · stage build · raised by gsim-core
+
+**Hint:** Rename the new sheet parameter, or change the existing '{name}' instead of adding a second.
+
+### `duplicate-subckt-def`
+
+**error** · stage build · raised by gsim-core
+
+**Hint:** Give the new subcircuit definition an id no other definition uses.
+
+### `duplicate-wire`
+
+**error** · stage build · raised by gsim-core
+
+**Hint:** Give the new wire an id no other wire uses, or leave its id out and one is chosen.
+
+### `invalid-block`
+
+**error** · stage build · raised by gsim-core
+
+**Hints**, one per case; the record carries the one that applies:
+
+- Give the block an id that starts with a letter and holds only letters, digits, '_' and '-'.
+- Use a type name as the component library spells it: lower case, dotted, for example 'passive.resistor'.
+- Set the rotation to 0, 90, 180 or 270.
+
+### `invalid-subckt`
+
+**error** · stage build · raised by gsim-core
+
+**Hints**, one per case; the record carries the one that applies:
+
+- Give the definition an id that starts with a letter and holds only letters, digits, '_' and '-'.
+- Give the port one of the subcircuit port kinds the message lists.
+
+### `port-dim-mismatch`
+
+**error** · stage build · raised by gsim-core
+
+**Hint:** Make both ends carry the same dimension: reshape the signal, or connect a port of the matching width.
+
+### `port-fan-in-on-signal`
+
+**error** · stage build · raised by gsim-core
+
+**Hint:** Remove wire '{existing_wire}' or this one. To combine two signals, wire both into a block that sums or selects them.
+
+### `port-kind-mismatch`
+
+**error** · stage build · raised by gsim-core
+
+**Hint:** Insert a converter, or correct the wire's kind.
+
+### `port-reserved-kind`
+
+**error** · stage build · raised by gsim-core
+
+**Hint:** Use a port kind of the current schema version in place of '{kind}'.
+
+### `unknown-block`
+
+**error** · stage build · raised by gsim-core
+
+**Hint:** Correct the block id, or add the block first.
+
+### `unknown-subckt-def`
+
+**error** · stage build, compile · raised by gsim-core
+
+**Hint:** Add subcircuit definition '{def_ref}' to the sheet, or point the instance at one it has.
+
+### `wrong-number-form`
+
+**error** · stage build · raised by gsim-core
+
+**Hint:** Write '{param}' in the form the component declares for it, for example a whole number for an integer parameter.
+
+## Compile: the sheet cannot be turned into a netlist
+
+### `ambiguous-from-tag`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Give each routing.goto its own tag, or keep only one of {candidates}.
+
+### `bad-code-build`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Correct {at} in the sheet's build plan.
+
+### `bad-initial-condition`
+
+**error** · stage compile · raised by gsim-core
+
+**Hints**, one per case; the record carries the one that applies:
+
+- Remove one of the two.
+- Write simulation.initial_conditions as a list of entries.
+- Give the entry at index {index} of simulation.initial_conditions a 'kind'.
+- Change the entry at index {index} to kind 'node' or 'block', or remove it.
+- Correct the block id in the entry at index {index}, or remove the entry.
+- Give the node entry at index {index} a node name and a number.
+
+### `bad-params`
+
+**error** · stage compile · raised by gsim-core
+
+**Hints**, one per case; the record carries the one that applies:
+
+- Give one parameter of the loop a number, so the others can be computed from it.
+- Correct '{text}' at {site}.
+- Give sheet parameter '{name}' a number, a boolean or an array of them.
+
+### `bad-promotion`
+
+**error** · stage compile · raised by gsim-core
+
+**Hints**, one per case; the record carries the one that applies:
+
+- Promote from a block inside '{def}', or correct the block id '{block}'.
+- Promote a parameter '{block}' has, or correct the name '{param}'.
+- Remove one of the two declarations of '{name}'.
+- Promote '{block}.{param}' under one name only.
+- Promote another parameter, or give '{block}.{param}' a value in place of its expression.
+- Rename '{name}' to a letter or underscore followed by letters, digits or underscores.
+
+### `bad-rating`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Give rating '{field}' a value it accepts, or remove it.
+
+### `bus-type-mismatch`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Give both blocks the same bus_type, or build a second bundle.
+
+### `conflicting-measurement-point`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Remove one: the wire is the drawing, and the parameter is the older way of naming a net by hand.
+
+### `cyclic-bus`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Wire the bundle in from a bus block upstream, not from the block's own output.
+
+### `cyclic-from-tag`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Wire the connection directly, or put a block between the routing.goto and the routing.from.
+
+### `duplicate-name`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Rename one of the two blocks.
+
+### `duplicate-net`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Rename one net. A net name's non-alphanumeric characters each become '_', so 'V-OUT' and 'V_OUT' are the same name, and a hand-written net name shares its namespace with the generated 'n_<block>_<port>' form.
+
+### `floating-port`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Wire the port to a node of the circuit.
+
+### `indexed-ref-arity`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Wire all {expected} of the block's indexed '{field}' ports, or declare fewer.
+
+### `invalid-bus-type`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Fix the sheet's declaration of bus type '{bus_type}'.
+
+### `measures-a-net-nothing-stamps-into`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Wire it to a node a component is connected to.
+
+### `missing-param`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Give the block a value for '{param}'.
+
+### `not-a-bus-source`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Drive the port from a routing.bus_creator or a routing.bus_assignment.
+
+### `pid-gain-not-a-number`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Give '{param}' a number, or a sheet parameter that resolves to one.
+
+### `pid-integral-time-zero`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Give 'ti' a non-zero value, or choose structure 'p' or 'pd' for a controller without an integral term.
+
+### `ref-not-an-output`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Fan out from the driving block's own output port instead of chaining from another consumer's input.
+
+### `retired-param`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Set '{param}' to {accepted|or}.
+
+### `routing-kind-unsupported`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Connect it through a named net instead.
+
+### `sig2phys-drives-a-node`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** To drive a voltage or a current into the circuit, draw a source.voltage.signal or a source.current.signal between the two nets and wire the signal '{converter}' reads to its 'u' input. A converter.sig2phys only drives a switch's gate.
+
+### `subsystem-bad-param`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Correct the declaration of '{name}' in the subsystem's parameters.
+
+### `subsystem-boundary-missing`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Point port '{port}' at a hierarchy.inport or hierarchy.outport inside the subsystem, or add one with id '{boundary_block}'.
+
+### `subsystem-bus-type-clash`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Declare the same members in the same order, or rename one of them.
+
+### `subsystem-code-build-clash`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Change the id of one of them.
+
+### `subsystem-duplicate-id`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Give one of the two an id used nowhere else in the sheet.
+
+### `subsystem-param-clash`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Remove one of them.
+
+### `subsystem-subckt-def-clash`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Change the id of one of them.
+
+### `subsystem-unknown-port`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Add '{port}' to the subsystem's ports, or wire to a port it declares.
+
+### `subsystem-unsupported-content`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Correct or remove the '{key}' inside the subsystem.
+
+### `subsystem-wire-crosses-boundary`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Cross the boundary through a subsystem port: wire to its hierarchy.inport or hierarchy.outport inside, and to the subsystem block outside.
+
+### `unconnected-ref`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Wire the port to the output of the block it should read.
+
+### `unconnected-subckt-port`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Wire the port to the net the definition expects there.
+
+### `undeclared-subckt-param`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Remove '{param}' from the instance, or declare it on definition '{def}'.
+
+### `underivable-define`
+
+**error** · stage compile · raised by gsim-core
+
+**Hints**, one per case; the record carries the one that applies:
+
+- Declare a sheet parameter named '{param}', or change the define's 'from' to name one this sheet declares.
+- Give sheet parameter '{param}' a number, a boolean or an array of them.
+
+### `unknown-bus-member`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Correct the name, or add '{member}' to the sheet's declaration of bus type '{bus_type}'.
+
+### `unknown-bus-type`
+
+**error** · stage compile · raised by gsim-core
+
+**Hints**, one per case; the record carries the one that applies:
+
+- Declare bus type '{bus_type}' in the sheet, or name one it declares.
+- Set the block's bus_type to a bus type the sheet declares.
+
+### `unknown-port`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Wire to one of the declared ports, {declared}, or correct the port name.
+
+### `unknown-target`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Compile for 'general-simulator', the one target this version knows.
+
+### `unknown-type`
+
+**error** · stage compile · raised by gsim-core
+
+**Hints**, one per case; the record carries the one that applies:
+
+- '{type}' is in the component library, but this engine cannot compile it yet. Replace the block with a component that compiles, or remove it.
+- Check the type name against the component library. The closest compilable types: {closest}.
+- Check the type name against the component library: no compilable type is close to '{type}'.
+
+### `unknown-variant`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Choose one of the values the component offers for '{param}'.
+
+### `unresolved-from-tag`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Add a routing.goto with tag '{tag}' on the same port kind, or correct the tag.
+
+### `vector-output-port`
+
+**error** · stage compile · raised by gsim-core
+
+**Hint:** Wire from the block's first output port instead.
+
+## Usage: the command line
+
+### `bad-value`
+
+**error** · stage usage · raised by general-simulator
+
+A command-line flag was given a value it does not accept.
+
+**What usually causes it.** A flag was given a value it does not accept, for example `--mode ac`. The
+message says what the flag accepts. `general-simulator --help` lists every flag with its values.
+
+### `incompatible-flags`
+
+**error** · stage usage · raised by general-simulator
+
+Two command-line flags were given together that cannot both apply.
+
+**What usually causes it.** Two flags were given that cannot both apply, and the message says why: `--dt` together with
+an adaptive-step flag (`--dt-max`, `--reltol`...), a checkpoint flag under `--mode dc`, or
+`--out-every` with `--format samples`.
+
+### `missing-value`
+
+**error** · stage usage · raised by general-simulator
+
+A command-line flag, or the netlist path, was given without its value.
+
+**What usually causes it.** A flag that takes a value was given last, with nothing after it (`--tfinal` at the end of the
+line), or no netlist path was given at all.
+
+### `unknown-flag`
+
+**error** · stage usage · raised by general-simulator
+
+A command-line argument is not a flag this program knows, or came before the netlist path.
+
+**What usually causes it.** An argument is not a flag this program knows (often a typo, or a flag from another simulator),
+or a flag came before the netlist path, which must come first:
+`general-simulator <netlist> [OPTIONS]`.
+
+## I/O: files
+
+### `checkpoint-io`
+
+**error** · stage io · raised by general-simulator
+
+A checkpoint file could not be read or written.
+
+**What usually causes it.** A checkpoint could not be read or written: the `--checkpoint-out` directory does not exist or is
+not writable, the disk is full, or the `--resume` file does not exist.
+
+### `io`
+
+**error** · stage io · raised by general-simulator
+
+A file could not be written, or another input/output operation failed.
+
+**What usually causes it.** Writing this run's output failed: the `--out` or `--events` path is in a directory that does not
+exist or is not writable, the disk is full, or the program reading stdout closed it early.
+
+### `unreadable-file`
+
+**error** · stage io · raised by general-simulator
+
+An input file named on the command line could not be read.
+
+**What usually causes it.** A file named on the command line could not be read: the netlist or `--devices` path does not
+exist (relative paths are taken from the current directory), or it is not readable.
+
+## Parse: the netlist cannot be read
+
+### `parse`
+
+**error** · stage parse · raised by general-simulator
+
+The netlist, or a card in it, could not be parsed.
+
+**What usually causes it.** The netlist, or a line the CLI reads itself (`kind=rule`, `kind=port`, `kind=measure`), could not
+be read: a syntax error, an unknown `kind=`, a field a kind does not accept, or a missing
+required field. The message names the line. See [Grammar overview](netlist-grammar.md) and the
+[Component Reference](component-reference.md).
+
+## Solve: the run
+
+### `adaptive-step-stalled`
+
+**error** · stage solve · raised by general-simulator
+
+The adaptive step controller shrank the step to its floor and the run could not advance.
+
+**What usually causes it.** The adaptive step controller kept shrinking the step and took more than `--max-steps` accepted
+steps (10,000,000 by default) without reaching `--tfinal`. Usual causes: an `--abstol` carried
+over from a circuit with much larger or smaller signals, so the error estimate is never met; or
+a switching circuit whose edges the controller resolves over and over. A fixed step (`--dt`) is
+the usual cure for a switching converter; see [Fixed vs. adaptive time stepping](time-stepping.md).
+
+### `algebraic-loop`
+
+**error** · stage solve · raised by general-simulator
+
+Blocks depend on each other within one step with no delay to break the loop.
+
+**What usually causes it.** Blocks read each other's outputs within the same step, so no evaluation order exists: a `sum`
+feeding a `pid` whose output feeds the same `sum`, or a block reading its own output. The message
+lists the loop, block by block. Break it by reading one block's previous output, `prev:<name>`,
+somewhere in the loop: a one-sample delay that turns it into sampled feedback. See
+[Signals](signals.md).
+
+### `block-initial-condition-length`
+
+**error** · stage solve · raised by general-simulator
+
+A block's ic= has a different length from the state it initialises.
+
+**What usually causes it.** A block was built with an `ic=` whose length differs from its number of states. A netlist cannot
+reach this code (general-mna checks the same thing when it reads the line, and names the line);
+it comes from a program that builds blocks directly through the Rust API.
+
+### `build`
+
+**error** · stage solve · raised by general-simulator
+
+The circuit's MNA system could not be assembled from the netlist.
+
+**What usually causes it.** The netlist parsed, but a statement in it cannot be turned into circuit equations: an element
+general-mna has no stamp for, an element with the wrong number of nodes, an unknown parameter on
+a device card, two elements with the same name, a current-controlled source naming an element
+that carries no branch current, a `K` naming an unknown inductor, or a `.IC` aimed at something
+the netlist does not have. The message names the element and, usually, the line.
+
+### `build-warning`
+
+**warning** · stage solve · raised by general-simulator
+
+Assembling the circuit's MNA system noticed something it did not apply, such as a .param nothing reads that could not be parsed, or a .NODESET hint.
+
+**What usually causes it.** Assembling the circuit noticed something it did not apply, and went on: typically a `.param`
+that nothing reads and that could not be parsed, or a `.NODESET`, which this simulator does not
+use. The run is otherwise unaffected; read the message to confirm the ignored line was not
+meant to matter.
+
+### `c-script`
+
+**error** · stage solve · raised by general-simulator
+
+A cscript block's library could not be loaded or called.
+
+**What usually causes it.** A `kind=cscript` block's library could not be loaded or called: the `lib=` path does not exist or
+is not a shared library for this platform, it was built for another architecture, or it does not
+export a function the block needs (the message names the symbol). When `lib=` has no suffix, the
+message lists every platform name that was tried and why each was refused. See
+[The CScript escape hatch](cscript.md).
+
+### `c-script-arity-mismatch`
+
+**error** · stage solve · raised by general-simulator
+
+A cscript library declares a different number of inputs or outputs from the deck.
+
+**What usually causes it.** The library exports `cscript_arity`, and the number of inputs or outputs it declares differs
+from what the netlist wires to the block (`in=`/`inputs=`, `outputs=`). Usually the C source and
+the netlist were edited separately. Without this check the mismatch would be an out-of-bounds
+array access in C, so it is refused before the first step.
+
+### `c-script-build-record-disagrees`
+
+**error** · stage solve · raised by general-simulator
+
+A cscript block states with expect= the defines its library was built with, and the build record beside the library disagrees or is missing.
+
+**What usually causes it.** The block states with `expect=` the defines its library was built with, and the build record
+beside the library says otherwise, or there is no record. The usual cause is a library left over
+from a build with other parameters: rebuild it from the deck's current values, or correct
+`expect=` if the deck is what is out of date. See [The CScript escape hatch](cscript.md).
+
+### `c-script-build-record-unreadable`
+
+**warning** · stage solve · raised by general-simulator
+
+A cscript block states with expect= the defines its library was built with, and the build record beside the library could not be read, so nothing was checked.
+
+**What usually causes it.** The block states `expect=`, and the build record beside its library exists but could not be
+read: a format this engine does not understand, or a damaged file. Nothing was checked, and the
+run went on. Regenerate the record with the build step that wrote it.
+
+### `c-script-requires-clone-for-adaptive-step`
+
+**error** · stage solve · raised by general-simulator
+
+A cscript block under adaptive stepping exports no cscript_clone, so a rejected step cannot be undone.
+
+**What usually causes it.** The run uses adaptive stepping (no `--dt`), which may reject a trial step and retry it, and the
+block's library does not export `cscript_clone`, so its state cannot be copied before the trial.
+Run with a fixed step (`--dt`), or add `cscript_clone` to the library.
+
+### `c-script-requires-next-sample-hit-for-variable-sample-time`
+
+**error** · stage solve · raised by general-simulator
+
+A cscript block with ts=variable exports no cscript_next_sample_hit.
+
+**What usually causes it.** The block declares `ts=variable`, so it decides when it is next sampled, and its library does
+not export `cscript_next_sample_hit`, the function that says when. Export it, or give the block a
+fixed `ts=`.
+
+### `checkpoint-deck-mismatch`
+
+**error** · stage solve · raised by general-simulator
+
+A checkpoint was resumed into a deck other than the one that wrote it.
+
+**What usually causes it.** `--resume` was given a checkpoint written by a different netlist: an element, block or device
+was added, removed or renamed since the checkpoint was taken, so the unknowns no longer line up.
+The message gives both unknown counts. Resume from a checkpoint taken from this same netlist, or
+start the run again. See [Checkpoint and resume](checkpoint-resume.md).
+
+### `checkpoint-format`
+
+**error** · stage solve · raised by general-simulator
+
+A checkpoint file is not one this engine can read.
+
+**What usually causes it.** The file given to `--resume` is not a checkpoint, is truncated, or was written by a version of
+general-simulator whose checkpoint format this one does not read.
+
+### `checkpoint-unsupported-block`
+
+**error** · stage solve · raised by general-simulator
+
+A block's state cannot be saved in a checkpoint.
+
+**What usually causes it.** The run asks for a checkpoint (`--checkpoint-out`), and it has a block whose state cannot be
+saved: a `kind=cscript` whose library exports none of `cscript_state_size`, `cscript_state_write`
+and `cscript_state_read`, so its state is a C object only that library can lay out. Add the
+three functions, or run without a checkpoint. Nothing is written partially.
+
+### `duplicate-block-name`
+
+**error** · stage solve · raised by general-simulator
+
+Two blocks share one name.
+
+**What usually causes it.** Two blocks share one name, so a reference to it could mean either. Usually a block copied and
+not renamed; the collision can also be with an extra output name a block declares
+(`outputs=` of a `cscript`, the outputs of a transform, `pmsm`, `pwm` or `pspwm`).
+
+### `duty-out-of-range`
+
+**warning** · stage solve · raised by general-simulator
+
+A modulator was asked for a duty outside [0, 1] and clamped it; reported once per block.
+
+**What usually causes it.** A `pwm` or `pspwm` block was driven with a duty outside $[0, 1]$, and clamped it. Reported once
+per block. Usually a controller with no output limit; give the `pid` a clamp, or put a
+`saturation` before the modulator.
+
+### `evaluate`
+
+**error** · stage solve · raised by general-simulator
+
+An expression in the netlist could not be evaluated.
+
+**What usually causes it.** An expression in the netlist could not be evaluated: it names a symbol that nothing defines (a
+misspelt `.param`, or a parameter whose own default reads an undefined name; the message follows
+the chain to the name to fix), it divides by zero, or it takes the square root of a negative
+number. A `D` element with no `kind=ideal_diode` parameters on its line reports this too, as a
+missing symbol named after the diode (`D1_Ioff`).
+
+### `gate-target-not-sig2-voltage`
+
+**error** · stage solve · raised by general-simulator
+
+A switch's gate names something other than a voltage-domain sig2phys converter.
+
+**What usually causes it.** An ideal switch's `ctrl=` names a block that is not a `kind=sig2phys` converter with
+`domain=voltage`: usually the `pwm`, `pid` or comparator block itself. A gate is a voltage, so the
+signal must cross into the circuit through a converter. Add `kind=sig2phys domain=voltage
+in=<block>` and name that in `ctrl=`. See [Gate bindings](gate-bindings.md).
+
+### `initial-condition`
+
+**error** · stage solve · raised by general-simulator
+
+The initial state could not be set from the netlist's ic= values.
+
+**What usually causes it.** The netlist's `ic=` values cannot all be met at once: a loop of capacitors whose declared
+voltages do not sum to zero, a capacitor with an `ic=` across an ideal voltage source of another
+value, or inductors in series declaring different currents. Remove the conflicting `ic=`, or make
+the values agree.
+
+### `lcp`
+
+**error** · stage solve · raised by general-simulator
+
+The complementarity problem that resolves the device segments has no solution the solver could find.
+
+**What usually causes it.** The solver that decides which diodes and switches conduct found no consistent combination at
+this step. The usual causes are in the circuit, not the solver: an inductor current with nowhere
+to go when its switch opens (no freewheeling diode, no snubber), two ideal devices in a loop with
+no resistance between them, or a voltage source shorted through conducting devices. The message
+says whether the very first configuration already had no solution (a deck problem) or the run had
+moved before failing (a problem at this instant), and the record gives the step and time.
+
+### `linear`
+
+**error** · stage solve · raised by general-simulator
+
+The circuit matrix is singular.
+
+**What usually causes it.** The circuit matrix is singular: some node voltage or branch current is not determined by the
+netlist. The usual causes are a floating node (connected only through capacitors, or not at
+all), a voltage source shorted by another voltage source or a loop of them, or inductors in series
+with no other path. Add a large resistor to ground on the floating node, or remove the redundant
+source.
+
+### `non-finite-block-output`
+
+**error** · stage solve · raised by general-simulator
+
+A block output is not a finite number, so the run was abandoned.
+
+**What usually causes it.** A block produced `NaN` or an infinite value, and the run was stopped there rather than feed it
+into the circuit. Usual causes: a division by a signal that reaches zero, `ln` or `sqrt` of a
+signal that goes negative, an unstable `tf` or `statespace`, or a script block returning garbage.
+The record names the block and the time.
+
+### `non-finite-matrix`
+
+**error** · stage solve · raised by general-simulator
+
+The circuit matrix holds a non-finite entry.
+
+**What usually causes it.** The circuit matrix holds an infinite or `NaN` entry. Almost always an infinite conductance: a
+resistor of value zero, or an ideal switch with `r_on=0`, both stamped as $1/R = \infty$. Give the
+resistance a small finite value instead.
+
+### `non-finite-state`
+
+**error** · stage solve · raised by general-simulator
+
+A solved unknown is not a finite number, so the run was abandoned.
+
+**What usually causes it.** A step solved and some unknowns came out `NaN` or infinite, so the run was stopped rather than
+write them as a waveform. The record names the unknowns. The causes are those of
+`non-finite-matrix` that the factorisation could not see, such as an overflow from a very large
+source across a very large resistance. The process exits 4.
+
+### `oct-block-does-not-support-adaptive-step`
+
+**error** · stage solve · raised by general-simulator
+
+An Octave block was used under adaptive stepping, which it does not support.
+
+**What usually causes it.** A `kind=octblock` block's state lives inside the shared Octave session and cannot be rolled back
+when an adaptive step is rejected. Run with a fixed step (`--dt`).
+
+### `oct-block-missing-required-file`
+
+**error** · stage solve · raised by general-simulator
+
+An Octave block's required function file is missing.
+
+**What usually causes it.** A `kind=octblock` block's `path=` directory lacks one of the `.m` files its contract requires; the
+message names the file it looked for. Usually a misspelt `function=`, or `path=` pointing at the
+wrong directory. See [The Octave escape hatch](octave-blocks.md).
+
+### `oct-block-requires-next-sample-hit-for-variable-sample-time`
+
+**error** · stage solve · raised by general-simulator
+
+An Octave block with ts=variable provides no next-sample-hit function.
+
+**What usually causes it.** A `kind=octblock` block declares `ts=variable` and its directory has no
+`<function>_next_sample_hit.m` to say when it is next sampled. Add the file, or give the block a
+fixed `ts=`.
+
+### `oct-function-file-missing`
+
+**error** · stage solve · raised by general-simulator
+
+An octfunc block's function file is missing.
+
+**What usually causes it.** A `kind=octfunc` block's `path=` names a file that does not exist, usually a typo. It is refused
+rather than run, because the function name alone might resolve to another file on Octave's path.
+
+### `oct-function-resolves-to-another-file`
+
+**error** · stage solve · raised by general-simulator
+
+An octfunc block's function name resolves to a different file from the one named.
+
+**What usually causes it.** A `kind=octfunc` block names one file, and Octave would run a different one with the same
+function name, usually a copy in the current working directory, which Octave searches first.
+Rename or remove the other file, or run from another directory.
+
+### `octave`
+
+**error** · stage solve · raised by general-simulator
+
+The Octave interpreter failed while running a block.
+
+**What usually causes it.** The Octave interpreter failed: `octave-cli` is not on `PATH` (install Octave, or put it on
+`PATH`), the Octave process died, or the block's function raised an error, which the message
+quotes. See [The Octave escape hatch](octave-blocks.md).
+
+### `py-block`
+
+**error** · stage solve · raised by general-simulator
+
+A Python block failed.
+
+**What usually causes it.** A `kind=pyblock` or `kind=pyfunc` block failed: its `.py` file could not be loaded, it does not
+define the function the block needs, or the function raised an exception, which the message
+quotes. See [The Python escape hatch](python-blocks.md).
+
+### `py-block-requires-next-sample-hit-for-variable-sample-time`
+
+**error** · stage solve · raised by general-simulator
+
+A Python block with ts=variable provides no next-sample-hit method.
+
+**What usually causes it.** A Python block declares `ts=variable` and its `.py` file does not define `next_sample_hit`, the
+function that says when it is next sampled. Define it, or give the block a fixed `ts=`.
+
+### `python-support-not-compiled-in`
+
+**error** · stage solve · raised by general-simulator
+
+The deck has a Python block and this binary was built without Python support.
+
+**What usually causes it.** The netlist has a `kind=pyblock` or `kind=pyfunc` block, and this binary was built without Python
+support, as the release binaries are. `general-simulator --capabilities` says `python=no` for such
+a binary. Build one with `cargo build --release -p general-simulator-cli --features python`.
+
+### `sample-period-below-step`
+
+**warning** · stage solve · raised by general-simulator
+
+A block's sample period is shorter than the solver step, so it runs slower than asked.
+
+**What usually causes it.** A sampled block's `ts=` is shorter than the solver step, so it runs once per step, slower than
+asked. Reduce `--dt` below the block's period, or lengthen `ts=`. See
+[Fixed vs. adaptive time stepping](time-stepping.md).
+
+### `sig2phys-used-as-circuit-node`
+
+**error** · stage solve · raised by general-simulator
+
+A sig2phys converter is wired into the circuit as a node.
+
+**What usually causes it.** A `kind=sig2phys` converter's name is used as a node on an element line. A converter has no
+terminals: it is consumed by name, as a source's value (`V1 a 0 VDRV`) or a switch's `ctrl=`.
+Wired as a node, it would be an undriven node silently solving to 0 V.
+
+### `source-not-sig2-physical-converter`
+
+**error** · stage solve · raised by general-simulator
+
+A source's value names a block that is not a sig2phys converter.
+
+**What usually causes it.** A `V` or `I` source's value names a block that is not a `kind=sig2phys` converter of the right
+domain (`domain=voltage` for `V`, `domain=current` for `I`): usually the controller block itself.
+Put a converter between the block and the source and name the converter.
+
+### `stop-requested`
+
+**warning** · stage solve · raised by general-simulator
+
+A rule asked the run to stop and it stopped cleanly.
+
+**What usually causes it.** A `kind=rule` with `action=stop` fired and the run ended cleanly before `--tfinal`. Not a
+failure: the event stream says which rule and when, and the final checkpoint is still written, so
+the run can be resumed once the rule is adjusted. The process exits 3. See
+[Rules and ratings](rules-and-ratings.md).
+
+### `table-input-out-of-range`
+
+**warning** · stage solve · raised by general-simulator
+
+A table was read outside its first and last point and held the endpoint; reported once per block.
+
+**What usually causes it.** A `kind=table` block was read below its first or above its last point and held the end value.
+Reported once per block. Extend the table, or check the signal driving it.
+
+### `unknown-block-input`
+
+**error** · stage solve · raised by general-simulator
+
+A block reads a signal no block produces.
+
+**What usually causes it.** A block reads a signal that no block or measured quantity produces: a misspelt block name in
+`in=`/`inputs=`, a reference to a block that was deleted, or a `ctrl=` naming nothing. Block order
+in the file does not matter.
+
+### `unknown-diode-input`
+
+**error** · stage solve · raised by general-simulator
+
+A diode in the netlist has no piecewise-linear parameters.
+
+**What usually causes it.** A device declaration matches no element in the circuit: typically a `--devices` file naming a
+device the netlist does not have, or a `kind=ideal_diode` line written without its two nodes.
+
+### `vector-signal-not-supported`
+
+**error** · stage solve · raised by general-simulator
+
+A block that takes a scalar was given a vector signal.
+
+**What usually causes it.** A block that takes a scalar was given a vector signal, or `sum`/`product` was given a mix of
+scalars and vectors. The developer guide's *Vector signals* chapter lists which blocks accept
+vectors and under what rule.
+
+### `vector-signal-size-mismatch`
+
+**error** · stage solve · raised by general-simulator
+
+A vector signal has a different length from the one the block expects.
+
+**What usually causes it.** Two vector signals feeding one block have different lengths, or a vector's length differs from
+the size the block declares (a matrix `gain`'s column count, a `statespace`'s input count).
+
+### `wave-capture-too-short`
+
+**error** · stage solve · raised by general-simulator
+
+A filewave capture declared after=error ends before the run does.
+
+**What usually causes it.** A `kind=filewave` block declares `after=error`, and its file ends before `--tfinal`. Refused
+before the first step, because past its last sample the source would hold a flat line. Shorten
+the run, capture more data, or choose `after=hold`, `repeat` or `zero`. See
+[Measured waveforms](measured-waveforms.md).
+
+
 ## Post-processing measurements
 
 
@@ -8745,6 +9722,9 @@ are the failures a *user* of the CLI/netlist grammar hits; the internal
 numerical/pivoting/testing traps a *contributor* hits live in the dev guide's
 [Journal and gotchas conventions](../dev-guide/journal-and-gotchas.md) chapter and in
 `docs/gotchas/` — this page is the user-facing subset.
+
+A run that failed with a diagnostic code (`lcp`, `algebraic-loop`, ...) is explained code by code
+in [Messages and diagnostic codes](messages.md).
 
 ## `GateTargetNotSig2Voltage` — `ctrl=` must name a `domain=voltage` `sig2phys` converter
 

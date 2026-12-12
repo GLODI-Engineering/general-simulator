@@ -41,3 +41,6 @@ tests/measure/__pycache__/
 # of running the real octave-cli in crates/octave-ffi's own tests and doc-verify/octfunc, never
 # something to commit.
 octave-workspace
+
+# Bytecode a script run leaves anywhere in the tree.
+__pycache__/

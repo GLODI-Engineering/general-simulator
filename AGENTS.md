@@ -82,6 +82,9 @@ The file itself is **generated** from `REGISTRY` in that same source file, where
 defined once with its stage, severity and summary: regenerate it with
 `cargo run -p dae-runtime --example write-codes-json`, never edit it by hand. A unit test and a
 CI step fail when the committed file differs from the registry.
+A new code also needs a `## <code>` section in `book/user-guide/messages-causes.md` saying what
+usually causes it, and `python3 scripts/generate-messages.py` rerun: the user guide's messages
+page is generated from this file, and its `--check` in `gates.sh` fails on a code with no cause.
 **Do not delete a code to make it pass**: removing or respelling one is a breaking change for
 every consumer and a `schema_version` bump in `gsim-core`'s own `docs/contract/codes.json`.
 

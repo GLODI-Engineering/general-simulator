@@ -275,7 +275,8 @@ line — the failure as a record a tool can branch on, beside the sentence on st
 ```
 
 `code` is the stable part and the one to branch on; `message` is for a person and nothing parses
-it. The full specification, the vocabulary and recorded examples are the L4 diagnostics contract
+it. Every code, with what usually causes it, is listed in
+[Messages and diagnostic codes](messages.md). The full specification, the vocabulary and recorded examples are the L4 diagnostics contract
 in `gsim-core`; this engine's own codes are declared in `docs/contract/solve-codes.json`, and the
 developer guide's [note on how this engine implements the output
 contract](../../dev-guide/src/output-contract.md) says where each record is written and which
