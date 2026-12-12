@@ -754,7 +754,9 @@ A block output is not a finite number, so the run was abandoned.
 **What usually causes it.** A block produced `NaN` or an infinite value, and the run was stopped there rather than feed it
 into the circuit. Usual causes: a division by a signal that reaches zero, `ln` or `sqrt` of a
 signal that goes negative, an unstable `tf` or `statespace`, or a script block returning garbage.
-The record names the block and the time.
+The record names the block and the time. When the value would drive the circuit through a
+`sig2phys` converter, the record still names the block that produced it, with the converter in
+`fields.converter`, and the process exits 4.
 
 ### `non-finite-matrix`
 

@@ -495,6 +495,19 @@ pub enum DaeError {
     NonFiniteState {
         unknowns: Vec<String>,
     },
+    /// A `kind=sig2phys` converter, the one way a block drives a source's value or a switch's
+    /// gate, was handed a value that is not finite (#273).
+    ///
+    /// Raised before the circuit is solved, so the solve is never blamed for it. Before this
+    /// the `NaN` reached the matrix and the run stopped as [`DaeError::NonFiniteState`], whose
+    /// sentence says a source or a gain overflowed -- while the cause was a block's arithmetic
+    /// (a division by zero in a script, `ln` of zero) that the run would have named had the
+    /// same output fed only other blocks. `input` is the signal the converter reads as the deck
+    /// writes it (`CTL`, or `prev:CTL`); `converter` is the `sig2phys` block.
+    NonFiniteDrive {
+        converter: String,
+        input: String,
+    },
     /// Another failure, with the step of the transient run it happened on attached: the step
     /// index, the solver time, and which piecewise-linear devices were conducting or blocking
     /// in the configuration that failed.
@@ -747,6 +760,11 @@ impl DaeError {
                  if the deck is what is out of date"
                     .to_string()
             }
+            DaeError::NonFiniteDrive { input, .. } => format!(
+                "Look at what `{input}` computes at this instant: a division by zero, `ln` or \
+                 `sqrt` of a value out of range, or a script returning NaN",
+                input = input.strip_prefix("prev:").unwrap_or(input)
+            ),
             DaeError::AtStep { inner, .. } => return inner.hint(),
             _ => return None,
         })
@@ -1032,6 +1050,11 @@ impl DaeError {
                 // `BlockKind` doc comments -- a read-only sibling repository here.
                 "block `{block}` was handed a vector signal of the wrong length -- \
                  expected: {expected}, got: {got}"
+            ),
+            DaeError::NonFiniteDrive { converter, input } => write!(
+                f,
+                "'{input}' is not a finite number, and it drives the circuit through the \
+                 converter `{converter}`, so the run was stopped before solving with it"
             ),
             DaeError::NonFiniteState { unknowns } => {
                 let names: Vec<&str> = unknowns.iter().map(String::as_str).collect();
