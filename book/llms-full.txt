@@ -8341,7 +8341,8 @@ A source's value names a block that is not a sig2phys converter.
 
 **What usually causes it.** A `V` or `I` source's value names a block that is not a `kind=sig2phys` converter of the right
 domain (`domain=voltage` for `V`, `domain=current` for `I`): usually the controller block itself.
-Put a converter between the block and the source and name the converter.
+Put a converter between the block and the source and name the converter. A source inside a
+`.subckt` is checked the same way, under its flattened name (`X1.Vs`).
 
 ### `stop-requested`
 

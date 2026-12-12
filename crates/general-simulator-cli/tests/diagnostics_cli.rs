@@ -546,3 +546,47 @@ fn a_syntax_error_record_carries_its_netlist_line() {
     assert!(message.contains("line 4: "), "{message}");
     assert!(stderr.contains(message), "{stderr}\n{message}");
 }
+
+/// #264: a source inside a `.subckt` driven by a converter of the wrong domain is refused as it
+/// is at the top level. Its flattened name `X1.Vs` starts with the instance's `X`, which used to
+/// skip the check; the run printed a waveform.
+#[test]
+fn a_wrong_domain_converter_inside_a_subckt_is_refused_like_at_the_top_level() {
+    let deck = |domain: &str| {
+        format!(
+            ".SUBCKT LEAF a b\nVs a b Vs_u\nSIG kind=sinwave va=5 freq=50\n\
+             Vs_u kind=sig2phys domain={domain} in=SIG\n.ENDS LEAF\n\
+             X1 n1 0 LEAF\nRload n1 0 10\n"
+        )
+    };
+    let args = |p: &Path| {
+        run(&[
+            p.to_str().unwrap(),
+            "--mode",
+            "transient",
+            "--tfinal",
+            "2e-3",
+            "--dt",
+            "1e-3",
+        ])
+    };
+    let wrong = write("subckt-wrong-domain.cir", &deck("current"));
+    let out = args(&wrong);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "source `X1.Vs` takes its value from block `X1.Vs_u`, which is a \
+             `sig2phys(domain=current)`. A source driven by a block must name a \
+             `sig2phys(domain=voltage)` converter"
+        ),
+        "{stderr}"
+    );
+    let right = write("subckt-right-domain.cir", &deck("voltage"));
+    let out = args(&right);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
