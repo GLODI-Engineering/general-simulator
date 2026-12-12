@@ -31,6 +31,8 @@ somewhere in the loop: a one-sample delay that turns it into sampled feedback. S
 
 A flag was given a value it does not accept, for example `--mode ac`. The
 message says what the flag accepts. `general-simulator --help` lists every flag with its values.
+`--mode dc` is also refused this way for a deck that needs blocks evaluated: an ideal switch,
+whose gate is block-driven, or a source whose value is a `kind=sig2phys` converter's output.
 
 ## block-initial-condition-length
 

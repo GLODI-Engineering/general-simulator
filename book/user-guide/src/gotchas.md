@@ -74,6 +74,22 @@ device is not run with some silently-assumed fixed gate state.
 
 **Fix:** run `--mode transient`. See [Command-line flags](cli-reference.md).
 
+## `--mode dc` rejects block-driven sources
+
+**Symptom:** a `--mode dc` run of a netlist whose `V` or `I` source takes its value from a
+`kind=sig2phys` converter fails with an error naming the source and the converter:
+
+```text
+error: invalid value 'dc' for --mode: expected transient for this deck: source 'V1' takes its value from the converter 'VDRV', a block output, and a DC operating point evaluates no blocks. Run it in transient, or give the source a number for the DC point
+```
+
+**Cause:** a converter's output exists only once the block graph has been evaluated at a step,
+and a DC operating point evaluates no blocks. Before this was checked, the source reached the
+solver as an unresolved name and failed with `missing value for symbol`. A source inside a
+`.subckt` is checked the same way, under its flattened name.
+
+**Fix:** run `--mode transient`, or give the source a number for the DC point.
+
 ## `CScriptRequiresCloneForAdaptiveStep` — adaptive stepping needs `cscript_clone`
 
 **Symptom:** a `kind=cscript` block fails at the very first step under adaptive stepping

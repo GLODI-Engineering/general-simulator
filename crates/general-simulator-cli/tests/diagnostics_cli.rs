@@ -590,3 +590,48 @@ fn a_wrong_domain_converter_inside_a_subckt_is_refused_like_at_the_top_level() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// #280: a DC operating point evaluates no blocks, so a source whose value is a converter's
+/// output is refused with the reason, instead of failing with "missing value for symbol".
+#[test]
+fn a_dc_run_with_a_block_driven_source_is_refused_with_the_reason() {
+    let deck = "V1 a 0 VDRV\nR1 a 0 1k\nSRC kind=const value=3\n\
+                VDRV kind=sig2phys domain=voltage in=SRC\n";
+    let path = write("dc-block-driven.cir", deck);
+    let events = scratch("dc-block-driven.jsonl");
+    let out = run(&[
+        path.to_str().unwrap(),
+        "--mode",
+        "dc",
+        "--events",
+        events.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "source 'V1' takes its value from the converter 'VDRV', a block output, and a DC \
+             operating point evaluates no blocks"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("missing value for symbol"), "{stderr}");
+    let records = diagnostics(&events);
+    assert_eq!(records.len(), 1, "{records:#?}");
+    assert_eq!(records[0]["code"], "bad-value", "{:#}", records[0]);
+    // The same deck runs in transient.
+    let out = run(&[
+        path.to_str().unwrap(),
+        "--mode",
+        "transient",
+        "--tfinal",
+        "2e-6",
+        "--dt",
+        "1e-6",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
