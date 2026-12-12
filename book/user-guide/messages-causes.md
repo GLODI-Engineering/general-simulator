@@ -270,10 +270,9 @@ be read: a syntax error, an unknown `kind=`, a field a kind does not accept, or 
 required field. The message names the line. See [Grammar overview](netlist-grammar.md) and the
 [Component Reference](component-reference.md).
 
-A current rating (`i_max=`, `i_sat=`) on a resistor, capacitor, diode or ideal switch is refused
-the same way. The run writes that element's current as an `I(name)` column, but a rule reads only
-the currents the solver solves for (`V`, `L`, `E`, `H`). Rate a zero-volt source in series with
-the element instead. See [Rules and ratings](rules-and-ratings.md).
+A current rating (`i_max=`, `i_sat=`) on a mutual inductance `K` is refused the same way, because a
+`K` carries no current of its own. Rate one of the inductors it couples instead. Any other element
+can be rated. See [Rules and ratings](rules-and-ratings.md).
 
 ## py-block
 

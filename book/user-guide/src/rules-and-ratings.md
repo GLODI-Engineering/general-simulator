@@ -72,23 +72,28 @@ came off a datasheet; exceeding it is not a matter of taste. The process exit co
 `2` after a run that violated one, and `0` after a run that did not — enough for a script to
 tell a trustworthy result from a plausible-looking one.
 
-**A current rating needs a device that has a solved current.** Only `V`, `L`, `E` and `H`
-contribute a branch current to the MNA unknowns; a resistor's, a capacitor's, a diode's or an
-ideal switch's current is computed from the solution rather than solved for. The run writes it as
-an `I(name)` column (see [Element currents](reading-output.md#element-currents)), but a rule reads
-only the solved unknowns, so there is nothing for it to watch. Writing `i_max=` on one of those is
-refused at load:
+**A current rating goes on any device that carries a current.** `V`, `L`, `E` and `H` carry a
+branch current as an MNA unknown. For a resistor, a capacitor, a diode, an ideal switch, a current
+source and a `G` or `F` source, the run computes the current from each step's solution (see
+[Element currents](reading-output.md#element-currents)). A rule reads that current on every step,
+the same way it reads a solved one. So a switch can be rated where it is declared, with no sense
+source:
 
 ```text
-line 9: device 'RL': a current rating needs a branch current, and device R does not have one
-(only V, L, E and H do -- a resistor's or a switch's current is computed from the solution,
-not solved for, and a rule reads only solved currents). Write a `kind=rule` card naming a
-current you do have, or put a zero-volt source in series and rate that.
+DSW in sw idealswitchmodel i_max=1.5
 ```
 
-Refused rather than accepted-and-ignored, because in the end-of-run table a rating that was
-never evaluated reads exactly like a rating that was never exceeded. For a switch current,
-measure it with a `phys2sig` converter and write a card against that signal.
+The rule reads the switch's current even with `--currents branches`, which only stops those
+columns from being written. A rating on a mutual inductance `K` is refused at load, because a `K`
+has no current of its own:
+
+```text
+line 6: device 'K1': a current rating needs a current, and device K carries none of its own
+(V, L, E, H, R, C, D, I, G and F do). Rate the element that carries the current.
+```
+
+It is refused rather than accepted and ignored. In the end-of-run table, a rating that was never
+evaluated reads exactly like a rating that was never exceeded.
 
 ## `kind=rule` cards
 

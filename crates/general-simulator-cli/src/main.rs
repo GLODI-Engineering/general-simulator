@@ -1799,6 +1799,12 @@ fn run_transient_streamed(
     );
 
     let mut current_values: Vec<f64> = Vec::new();
+    // Where each element current sits in `current_values`, for the rules and ports (#292).
+    let mut current_index: BTreeMap<String, usize> = BTreeMap::new();
+    // Computed when written (`--currents all`) or when a rule may read one (#292): a rating on a
+    // resistor watches a current `--currents branches` does not write.
+    let write_currents = currents == Currents::All;
+    let compute_currents = write_currents || !engine.is_empty();
 
     let mut on_step = |t: f64,
                        point: dae_runtime::OperatingPoint,
@@ -1811,7 +1817,7 @@ fn run_transient_streamed(
             // book/dev-guide/src/vector-signals.md), so deriving each name's own column count
             // from the *first* row's resolved shape is exactly as valid as a separate static
             // analysis would be.
-            if currents == Currents::All {
+            if compute_currents {
                 let mut prepared = ElementCurrents::for_netlist(
                     netlist,
                     dialect,
@@ -1823,12 +1829,18 @@ fn run_transient_streamed(
                 if let Some(c) = &resume_from {
                     prepared.resume_from(&c.point_prev.x, &c.element_currents);
                 }
+                current_index = prepared
+                    .names()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| (name.clone(), i))
+                    .collect();
                 *element_currents.borrow_mut() = Some(prepared);
             }
-            let current_names: Vec<String> = element_currents
-                .borrow()
-                .as_ref()
-                .map_or_else(Vec::new, |c| c.names().to_vec());
+            let current_names: Vec<String> = match element_currents.borrow().as_ref() {
+                Some(c) if write_currents => c.names().to_vec(),
+                _ => Vec::new(),
+            };
             // The circuit's columns: its unknowns, then the currents derived from them. Both
             // are quantities of the circuit, which is what `signal_meta` is told below.
             let circuit_columns = point.unknowns.len() + current_names.len();
@@ -1907,7 +1919,9 @@ fn run_transient_streamed(
             };
             current_values.clear();
             c.push(t, &point, &scalars, &mut current_values);
-            row.extend_from_slice(&current_values);
+            if write_currents {
+                row.extend_from_slice(&current_values);
+            }
         }
         if !block_names.is_empty() {
             row.extend(block_names.iter().flat_map(|name| match outputs.get(name) {
@@ -2079,6 +2093,10 @@ fn run_transient_streamed(
                 ports: declared_ports,
                 switches: switch_channels,
                 diodes: diode_curves,
+                currents: rules::ElementCurrentValues {
+                    index: Some(&current_index),
+                    values: &current_values,
+                },
             };
             for event in engine.observe(steps_seen, t, &sample) {
                 reporter
@@ -2645,7 +2663,9 @@ OUTPUT
                               charge). `branches` writes only the currents the solver
                               solves for (V, L, E, H), one column per element being a
                               lot of columns on a large deck that only needs its
-                              voltages. kind=measure can name any column written.
+                              voltages. kind=measure can name any column written; a
+                              rule, a rating and a kind=port read every current
+                              either way.
                               [default: all]
 
 EVENTS

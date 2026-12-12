@@ -39,6 +39,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use dae_runtime::diagnostic::UsageError;
+use dae_runtime::element_currents::REPORTED_LETTERS;
 use dae_runtime::{GateState, OperatingPoint, SignalValue};
 use general_mna::block_graph::GateBinding;
 use general_spice_core::ast::{ElementInstance, Statement};
@@ -97,9 +98,9 @@ pub struct Port {
     pub positive: String,
     /// The node the voltage is measured to. `0` is ground.
     pub negative: String,
-    /// The element whose branch current is this port's current. Must be one the solver actually
-    /// solves a current for -- `V`, `L`, `E` or `H` -- which is why a sense source is the usual
-    /// way to put a port anywhere else.
+    /// The element whose current is this port's current: a branch (`V`, `L`, `E`, `H`), whose
+    /// current is an unknown, or any element whose current the run computes each step (`R`,
+    /// `C`, `D`, `I`, `G`, `F`, #292).
     pub branch: String,
     /// Whether `i=` carried a leading minus, as a port on a source does.
     pub negate: bool,
@@ -259,9 +260,8 @@ fn parse_port(name: &str, line: usize, fields: &BTreeMap<&str, &str>) -> Result<
         .copied()
         .ok_or_else(|| {
             ctx(
-                "missing field 'i' -- the element whose branch current is this port's current \
-                 (a V, L, E or H; put a zero-volt sense source in series to measure anywhere \
-                 else)"
+                "missing field 'i' -- the element whose current is this port's current \
+                 (any V, L, E, H, R, C, D, I, G or F)"
                     .into(),
             )
         })?
@@ -674,10 +674,10 @@ fn ratings_of(element: &ElementInstance) -> Result<(Vec<Rule>, Vec<String>), Str
 
 /// The waveform name of `element`'s own current, or why it does not have one.
 ///
-/// Only `V`, `L`, `E` and `H` carry a branch current as an MNA unknown. A resistor's,
-/// capacitor's, diode's or ideal switch's current is a product of the solution rather than part
-/// of it: the run writes it as an `I(name)` column after each step (#291), but a rule reads the
-/// solved unknowns, so it has nothing to watch (#292).
+/// `V`, `L`, `E` and `H` carry a branch current as an MNA unknown. A resistor's, capacitor's,
+/// diode's, ideal switch's, current source's and `G`/`F` source's current is computed from each
+/// step's solution (#291), and [`StepSample`] reads it the same way (#292). What is left is a
+/// mutual inductance `K`, which has no current of its own.
 ///
 /// This is an error rather than a warning because of what the alternative does: a rating that
 /// is accepted and never evaluated reads, in the summary table, exactly like a rating that was
@@ -685,12 +685,12 @@ fn ratings_of(element: &ElementInstance) -> Result<(Vec<Rule>, Vec<String>), Str
 fn branch_current(element: &ElementInstance) -> Result<String, String> {
     match element.device_letter {
         'V' | 'L' | 'E' | 'H' => Ok(format!("I({})", element.name)),
+        letter if REPORTED_LETTERS.contains(&letter.to_ascii_uppercase()) => {
+            Ok(format!("I({})", element.name))
+        }
         letter => Err(format!(
-            "a current rating needs a branch current, and device {letter} does not have one \
-             (only V, L, E and H do -- a resistor's or a switch's current is computed from the \
-             solution, not solved for, and a rule reads only solved currents). Write a \
-             `kind=rule` card naming a current you do have, or put a zero-volt source in series \
-             and rate that."
+            "a current rating needs a current, and device {letter} carries none of its own \
+             (V, L, E, H, R, C, D, I, G and F do). Rate the element that carries the current."
         )),
     }
 }
@@ -1316,6 +1316,24 @@ pub struct StepSample<'a> {
     pub switches: &'a BTreeMap<String, SwitchChannel>,
     /// Every diode's curve, for the same reason.
     pub diodes: &'a BTreeMap<String, DiodeCurve>,
+    /// The step's element currents (#292), the `I(<name>)` the run computes for every `R`, `C`,
+    /// `D`, `I`, `G` and `F` (see `dae_runtime::element_currents`), so a rule or a port reads
+    /// them as it reads a branch current. Empty for a run that computes none.
+    pub currents: ElementCurrentValues<'a>,
+}
+
+/// One step's element currents: where each name sits, and the values in that order.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ElementCurrentValues<'a> {
+    pub index: Option<&'a BTreeMap<String, usize>>,
+    pub values: &'a [f64],
+}
+
+impl ElementCurrentValues<'_> {
+    /// The current `quantity` names, `I(<element>)`, if the run computes it.
+    pub fn get(&self, quantity: &str) -> Option<f64> {
+        self.values.get(*self.index?.get(quantity)?).copied()
+    }
 }
 
 impl Sample for StepSample<'_> {
@@ -1350,6 +1368,9 @@ impl Sample for StepSample<'_> {
         // The same names the waveform's own header carries, so a rule is written against what
         // the user already sees in the CSV rather than a second naming scheme.
         if let Some(value) = self.point.value(quantity) {
+            return Some(value);
+        }
+        if let Some(value) = self.currents.get(quantity) {
             return Some(value);
         }
         if let Some(SignalValue::Scalar(v)) = self.outputs.get(quantity) {
@@ -1457,7 +1478,11 @@ impl StepSample<'_> {
             self.point.value(&format!("V({name})"))
         };
         let voltage = node(&port.positive)? - node(&port.negative)?;
-        let current = self.point.value(&format!("I({})", port.branch))?;
+        let name = format!("I({})", port.branch);
+        let current = self
+            .point
+            .value(&name)
+            .or_else(|| self.currents.get(&name))?;
         Some(voltage * if port.negate { -current } else { current })
     }
 }
@@ -1785,6 +1810,32 @@ mod tests {
     }
 
     #[test]
+    fn a_current_rating_on_any_element_with_a_computed_current_watches_that_current() {
+        // #292: the run computes these each step and the rules read them, so a rating on one
+        // is evaluated rather than refused.
+        let (_, rules) = ratings(
+            "V1 a 0 10\nR1 a b 5 i_max=3\nC1 b 0 1u i_max=4\nD1 b 0 dm i_sat=5\n\
+             D1 kind=ideal_diode g_breakdown=0 v_breakdown=-100 g_off=0 v_f=0.6 g_on=5\n\
+             I1 0 b 1 i_max=2\nG1 b 0 a 0 0.1 i_max=6\n",
+        );
+        let watched: Vec<(String, Watch)> =
+            rules.into_iter().map(|r| (r.target, r.watch)).collect();
+        let quantity = |q: &str| Watch::Quantity {
+            quantity: q.to_string(),
+        };
+        assert_eq!(
+            watched,
+            [
+                ("R1".to_string(), quantity("I(R1)")),
+                ("C1".to_string(), quantity("I(C1)")),
+                ("D1".to_string(), quantity("I(D1)")),
+                ("I1".to_string(), quantity("I(I1)")),
+                ("G1".to_string(), quantity("I(G1)")),
+            ]
+        );
+    }
+
+    #[test]
     fn a_rating_defaults_to_error_where_a_card_defaults_to_warning() {
         // A datasheet number is not a matter of taste, so the default is one step up from a
         // card's, and the action follows from the severity exactly as a card's does.
@@ -1846,13 +1897,14 @@ mod tests {
     }
 
     #[test]
-    fn a_current_rating_needs_a_device_that_has_a_current() {
+    fn a_current_rating_on_a_device_with_no_current_is_refused() {
         // Accepting it would be worse than refusing it: in the summary table a rating that was
         // never evaluated reads exactly like one that was never exceeded.
-        let error = rating_error("V1 a 0 10\nR1 a 0 50 i_max=2\n");
-        assert!(error.contains("device R does not have one"), "{error}");
-        assert!(error.contains("only V, L, E and H"), "{error}");
-        assert!(error.starts_with("line 2: device 'R1'"), "{error}");
+        // A mutual inductance is the one device left with no current of its own (#292).
+        let error =
+            rating_error("V1 a 0 10\nL1 a 0 1m\nL2 b 0 1m\nR1 b 0 1\nK1 L1 L2 0.9 i_max=2\n");
+        assert!(error.contains("device K carries none"), "{error}");
+        assert!(error.starts_with("line 5: device 'K1'"), "{error}");
     }
 
     #[test]
@@ -1982,7 +2034,8 @@ mod tests {
         // missing half would mean guessing which boundary the author meant.
         let no_current = rating_error("V1 in 0 10\nP kind=port v=(in,0)\n");
         assert!(
-            no_current.contains("missing field 'i'") && no_current.contains("sense source"),
+            no_current.contains("missing field 'i'")
+                && no_current.contains("any V, L, E, H, R, C, D, I, G or F"),
             "{no_current}"
         );
         let no_voltage = rating_error("V1 in 0 10\nP kind=port i=V1\n");
@@ -2158,6 +2211,7 @@ G kind=sig2phys domain=voltage in=D
                 ports: &self.ports,
                 switches: &self.switches,
                 diodes: &self.diodes,
+                currents: Default::default(),
             }
         }
     }

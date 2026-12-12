@@ -450,15 +450,18 @@ fn on_violation_stops_the_run_and_the_message_names_the_component() {
 }
 
 #[test]
-fn a_rating_on_a_device_with_no_branch_current_is_refused_at_load() {
+fn a_rating_on_a_device_with_no_current_is_refused_at_load() {
     // The alternative is the failure this phase exists to avoid: a rating accepted and never
-    // evaluated, which in the summary table is indistinguishable from one never exceeded.
-    let netlist = write("rated_r.cir", "VIN vin 0 12\nR1 vin 0 50 i_max=2\n");
+    // evaluated, which in the summary table is indistinguishable from one never exceeded. Since
+    // #292 a mutual inductance is the one device left with no current of its own.
+    let netlist = write(
+        "rated_k.cir",
+        "VIN vin 0 12\nR0 vin a 1\nL1 a 0 1m\nL2 b 0 1m\nR1 b 0 1\nK1 L1 L2 0.9 i_max=2\n",
+    );
     let output = run(&[netlist.to_str().unwrap(), "--mode", "transient"]);
     assert_ne!(output.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("device R does not have one"), "{stderr}");
-    assert!(stderr.contains("only V, L, E and H"), "{stderr}");
+    assert!(stderr.contains("device K carries none"), "{stderr}");
 }
 
 #[test]
