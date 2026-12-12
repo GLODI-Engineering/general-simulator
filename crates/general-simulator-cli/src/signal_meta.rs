@@ -9,12 +9,13 @@
 //!    [`gsim_samples::VectorMeta`] already has the fields; this module is what finally puts
 //!    something in them.
 //! 2. **Nothing is inferred from how a name is spelled.** What a column is comes from what it
-//!    is *in the run*: the sweep axis, an unknown of the MNA system, or a block's output. The
-//!    `V(`/`I(` split within the MNA unknowns is not an exception — `general-mna` generates
-//!    those names itself, one per node then one per branch, so reading that prefix is reading a
-//!    name this toolchain wrote to a fixed shape, not guessing at a name a user chose. A column
-//!    is never classified by its prefix before its position has already said it is an MNA
-//!    unknown.
+//!    is *in the run*: the sweep axis, a quantity of the circuit, or a block's output. The
+//!    `V(`/`I(` split within the circuit's columns is not an exception — `general-mna` generates
+//!    the unknowns' names itself, one per node then one per branch, and the element currents
+//!    that follow them (#291) are named `I(<element>)` by `dae_runtime::element_currents`, so
+//!    reading that prefix is reading a name this toolchain wrote to a fixed shape, not guessing
+//!    at a name a user chose. A column is never classified by its prefix before its position has
+//!    already said it is a circuit column.
 //!
 //! The third rule is about what *not* to say. An empty unit means "not known", never
 //! "dimensionless", and a block output is where that matters: a `kind=pid`'s output could be a
@@ -35,7 +36,7 @@ pub enum Quantity {
     Time,
     /// An electrical potential: a node voltage, or a block output the netlist has tied to one.
     Voltage,
-    /// An electrical current through a branch, or a block output the netlist has tied to one.
+    /// An electrical current through an element, or a block output the netlist has tied to one.
     Current,
     /// A signal-flow value. Its unit is not knowable from the netlist, and saying so is the
     /// point of this variant — see this module's own doc comment.
@@ -99,8 +100,9 @@ impl Analysis {
 
 /// Classifies every column of `headers`.
 ///
-/// `headers[0]` is the sweep axis and `headers[1..=circuit_unknowns]` are the MNA system's own
-/// unknowns, by the same convention `Waveform` and every writer in this crate already follow.
+/// `headers[0]` is the sweep axis and `headers[1..=circuit_unknowns]` are the circuit's columns:
+/// the MNA system's own unknowns, then the element currents computed from them after each step
+/// (#291), by the same convention `Waveform` and every writer in this crate already follow.
 /// Anything after that is a block output column: a block's own name, one of the extra output
 /// channels a `cscript`/`pmsm`/`pwm`/... block registers, or `NAME[i]` for one element of a
 /// vector-valued signal.
@@ -124,7 +126,7 @@ pub fn quantities(
         .collect()
 }
 
-/// An MNA unknown is a node potential or a branch current, and `general-mna` spells which one it
+/// A circuit column is a node potential or a current, and the toolchain spells which one it
 /// generated into the name — see this module's doc comment on why reading that is not inference.
 /// A name in neither shape would mean that convention changed under us, and claiming a unit for
 /// it would be the guess this module exists to avoid.

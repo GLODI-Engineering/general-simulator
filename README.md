@@ -31,7 +31,7 @@ The binary lands at `target/release/general-simulator`. Run a deck:
 ```
 
 CSV goes to stdout (`--out` is for `--format raw`); the first row is the column names, one per
-circuit unknown and per declared block. See
+circuit unknown, per element current and per declared block. See
 [Reading the output](book/user-guide/src/reading-output.md).
 
 ### If you build with `--features python`

@@ -24,6 +24,10 @@
 //!   state as bytes (`pickle` for a `pyblock`, the library's own `cscript_state_write` for a
 //!   `cscript`, an Octave `save -binary` for an `octblock`).
 //!
+//! - beside the solver's own state, the last current a caller reported for each capacitor
+//!   ([`Checkpoint::element_currents`], #291): the capacitor current is the integrator's
+//!   recursion, so a resumed run needs it to report the same currents the uninterrupted one did.
+//!
 //! Not in it: the netlist, the block definitions, the diode/switch models, the time-step
 //! configuration. A checkpoint is loaded *into* a deck the caller supplies, and refuses a deck
 //! that is not the one it came from (see [`Checkpoint::deck_hash`]).
@@ -62,7 +66,15 @@ use crate::DaeError;
 /// The four bytes every checkpoint file starts with.
 pub const MAGIC: &[u8; 4] = b"GSCK";
 /// Bumped on any incompatible change to [`Checkpoint`]'s layout.
-pub const FORMAT_VERSION: u32 = 2;
+///
+/// Version 3 appended [`Checkpoint::element_currents`] (#291). A version-2 file is still read:
+/// postcard encodes fields in order with no names, and a `Vec` as its length followed by its
+/// items, so a version-2 payload followed by the single byte `0` is exactly the version-3
+/// encoding of the same checkpoint with that field empty. See [`Checkpoint::from_bytes`].
+pub const FORMAT_VERSION: u32 = 3;
+
+/// The oldest [`FORMAT_VERSION`] [`Checkpoint::from_bytes`] still reads.
+const OLDEST_READABLE_VERSION: u32 = 2;
 
 /// A `SignalValue` without the `general_mna` type — that crate has no serde support, and the
 /// distinction is just "was it a vector."
@@ -197,6 +209,13 @@ pub struct Checkpoint {
     pub prev_outputs: BTreeMap<String, SignalSnapshot>,
     /// One entry per block, in the caller's block order, keyed by name for the mismatch check.
     pub blocks: Vec<(String, BlockSnapshot)>,
+    /// The last reported current of every element whose current is the integrator's recursion
+    /// (a capacitor's, #291), in the order
+    /// [`ElementCurrents::storage_state`](crate::element_currents::ElementCurrents::storage_state)
+    /// writes them, `NaN` for one not known. Not loop state of the solver: a caller that reports
+    /// those currents carries them here so that a resumed run reports the same numbers as the
+    /// uninterrupted one. `run_transient` leaves it empty, and empty means the caller kept none.
+    pub element_currents: Vec<f64>,
 }
 
 impl Checkpoint {
@@ -219,14 +238,21 @@ impl Checkpoint {
             ));
         }
         let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-        if version != FORMAT_VERSION {
+        if !(OLDEST_READABLE_VERSION..=FORMAT_VERSION).contains(&version) {
             return Err(DaeError::CheckpointFormat(format!(
-                "checkpoint format version {version} is not the {FORMAT_VERSION} this build \
-                 reads"
+                "checkpoint format version {version} is not one this build reads \
+                 ({OLDEST_READABLE_VERSION} to {FORMAT_VERSION})"
             )));
         }
-        postcard::from_bytes(&bytes[8..])
-            .map_err(|e| DaeError::CheckpointFormat(format!("decoding failed: {e}")))
+        let decoded = if version == 2 {
+            // The empty `element_currents` version 3 appended: see `FORMAT_VERSION`.
+            let mut payload = bytes[8..].to_vec();
+            payload.push(0);
+            postcard::from_bytes(&payload)
+        } else {
+            postcard::from_bytes(&bytes[8..])
+        };
+        decoded.map_err(|e| DaeError::CheckpointFormat(format!("decoding failed: {e}")))
     }
 
     pub fn write_to(&self, path: &Path) -> Result<(), DaeError> {
@@ -314,13 +340,78 @@ mod tests {
                 .into_iter()
                 .collect(),
             blocks: vec![("G".into(), BlockSnapshot::Dynamic { x: vec![2.5] })],
+            element_currents: vec![0.125, f64::NAN],
         };
         let bytes = ckpt.to_bytes().unwrap();
         assert_eq!(&bytes[..4], MAGIC);
         let back = Checkpoint::from_bytes(&bytes).unwrap();
-        assert_eq!(back, ckpt);
+        // `NaN != NaN` under PartialEq, so the field holding one is compared bit for bit.
+        assert_eq!(
+            back.element_currents
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            ckpt.element_currents
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            Checkpoint {
+                element_currents: Vec::new(),
+                ..back.clone()
+            },
+            Checkpoint {
+                element_currents: Vec::new(),
+                ..ckpt.clone()
+            }
+        );
         // `-0.0 == 0.0` under PartialEq, so check the sign bit separately.
         assert!(back.x_prev[1].is_sign_negative());
+    }
+
+    /// #291: a version-2 file, written before `element_currents` existed, still loads, with
+    /// that field empty. The version-2 bytes are built the way a version-2 writer laid them
+    /// out: the same payload without the trailing empty field.
+    #[test]
+    fn a_version_2_file_still_loads_with_no_element_currents() {
+        let ckpt = Checkpoint {
+            deck_hash: 7,
+            unknowns: vec!["V(a)".into()],
+            t: 1e-3,
+            accepted_steps: 10,
+            step_index: 10,
+            dt_next: None,
+            ringing_cooldown: 0,
+            x_prev: vec![2.0],
+            x_prev_prev: Some(vec![1.5]),
+            x_prev3: None,
+            point_prev: PointSnapshot {
+                x: vec![2.0],
+                diode_names: vec![],
+                diode_z: vec![],
+                diode_raw_ioff: vec![],
+            },
+            prev_diode_raw_ioff: BTreeMap::new(),
+            prev_segments: None,
+            prev_gate_states: None,
+            prev_outputs: BTreeMap::new(),
+            blocks: vec![],
+            element_currents: vec![],
+        };
+        let current = ckpt.to_bytes().unwrap();
+        assert_eq!(current.last(), Some(&0), "an empty Vec is its length, 0");
+        let mut version_2 = MAGIC.to_vec();
+        version_2.extend_from_slice(&2u32.to_le_bytes());
+        version_2.extend_from_slice(&current[8..current.len() - 1]);
+        assert_eq!(Checkpoint::from_bytes(&version_2).unwrap(), ckpt);
+
+        let mut version_1 = version_2.clone();
+        version_1[4..8].copy_from_slice(&1u32.to_le_bytes());
+        assert!(matches!(
+            Checkpoint::from_bytes(&version_1),
+            Err(DaeError::CheckpointFormat(m)) if m.contains("version")
+        ));
     }
 
     #[test]

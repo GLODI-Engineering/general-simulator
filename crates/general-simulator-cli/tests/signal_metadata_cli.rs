@@ -2,7 +2,8 @@
 //! it — see `book/user-guide/src/signal-metadata.md` for the convention and
 //! `general-simulator-cli`'s `signal_meta` module for how it is derived.
 //!
-//! The fixture is `signal_metadata.cir`: three node voltages, three branch currents, two
+//! The fixture is `signal_metadata.cir`: three node voltages, three branch currents, the three
+//! resistors' currents the run derives from them (#291), two
 //! `phys2sig` probes (one on a node, one on a branch), two ordinary signal-flow blocks whose
 //! unit nothing in the netlist fixes, and one `sig2phys` driving a source. The point of pinning
 //! all of it in one table is that the interesting answer is not any single row but the
@@ -95,6 +96,11 @@ fn every_signal_says_what_kind_of_quantity_it_is() {
         ("I(V1)", "current", "A"),
         ("I(L1)", "current", "A"),
         ("I(V2)", "current", "A"),
+        // The current through each element that is not a branch (#291), derived from the
+        // unknowns after every step. A current, whichever way it was obtained.
+        ("I(R1)", "current", "A"),
+        ("I(R2)", "current", "A"),
+        ("I(R3)", "current", "A"),
         // A `phys2sig` names the node or the branch it reads, which fixes its unit even though
         // it is a block output.
         ("VPROBE", "voltage", "V"),
@@ -158,7 +164,8 @@ fn names_do_not_change_and_a_measure_reference_still_resolves() {
     ]);
     let header = csv.lines().next().expect("a header row");
     assert_eq!(
-        header, "t,V(a),V(b),V(d),I(V1),I(L1),I(V2),VPROBE,IPROBE,DUTY,SCALED,DRIVE",
+        header,
+        "t,V(a),V(b),V(d),I(V1),I(L1),I(V2),I(R1),I(R2),I(R3),VPROBE,IPROBE,DUTY,SCALED,DRIVE",
         "no unit, prefix or suffix is encoded into a column name"
     );
 

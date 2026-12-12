@@ -1,7 +1,7 @@
 # Reading the output
 
-`general-simulator` produces one waveform per run — the resolved circuit unknowns plus every
-declared block's own output(s), one row per point (`--mode transient`) or a single row
+`general-simulator` produces one waveform per run — the resolved circuit unknowns, the current
+through every other element (`--mode transient`), plus every declared block's own output(s), one row per point (`--mode transient`) or a single row
 (`--mode dc`) — serialized as either CSV (the default) or a SPICE rawfile (`--format raw`; see
 [Command-line flags](cli-reference.md)). Both are built from the *same* in-memory data, so the
 column layout described below applies to both, and running the same netlist with each `--format`
@@ -26,7 +26,10 @@ not. See [What a signal is, beside its name](signal-metadata.md).
   comment) is always first.
 - Then one column per circuit unknown, in the order `general-mna`'s solver assigned them:
   `V(node)` for each non-ground node voltage, `I(branch)` for each branch current the topology
-  requires (e.g. an independent voltage source's own current).
+  requires (an independent voltage source's, an inductor's, an `E`'s or an `H`'s).
+- Then, in a transient run, `I(name)` for every resistor, capacitor, diode, ideal switch,
+  independent current source and `G`/`F` source, in netlist order — see
+  [Element currents](#element-currents) below. `--currents branches` leaves these out.
 - Then one column per declared block, by name — a `kind=pid` block named `PID1` is a column
   literally named `PID1`, holding that block's own output value each step.
 - **A block's *extra* named outputs** — a multi-output block (`kind=cscript` with `outputs=`,
@@ -71,16 +74,53 @@ PROBE1 kind=phys2sig node=out
 ```
 
 ```text
-t,V(in),V(out),I(V1),PROBE1
-0.001,5,2.5,-0.0025,0
-0.002,5,2.5,-0.0025,2.5
-0.003,5,2.5,-0.0025,2.5
+t,V(in),V(out),I(V1),I(R1),I(R2),PROBE1
+0.001,5,2.5,-0.0025,0.0025,0.0025,0
+0.002,5,2.5,-0.0025,0.0025,0.0025,2.5
+0.003,5,2.5,-0.0025,0.0025,0.0025,2.5
 ```
 
 On a settled circuit this only shows in the first row, which is why it is easy to miss. On a
 switching or oscillating quantity it is a real one-sample phase shift in whatever loop is closed
 through it. There is no flag that removes it; choose `--dt` small enough that one step's lag is
 acceptable in that loop.
+
+## Element currents
+
+None of these currents is an unknown the solver solves for. Each is computed from the step's
+solution after the step, and each is **positive from the element's first terminal to its second,
+through the element** — the convention a branch current already follows, so `I(V1)` above is
+negative while the source delivers power. With every element's voltage and current taken that way,
+$\sum_k v_k i_k = 0$ at every row, to rounding: the currents satisfy Kirchhoff's current law at
+every node.
+
+| Element | `I(name)` |
+|---|---|
+| `R` | $i = (v_p - v_n)/R$ |
+| `C` | the current the step's own integration formula used, below |
+| `D` | the active segment's current, $i = g_\text{off}\,v + \delta_\text{on} z_2 - \delta_\text{br} z_1$ from the step's complementarity solution |
+| ideal switch | $v / r_\text{on}$ while gated on; its body diode's segment current while gated off |
+| `I` | its value at the row's time, from its first terminal through it to its second |
+| `G`, `F` | their controlled current, $g\,(v_{c+} - v_{c-})$ or $k\,I(\text{control})$ |
+
+`V`, `L`, `E` and `H` are not in the list because their `I(name)` is already a solved unknown.
+
+**A capacitor's current is the integrator's, not a finite difference of its voltage.** A
+backward-Euler step reports $i_{n+1} = C\,(v_{n+1} - v_n)/\Delta t$ and a trapezoidal one
+$i_{n+1} = 2C\,(v_{n+1} - v_n)/\Delta t - i_n$, which are the currents those steps solved with.
+So the charge balance holds row by row: over each step, $C\,\Delta v$ equals that step's own
+quadrature of the reported current, $i_{n+1}\Delta t$ or $\tfrac{\Delta t}{2}(i_n + i_{n+1})$.
+A run resumed from a checkpoint carries the last capacitor currents in the checkpoint and reports
+the same numbers as a run that never stopped.
+
+`kind=measure` reads these columns like any other:
+
+```text
+IC_RMS  kind=measure type=rms out=I(C1)  from=1.6m to=2m
+ISW_RMS kind=measure type=rms out=I(DSW) from=1.6m to=2m
+```
+
+A `kind=rule` and a `kind=port` cannot name them yet: they read only the solved unknowns.
 
 ## `NaN` / missing columns
 

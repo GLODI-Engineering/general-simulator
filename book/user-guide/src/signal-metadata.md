@@ -46,10 +46,11 @@ worse than an absent one: nobody checks the one that looks right.
 
 What a column is comes from what it is *in the run*. The sweep axis is the sweep axis. An unknown
 of the circuit's MNA system is a node potential or a branch current, and `general-mna` writes
-which one it generated into the name (`V(...)` for each node, then `I(...)` for each branch), so
-reading that is reading a name this toolchain wrote to a fixed shape — not guessing at a name a
-user chose. A column is never classified by its prefix before its position has already
-established that it is a circuit unknown at all.
+which one it generated into the name (`V(...)` for each node, then `I(...)` for each branch); the
+element currents that follow the unknowns are named `I(...)` by the engine too. So reading that
+prefix is reading a name this toolchain wrote to a fixed shape — not guessing at a name a user
+chose. A column is never classified by its prefix before its position has already established
+that it is a circuit column at all.
 
 ## What each column reports
 
@@ -58,6 +59,7 @@ established that it is a circuit unknown at all.
 | the sweep axis, `t` | `time` | `s` |
 | a node voltage, `V(node)` | `voltage` | `V` |
 | a branch current, `I(branch)` | `current` | `A` |
+| an element current, `I(element)` | `current` | `A` |
 | `kind=phys2sig node=<n>` | `voltage` | `V` |
 | `kind=phys2sig branch=<b>` | `current` | `A` |
 | `kind=sig2phys domain=voltage` | `voltage` | `V` |

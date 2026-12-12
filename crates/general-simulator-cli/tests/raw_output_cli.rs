@@ -147,7 +147,10 @@ fn raw_output_matches_csv_output_for_the_same_transient_run() {
 
     let csv_lines: Vec<&str> = csv.lines().collect();
     let csv_headers: Vec<&str> = csv_lines[0].split(',').collect();
-    assert_eq!(csv_headers, vec!["t", "V(a)", "V(b)", "V(c)", "I(V1)"]);
+    assert_eq!(
+        csv_headers,
+        vec!["t", "V(a)", "V(b)", "V(c)", "I(V1)", "I(D1)", "I(R1)", "I(C1)"]
+    );
     let csv_rows: Vec<Vec<f64>> = csv_lines[1..]
         .iter()
         .map(|line| line.split(',').map(|f| f.parse().unwrap()).collect())
@@ -174,7 +177,10 @@ fn raw_output_matches_csv_output_for_the_same_transient_run() {
         .iter()
         .map(|(_, n, _)| n.as_str())
         .collect();
-    assert_eq!(raw_names, vec!["time", "V(a)", "V(b)", "V(c)", "I(V1)"]);
+    assert_eq!(
+        raw_names,
+        vec!["time", "V(a)", "V(b)", "V(c)", "I(V1)", "I(D1)", "I(R1)", "I(C1)"]
+    );
     let raw_types: Vec<&str> = parsed
         .variables
         .iter()
@@ -182,7 +188,7 @@ fn raw_output_matches_csv_output_for_the_same_transient_run() {
         .collect();
     assert_eq!(
         raw_types,
-        vec!["time", "voltage", "voltage", "voltage", "current"]
+        vec!["time", "voltage", "voltage", "voltage", "current", "current", "current", "current"]
     );
     for (i, (idx, _, _)) in parsed.variables.iter().enumerate() {
         assert_eq!(*idx, i);

@@ -43,18 +43,20 @@ general-simulator first.cir --mode transient --tfinal 0.5 --dt 0.01
 prints CSV to stdout, one row per resolved timestep:
 
 ```text
-t,V(a),V(b),V(c),I(V1)
-0.01,5,4.261261261261261,0.38738738738738737,-0.03873873873873874
-0.02,5,4.264915859255481,0.7565017848036715,-0.035084140744518086
+t,V(a),V(b),V(c),I(V1),I(D1),I(R1),I(C1)
+0.01,5,4.261261261261261,0.38738738738738737,-0.03873873873873874,0.03873873873873874,0.03873873873873873,0.03873873873873873
+0.02,5,4.264751237724211,0.7398750101452803,-0.035248762275789304,0.035248762275789304,0.03524876227578931,0.0352487622757893
 ...
-0.5000000000000002,5,4.299698388082447,4.269537196327209,-0.00030161191755269146
+0.5000000000000002,5,4.299694122466567,4.269106369123301,-0.0003058775334331242,0.0003058775334331242,0.00030587753343266216,0.0003058775334328044
 ```
 (the last row's `t` isn't exactly `0.5` — ordinary `f64` accumulation error from summing `0.01`
 fifty times, not a bug worth chasing)
 
 `t` is always first, then one column per circuit unknown (`V(node)` for every non-ground node,
-`I(branch)` for a branch whose current the topology needs, like this source's own). `V(c)` climbs
-from `0` toward its final value as the capacitor charges — see
+`I(branch)` for a branch whose current the topology needs, like this source's own), then the
+current through every other element, `I(D1)`, `I(R1)` and `I(C1)` here. In a series loop they are
+one current, and `I(V1)` is its negative because a source's current is counted flowing into its
+positive terminal. `V(c)` climbs from `0` toward its final value as the capacitor charges — see
 [Reading the output](reading-output.md) for the full column-layout rules, including what changes
 once a `kind=...` block is declared too.
 
