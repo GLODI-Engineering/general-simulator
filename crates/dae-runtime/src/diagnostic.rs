@@ -723,6 +723,7 @@ pub fn variant_path(error: &DaeError) -> &'static str {
             pyblock_ffi::PyBlockError::SiblingImportShadowed { .. } => {
                 "PyBlock(SiblingImportShadowed)"
             }
+            pyblock_ffi::PyBlockError::OutputCount { .. } => "PyBlock(OutputCount)",
         },
         DaeError::PythonSupportNotCompiledIn { .. } => "PythonSupportNotCompiledIn",
         DaeError::Octave(inner) => match inner {
@@ -1164,6 +1165,25 @@ fn dae_known(error: &DaeError) -> Known {
             at_element(block_name),
             no_fields(),
         ),
+        // A count mismatch knows its block and both numbers (#275); every other Python failure
+        // is located by its traceback instead.
+        #[cfg(feature = "python")]
+        DaeError::PyBlock(pyblock_ffi::PyBlockError::OutputCount {
+            block,
+            function,
+            declared,
+            returned,
+            ..
+        }) => known(
+            "py-block",
+            block.as_deref().map_or_else(nowhere, at_element),
+            fields([
+                ("reason", json!("output-count")),
+                ("function", json!(function)),
+                ("declared", json!(declared)),
+                ("returned", json!(returned)),
+            ]),
+        ),
         #[cfg(feature = "python")]
         DaeError::PyBlock(inner) => known(
             "py-block",
@@ -1494,6 +1514,7 @@ fn pyblock_reason(error: &pyblock_ffi::PyBlockError) -> &'static str {
         pyblock_ffi::PyBlockError::MissingFunction { .. } => "missing-function",
         pyblock_ffi::PyBlockError::Exception { .. } => "exception",
         pyblock_ffi::PyBlockError::SiblingImportShadowed { .. } => "sibling-import-shadowed",
+        pyblock_ffi::PyBlockError::OutputCount { .. } => "output-count",
     }
 }
 

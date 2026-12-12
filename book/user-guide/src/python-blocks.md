@@ -288,8 +288,22 @@ never a `deepcopy` call.
 ## What isn't checked
 
 A `.py` file missing a required function (`start`/`output`, or `derivative`/`output_xc` under
-`xc_count>0`), raising an exception, or returning the wrong arity surfaces as a
-Python-traceback-bearing failure from `pyblock_ffi` at *call* time, not at netlist-parse time —
-there's no way to validate a Python file's actual callable surface before trying to call it. Get
+`xc_count>0`), or raising an exception, surfaces as a Python-traceback-bearing failure from
+`pyblock_ffi` at *call* time, not at netlist-parse time — there's no way to validate a Python
+file's actual callable surface before trying to call it.
+
+Two mistakes are named for what they are rather than as the `TypeError` Python raises for them:
+
+- `output` returning a different number of values from the outputs the block declares:
+
+  ```text
+  error: PyBlock(OutputCount): block `P` declares 1 output(s); `output` in ./ptwo.py returned 2 -- at t = 1 us, step 0
+  ```
+
+  A one-output block may return a bare number or a one-element sequence.
+- a function defined with the wrong parameters. The error adds how the engine calls it, for
+  example ``; `output` is called as `output(state, t, dt, inputs)`, so it must take exactly
+  those parameters``, or for a `pyfunc`, that it is called with one argument per input. A
+  `TypeError` raised inside the function's body is reported unchanged, with its traceback. Get
 the minimal example above working first, then extend it, rather than debugging a hand-written
 `.py` file and the netlist wiring simultaneously.
