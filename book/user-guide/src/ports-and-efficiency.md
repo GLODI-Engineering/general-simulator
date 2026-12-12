@@ -116,6 +116,30 @@ the useful statement is about the cycle, not the instant. `period=` and `sync=` 
 they do for [per-period measures](rules-and-ratings.md), and the same rule applies — with a
 closed loop, use `sync=` so the period is the one the circuit actually produced.
 
+## Reading the powers and the efficiency as numbers
+
+A rule says whether a bound held. To read the values themselves, name the ports in
+[`kind=measure`](measurements.md) cards: a port is a name a measurement accepts, and
+`type=efficiency` is the same ratio as a measurement.
+
+```text
+PIN_AVG  kind=measure type=avg out=P_IN  from=2m to=4m
+POUT_AVG kind=measure type=avg out=P_OUT from=2m to=4m
+ETA_M    kind=measure type=efficiency in=P_IN out=P_OUT from=2m to=4m
+```
+
+On the buck above this writes to the `.log`:
+
+```text
+PIN_AVG = 4.419927298099737
+POUT_AVG = 4.0321742384301755
+ETA_M = 0.9122716204322481
+```
+
+The trapezoidal average of $V(\text{in}) \cdot (-I(\text{VIN}))$ computed by hand from the printed
+CSV over the same window agrees to $10^{-4}$, the difference coming from the printed rounding and
+the window edge.
+
 ## The one thing this rule does not know: stored energy
 
 **A per-period efficiency can legitimately exceed 1.** This is not a defect in the rule and not
