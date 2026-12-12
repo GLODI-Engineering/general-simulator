@@ -115,12 +115,15 @@ impl DiscretePid {
         };
 
         // Derivative action: always Forward Euler (see this module's own doc comment for why).
-        // `filt_state` is read *before* being updated -- no feedthrough, so `v` can be computed
-        // from this step's own `e` with no algebraic loop.
+        // Advance first, then read, as the dev guide's recursion states:
+        // filt_state[k] = filt_state[k-1] + T*v[k-1], then v[k] = n*(Kd*e[k] - filt_state[k]).
+        // The advance uses only the previous `v`, so there is still no feedthrough and no
+        // algebraic loop. Reading the state before advancing it (#287) made the filter second
+        // order: it rang for N*T > 1/4 and was unstable for N*T > 1, where this one is stable up
+        // to N*T < 2.
+        state.filt_state += self.period * state.filt_prev_v;
         let v = self.n * (self.kd * e - state.filt_state);
-        let filt_next = state.filt_state + self.period * state.filt_prev_v;
         state.filt_prev_v = v;
-        state.filt_state = filt_next;
 
         self.kp * e + self.ki * int_output + v
     }
@@ -129,6 +132,77 @@ impl DiscretePid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #287: the forward-Euler filtered derivative $D(z) = K_d N \frac{z-1}{z-1+N T_s}$ gives
+    /// $D_{k+1} = (1 - N T_s) D_k + K_d N (e_{k+1} - e_k)$, stable for $N T_s < 2$. Checked
+    /// against that recursion for an error that steps, ramps and reverses, at $N T_s$ on both
+    /// sides of the old filter's limits ($1/4$, where it began to ring, and $1$, where it
+    /// diverged), with a proportional and an integral part beside it so the sum is pinned too.
+    #[test]
+    fn the_derivative_filter_matches_the_analytic_discrete_pid_at_several_n_ts() {
+        let error = |k: usize| -> f64 {
+            match k {
+                0..=4 => 1.0,
+                5..=14 => 1.0 + 0.3 * (k - 4) as f64,
+                _ => -2.0,
+            }
+        };
+        for n_ts in [0.05, 0.2, 0.5, 0.9, 1.5, 1.9] {
+            let (kp, ki, kd, period) = (0.7, 3.0, 0.002, 1e-4);
+            let n = n_ts / period;
+            let pid = DiscretePid {
+                kp,
+                ki,
+                kd,
+                n,
+                period,
+                method: DiscreteIntegrationMethod::ForwardEuler,
+            };
+            let mut state = DiscretePidState::default();
+            let (mut d, mut e_prev, mut integral) = (0.0, 0.0, 0.0);
+            let mut d_prev: f64 = 0.0;
+            for k in 0..40 {
+                let e = error(k);
+                // Analytic: forward-Euler integral y[k] = y[k-1] + T e[k-1], and the filtered
+                // derivative recursion above, from rest.
+                d = (1.0 - n_ts) * d + kd * n * (e - e_prev);
+                let expected = kp * e + ki * integral + d;
+                integral += period * e;
+                e_prev = e;
+                let got = pid.step(&mut state, e);
+                assert!(
+                    (got - expected).abs() <= 1e-9 * expected.abs().max(1.0),
+                    "N*Ts = {n_ts}, sample {k}: {got} vs {expected}"
+                );
+                // Stable: once the error is constant (from sample 16 on) the derivative part
+                // shrinks every sample, by the factor |1 - N Ts| < 1.
+                if k > 15 {
+                    assert!(
+                        d.abs() < d_prev.abs(),
+                        "N*Ts = {n_ts}, sample {k}: {d} after {d_prev}"
+                    );
+                }
+                d_prev = d;
+            }
+        }
+    }
+
+    /// The step response from the issue, $N T_s = 0.5$: 5000, 2500, 1250, 625, a monotonic decay,
+    /// where the filter read one sample late gave 5000, 5000, 2500, 0, -1250.
+    #[test]
+    fn the_derivative_step_response_from_the_issue_decays_monotonically() {
+        let pid = DiscretePid {
+            kp: 0.0,
+            ki: 0.0,
+            kd: 1.0,
+            n: 5000.0,
+            period: 1e-4,
+            method: DiscreteIntegrationMethod::ForwardEuler,
+        };
+        let mut state = DiscretePidState::default();
+        let first: Vec<f64> = (0..4).map(|_| pid.step(&mut state, 1.0)).collect();
+        assert_eq!(first, [5000.0, 2500.0, 1250.0, 625.0]);
+    }
 
     #[test]
     fn pure_p_is_stateless_and_matches_kp_times_error_every_step() {
