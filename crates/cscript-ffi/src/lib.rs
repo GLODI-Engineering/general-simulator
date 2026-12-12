@@ -820,6 +820,11 @@ impl CScriptLibrary {
     }
 }
 
+/// Why `cscript_derivative`/`cscript_output_xc` are required, in the block author's terms (#274).
+const XC_CONTRACT: &str = "the block's `xc_count` is above 0, so the library must export \
+                           `cscript_derivative` and `cscript_output_xc`; with `xc_count` 0 (the \
+                           default) it must export `cscript_output` instead";
+
 /// One block instance's own state, from one call to `cscript_start()` on a shared
 /// [`CScriptLibrary`]. `Drop` calls `cscript_free` if the library exported one.
 pub struct CScriptInstance {
@@ -1405,8 +1410,11 @@ impl CScriptRegistry {
             return Err(CScriptError::MissingSymbol {
                 path: path.to_path_buf(),
                 symbol: "cscript_output",
-                message: "not found (or this library only implements the xc-owning contract \
-                          — see CScriptRegistry::instantiate_xc)"
+                // In the block author's terms (#274): which functions this block's `xc_count`
+                // asks for. The two contracts are `instantiate` and `instantiate_xc` here.
+                message: "the block's `xc_count` is 0, so the library must export \
+                          `cscript_output`; with `xc_count` above 0 it must export \
+                          `cscript_derivative` and `cscript_output_xc` instead"
                     .to_string(),
             });
         }
@@ -1424,14 +1432,14 @@ impl CScriptRegistry {
             return Err(CScriptError::MissingSymbol {
                 path: path.to_path_buf(),
                 symbol: "cscript_derivative",
-                message: "required because this block declares xc_count > 0".to_string(),
+                message: XC_CONTRACT.to_string(),
             });
         }
         if library.output_xc.is_none() {
             return Err(CScriptError::MissingSymbol {
                 path: path.to_path_buf(),
                 symbol: "cscript_output_xc",
-                message: "required because this block declares xc_count > 0".to_string(),
+                message: XC_CONTRACT.to_string(),
             });
         }
         Ok(CScriptInstance::new(library))

@@ -225,3 +225,17 @@ fn a_pyfunc_with_the_wrong_number_of_parameters_says_how_it_is_called() {
         "{stderr}"
     );
 }
+
+/// #274: a missing `output` says what the block's `xc_count` asks for, not a Rust function name.
+#[test]
+fn a_file_without_output_says_what_xc_count_0_requires() {
+    let (_, stderr) = run_inline_block("pnoout", "pyblock", "def start():\n    return {}\n", "");
+    assert!(
+        stderr.contains(
+            "missing required function `output`: the block's `xc_count` is 0, so the file must \
+             define `output(state, t, dt, inputs)`"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Registry"), "{stderr}");
+}

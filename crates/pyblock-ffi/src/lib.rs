@@ -502,6 +502,12 @@ impl PyBlockRegistry {
     }
 }
 
+/// Why `derivative`/`output_xc` are required, in the block author's terms (#274).
+const XC_CONTRACT: &str = "the block's `xc_count` is above 0, so the file must define \
+                           `derivative(state, t, inputs, xc)` and \
+                           `output_xc(state, t, dt, inputs, xc)`; with `xc_count` 0 (the \
+                           default) it must define `output` instead";
+
 /// One block instance: its own Python namespace (a fresh module exec'd from the cached source),
 /// its own state object (`start()`'s own return value), and the specific function handles this
 /// instance's own contract (plain or `xc`) needs.
@@ -561,22 +567,24 @@ impl PyBlockInstance {
                     return Err(PyBlockError::MissingFunction {
                         path: path.to_path_buf(),
                         name: "derivative",
-                        message: "required because this block declares xc_count > 0".to_string(),
+                        message: XC_CONTRACT.to_string(),
                     });
                 }
                 if output_xc_fn.is_none() {
                     return Err(PyBlockError::MissingFunction {
                         path: path.to_path_buf(),
                         name: "output_xc",
-                        message: "required because this block declares xc_count > 0".to_string(),
+                        message: XC_CONTRACT.to_string(),
                     });
                 }
             } else if output_fn.is_none() {
                 return Err(PyBlockError::MissingFunction {
                     path: path.to_path_buf(),
                     name: "output",
-                    message: "not found (or this block only implements the xc contract -- see \
-                              PyBlockRegistry::instantiate_xc)"
+                    // In the block author's terms (#274), as cscript-ffi's.
+                    message: "the block's `xc_count` is 0, so the file must define \
+                              `output(state, t, dt, inputs)`; with `xc_count` above 0 it must \
+                              define `derivative` and `output_xc` instead"
                         .to_string(),
                 });
             }

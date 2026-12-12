@@ -57,7 +57,8 @@ meant to matter.
 
 A `kind=cscript` block's library could not be loaded or called: the `lib=` path does not exist or
 is not a shared library for this platform, it was built for another architecture, or it does not
-export a function the block needs (the message names the symbol). When `lib=` has no suffix, the
+export a function the block needs (the message names the symbol, and which functions the block's
+`xc_count` requires). When `lib=` has no suffix, the
 message lists every platform name that was tried and why each was refused. See
 [The CScript escape hatch](cscript.md).
 
