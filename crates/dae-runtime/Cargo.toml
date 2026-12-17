@@ -1,6 +1,6 @@
 [package]
 name = "dae-runtime"
-version = "0.19.0"
+version = "0.20.0"
 description = "Assembles a circuit's linear MNA system (via general-mna) with PWL device segments (via pwl-devices) into one LCP, solves it (via lcp-solver), and reports the resolved DC operating point -- no Newton-Raphson."
 edition.workspace = true
 license.workspace = true
