@@ -4,7 +4,8 @@
 //!
 //! The fixture is `signal_metadata.cir`: three node voltages, three branch currents, the three
 //! resistors' currents the run derives from them (#291), two
-//! `phys2sig` probes (one on a node, one on a branch), two ordinary signal-flow blocks whose
+//! `phys2sig` probes (one on a node, one on a branch), a voltage sensor (two node reads and
+//! their difference, #298), two ordinary signal-flow blocks whose
 //! unit nothing in the netlist fixes, and one `sig2phys` driving a source. The point of pinning
 //! all of it in one table is that the interesting answer is not any single row but the
 //! *difference* between the rows: `DUTY` must not come back wearing volts just because the run
@@ -112,6 +113,12 @@ fn every_signal_says_what_kind_of_quantity_it_is() {
         ("SCALED", "signal", ""),
         // A `sig2phys` declares the domain it drives.
         ("DRIVE", "voltage", "V"),
+        // A voltage sensor as gsim-core compiles one (#298): two node reads and their
+        // difference. A voltage minus a voltage is a voltage, so the sensor's output, the one
+        // column a user reads, is in volts like the reads it is made of.
+        ("vm_p", "voltage", "V"),
+        ("vm_n", "voltage", "V"),
+        ("vm_v", "voltage", "V"),
     ];
 
     let actual: Vec<(&str, &str, &str)> = signals
@@ -166,7 +173,7 @@ fn names_do_not_change_and_a_measure_reference_still_resolves() {
     let header = csv.lines().next().expect("a header row");
     assert_eq!(
         header,
-        "t,V(a),V(b),V(d),I(V1),I(L1),I(V2),I(R1),I(R2),I(R3),VPROBE,IPROBE,DUTY,SCALED,DRIVE",
+        "t,V(a),V(b),V(d),I(V1),I(L1),I(V2),I(R1),I(R2),I(R3),VPROBE,IPROBE,DUTY,SCALED,DRIVE,vm_p,vm_n,vm_v",
         "no unit, prefix or suffix is encoded into a column name"
     );
 

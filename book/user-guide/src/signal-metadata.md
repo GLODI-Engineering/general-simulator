@@ -67,6 +67,8 @@ that it is a circuit column at all.
 | `kind=phys2sig branch=<b>` | `current` | `A` |
 | `kind=sig2phys domain=voltage` | `voltage` | `V` |
 | `kind=sig2phys domain=current` | `current` | `A` |
+| `kind=sum` with every sign $\pm 1$, every input the same known quantity | that quantity | its unit |
+| `kind=gain` with $k = \pm 1$, of an input with a known quantity | that quantity | its unit |
 | every other block output | `signal` | *(empty)* |
 | one element of a vector signal, `NAME[i]` | whatever `NAME` is | likewise |
 
@@ -79,6 +81,20 @@ what the value is. Every other block's output is a signal-flow value whose unit 
 states. A `kind=pid`'s output may be a voltage command, a duty cycle or a modulation index; a
 `kind=vco`'s is a phase; a `kind=cscript`'s is whatever its author decided. Guessing between
 those is precisely the thing rule 4 forbids.
+
+A sum and a unit gain do not fix a unit; they carry one. A voltage minus a voltage is a voltage,
+so the voltage sensor gsim-core compiles, two node reads and their difference,
+
+```text
+vm_p kind=phys2sig node=out
+vm_n kind=phys2sig node=0
+vm_v kind=sum inputs=vm_p,vm_n signs=1,-1
+```
+
+reports `vm_v` in volts. The rule reads only what the inputs already are, never a name: every sign
+must be $\pm 1$ and every input must have the same known quantity. A sum of a voltage and a
+current, of a voltage and a duty cycle, or with a sign of 2 stays a `signal`, and so does a sum on
+a feedback loop through itself.
 
 ## Where to read it
 

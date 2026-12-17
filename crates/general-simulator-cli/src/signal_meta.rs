@@ -26,8 +26,14 @@
 //! cycle of 0.42 as 0.42 volts. Two block kinds are the exception, because for them the netlist
 //! *does* fix the unit: `kind=phys2sig` names the node or branch it reads, and `kind=sig2phys`
 //! declares the domain it drives.
+//!
+//! Two more carry a unit through rather than fixing one (#298): a `kind=sum` whose signs are all
+//! $\pm 1$ and whose inputs all have one known quantity, and a `kind=gain` of $k = \pm 1$. A
+//! voltage minus a voltage is a voltage, which is how a voltage sensor (two node reads and their
+//! difference) reports volts. That follows from the inputs' own classification, never from a
+//! name, and a mixed or unknown input leaves the output a `signal`.
 
-use dae_runtime::{BlockInstance, BlockKind, Phys2SigTarget, PhysicalDomain};
+use dae_runtime::{BlockInstance, BlockKind, GainValue, Phys2SigTarget, PhysicalDomain, Signal};
 
 /// What kind of quantity a column holds. The whole vocabulary — deliberately a short, closed list,
 /// since a vocabulary a consumer cannot enumerate is as good as no vocabulary.
@@ -150,8 +156,16 @@ fn mna_unknown_quantity(name: &str) -> Quantity {
 
 /// A block output column. `signal` unless the netlist itself fixed the unit, which only
 /// `kind=phys2sig` (it names the node or branch it reads) and `kind=sig2phys` (it declares the
-/// domain it drives) do.
+/// domain it drives) do, or unless a `kind=sum` of signs $\pm 1$ or a `kind=gain` of $\pm 1$
+/// carries the one quantity all its inputs share (#298).
 fn block_column_quantity(name: &str, blocks: &[BlockInstance]) -> Quantity {
+    block_quantity(name, blocks, &mut Vec::new())
+}
+
+/// [`block_column_quantity`], with the blocks already on the way here in `visiting`, so a
+/// feedback loop through a `kind=sum` (a `BlockPrev` input naming itself, or a cycle through
+/// several) ends as `signal` instead of recursing.
+fn block_quantity(name: &str, blocks: &[BlockInstance], visiting: &mut Vec<String>) -> Quantity {
     let block_name = name.split_once('[').map_or(name, |(head, _)| head);
     let Some(block) = blocks.iter().find(|b| b.name == block_name) else {
         // An extra output channel of a multi-output block (`PMSM:id` and friends). Those are
@@ -167,8 +181,43 @@ fn block_column_quantity(name: &str, blocks: &[BlockInstance]) -> Quantity {
         BlockKind::Sig2Phys {
             domain: PhysicalDomain::Current,
         } => Quantity::Current,
+        // A sum with signs of +-1 is a difference or a total of like quantities, and carries
+        // their quantity when they all have the same known one (#298).
+        BlockKind::Sum(signs) if signs.iter().all(|s| s.abs() == 1.0) => {
+            carried_quantity(block, blocks, visiting)
+        }
+        BlockKind::Gain(GainValue::Scalar(k)) if k.abs() == 1.0 => {
+            carried_quantity(block, blocks, visiting)
+        }
         _ => Quantity::Signal,
     }
+}
+
+/// The one quantity every input of `block` has, or `signal` when they differ, when any is
+/// `signal`, or when `block` is already being classified further up (a loop).
+fn carried_quantity(
+    block: &BlockInstance,
+    blocks: &[BlockInstance],
+    visiting: &mut Vec<String>,
+) -> Quantity {
+    if block.inputs.is_empty() || visiting.contains(&block.name) {
+        return Quantity::Signal;
+    }
+    visiting.push(block.name.clone());
+    let mut carried: Option<Quantity> = None;
+    for input in &block.inputs {
+        let source = match input {
+            Signal::Block(n) | Signal::BlockPrev(n) => n,
+        };
+        let q = block_quantity(source, blocks, visiting);
+        if q == Quantity::Signal || carried.is_some_and(|c| c != q) {
+            carried = Some(Quantity::Signal);
+            break;
+        }
+        carried = Some(q);
+    }
+    visiting.pop();
+    carried.unwrap_or(Quantity::Signal)
 }
 
 /// The `.gsim_samples` footer's `(sweep, signals)` metadata for a run's columns.
@@ -213,6 +262,77 @@ mod tests {
             kind,
             inputs: Vec::new(),
             ic: None,
+        }
+    }
+
+    fn wired(name: &str, kind: BlockKind, inputs: &[&str]) -> BlockInstance {
+        BlockInstance {
+            inputs: inputs
+                .iter()
+                .map(|i| Signal::Block(i.to_string()))
+                .collect(),
+            ..block(name, kind)
+        }
+    }
+
+    fn read_node(name: &str, node: &str) -> BlockInstance {
+        block(
+            name,
+            BlockKind::Phys2Sig(Phys2SigTarget::Voltage(node.to_string())),
+        )
+    }
+
+    /// #298: a voltage sensor is two node reads and their difference, and the difference is a
+    /// voltage too. A sum carries its inputs' quantity only when every sign is $\pm 1$ and every
+    /// input has the same known quantity; a gain only at $k = \pm 1$.
+    #[test]
+    fn a_sum_of_like_quantities_carries_their_unit() {
+        let blocks = vec![
+            read_node("vm_p", "out"),
+            read_node("vm_n", "0"),
+            block(
+                "im",
+                BlockKind::Phys2Sig(Phys2SigTarget::Current("V1".to_string())),
+            ),
+            block("DUTY", BlockKind::Const(ConstValue::Scalar(0.4))),
+            wired("vm_v", BlockKind::Sum(vec![1.0, -1.0]), &["vm_p", "vm_n"]),
+            // A sum of a sum keeps it.
+            wired("twice", BlockKind::Sum(vec![1.0, 1.0]), &["vm_v", "vm_p"]),
+            wired("neg", BlockKind::Gain(GainValue::Scalar(-1.0)), &["vm_v"]),
+            // Mixed quantities, a signal input, a weighted sum and a scaling gain do not.
+            wired("mixed", BlockKind::Sum(vec![1.0, 1.0]), &["vm_p", "im"]),
+            wired(
+                "with_duty",
+                BlockKind::Sum(vec![1.0, 1.0]),
+                &["vm_p", "DUTY"],
+            ),
+            wired(
+                "weighted",
+                BlockKind::Sum(vec![2.0, -1.0]),
+                &["vm_p", "vm_n"],
+            ),
+            wired("scaled", BlockKind::Gain(GainValue::Scalar(0.5)), &["vm_v"]),
+            // A loop through a sum ends as a signal instead of recursing.
+            BlockInstance {
+                inputs: vec![
+                    Signal::Block("vm_p".to_string()),
+                    Signal::BlockPrev("acc".to_string()),
+                ],
+                ..block("acc", BlockKind::Sum(vec![1.0, 1.0]))
+            },
+        ];
+        let expect = [
+            ("vm_v", Quantity::Voltage),
+            ("twice", Quantity::Voltage),
+            ("neg", Quantity::Voltage),
+            ("mixed", Quantity::Signal),
+            ("with_duty", Quantity::Signal),
+            ("weighted", Quantity::Signal),
+            ("scaled", Quantity::Signal),
+            ("acc", Quantity::Signal),
+        ];
+        for (name, quantity) in expect {
+            assert_eq!(block_column_quantity(name, &blocks), quantity, "{name}");
         }
     }
 
