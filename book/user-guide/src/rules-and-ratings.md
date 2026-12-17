@@ -111,10 +111,20 @@ R_path  kind=rule type=required_path switches=DSH,DSL current=I(L1) i_min=1
 `switch_timing`, `rate_of_change`, `body_diode`, `commutation_order` or `per_period`.
 The first four take a `target=` naming any column the CSV has — a node voltage `V(node)`, a
 branch current `I(element)`, a voltage across a pair `V(p,n)`, or a block output by its own name.
-Two quantities are computed rather than read from a column, and any rule that takes a
+Three quantities are computed rather than read from a column, and any rule that takes a
 `target=` accepts them: a switch's or diode's conduction loss `P_cond(NAME)` (see
-[Losses](losses.md)), and whether a block is clamping, `clamped(NAME)` (see
-[below](#clampedname-a-controller-held-on-its-limit)).
+[Losses](losses.md)), whether a block is clamping, `clamped(NAME)` (see
+[below](#clampedname-a-controller-held-on-its-limit)), and the power an element absorbs,
+`P(<element>)` (see [Element powers](reading-output.md#element-powers)), on every step whether or
+not `--powers all` writes it.
+
+A leading minus reads any of these negated. An element power follows the passive sign
+convention, so a source that delivers reads negative and `-P(VIN)` is the power it delivers:
+
+```text
+PR1   kind=rule type=above target=P(R1) max=3 unit=W severity=warning
+ETA_P kind=rule type=efficiency in=-P(VIN) out=P(R1) min=0 max=1 period=2e-3
+```
 
 `forbidden_state` and `required_path` are the multi-component rules: they are about a
 *relationship* between switches rather than a quantity.

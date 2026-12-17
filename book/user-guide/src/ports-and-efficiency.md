@@ -155,8 +155,18 @@ ETA_M    kind=measure type=efficiency in=-P(VIN) out=P(R1) from=2m to=4m
 ```
 
 See [Element powers](reading-output.md#element-powers) for the sign convention and
-`--powers all`, which writes those powers as columns. A rule still reads a port, not
-`P(<element>)`.
+`--powers all`, which writes those powers as columns. A rule reads them too, so the efficiency
+rule needs no port either:
+
+```text
+ETA_P kind=rule type=efficiency in=-P(VIN) out=P(R1) min=0 max=1 period=2e-3
+```
+
+On the buck above, with the output port on a zero-volt sense source in line with the load,
+this reports the same efficiency as the two ports, bit for bit, every period. Without the minus
+the input reads negative and the ratio does too, which `min=0` reports, as it does for a port
+declared backwards. A port is still the way to name a power at a boundary that is not one
+element: the input of a whole stage, or the sum across a transformer.
 
 ## The one thing this rule does not know: stored energy
 
