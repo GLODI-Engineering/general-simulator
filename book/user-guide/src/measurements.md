@@ -276,11 +276,29 @@ M1 kind=measure type=err1 out=V(vout) ref=V(vout_ref)
 M2 kind=measure type=err2 out=V(vout) ref=V(vout_ref) minval=1e-9 ymin=0 ymax=1e6
 ```
 
-Per-sample relative-difference statistics between `out` (measured) and `ref` (comparison,
-interpolated onto `out`'s own sample times) — Xyce's `ERR1` (RMS of the per-sample relative
-difference) and `ERR2` (its mean). `minval=` floors the denominator (`max(minval, |out_i|)`) to
-avoid dividing by a near-zero sample; `ymin=`/`ymax=` restrict which samples (by `|out_i|`)
-participate. Defaults: `minval=1e-12`, `ymin=0`, `ymax=` unbounded.
+Per-sample relative-difference statistics between `out` (measured, $M_i$) and `ref` (comparison,
+$C_i$, interpolated onto `out`'s own sample times), Xyce's `ERR1` and `ERR2`. Each sample gives
+the term
+
+$$e_i = \frac{M_i - C_i}{\max(\mathrm{minval}, |M_i|)}$$
+
+and
+
+$$\mathrm{err1} = \sqrt{\frac{1}{N}\sum_{i=1}^{N} e_i^2} \qquad\qquad
+\mathrm{err2} = \frac{1}{N}\sum_{i=1}^{N} |e_i|$$
+
+Both are never negative. `ymin=`/`ymax=` restrict which samples (by $|M_i|$) participate, and
+`from=`/`to=`/`td=` restrict them to a window. Defaults: `minval=1e-12`, `ymin=0`, `ymax=`
+unbounded, the whole run.
+
+**Choose `minval` for a signal that crosses zero.** With the default, a sample where $M_i$ is near
+zero is divided by almost nothing, and that one term can decide the result. An ammeter that is a
+block output trails its branch by one step, so on the first step it reads 0 while the inductor
+already carries $10^{-5}$ A. That single term is $10^{7}$, and over a 60 ms run of a 50 Hz series
+RL it makes `err2` read 1694. Over a window from 20 to 60 ms it reads 0.0155. With `minval=0.05`
+(a few percent of the 0.67 A amplitude) it reads 0.0069. Up to 0.20.0, `err2` summed the signed
+terms and could come out negative, and `from=`/`to=` were accepted and ignored by `err1`, `err2`
+and `error`.
 
 **Worked example** (`tests/measure/fixtures/err.cir`, `RAMP(t)=2t` always exactly double
 `REF(t)=t`): `err1 = err2 = 0.5` exactly (every term is `(2t-t)/2t = 0.5`).
@@ -294,7 +312,7 @@ M1 kind=measure type=error out=V(vout) ref=V(vout_ref) norm=l2
 The norm between `out` (measured) and `ref` (a reference waveform, interpolated onto `out`'s own
 sample times restricted to the overlap of both domains) — Xyce's `ERROR` measure. `norm=` is one
 of `l1` (mean absolute difference), `l2` (RMS difference, the default), or `infnorm` (maximum
-absolute difference). Xyce's own `FILE=`/reference-from-a-file form isn't supported — `ref=` must
+absolute difference). `from=`/`to=`/`td=` restrict the samples of `out` to a window. Xyce's own `FILE=`/reference-from-a-file form isn't supported — `ref=` must
 name a signal already in this run's own trace (a second circuit branch computing the reference,
 or a second netlist run separately and its own waveform compared out-of-band, are both outside
 this measurement's scope today).

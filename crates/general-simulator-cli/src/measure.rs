@@ -23,9 +23,9 @@ use std::collections::BTreeMap;
 use general_spice_core::ast::{BlockInstance as AstBlockInstance, Statement};
 use general_spice_core::Dialect;
 use gs_waveform_measurements::{
-    avg, deriv_at, deriv_when, err1, err2, error_norm, find_at, find_when, four, freq, integ, max,
-    min, off_time, on_time, peak_to_peak, resolve_event, rms, when, Edge, EventSpec, Norm,
-    Occurrence, Sample, Threshold, Window,
+    avg, deriv_at, deriv_when, err1, error_norm, find_at, find_when, four, freq, integ,
+    interpolate, max, min, off_time, on_time, peak_to_peak, resolve_event, rms, when, Edge,
+    EventSpec, MeasureError, Norm, Occurrence, Sample, Threshold, Window,
 };
 
 /// One parsed `kind=measure` line: a name (its own block name in the netlist) plus what to
@@ -167,6 +167,7 @@ pub enum MeasureKind {
         minval: f64,
         ymin: f64,
         ymax: f64,
+        window: Window,
     },
     Err2 {
         out: String,
@@ -174,11 +175,13 @@ pub enum MeasureKind {
         minval: f64,
         ymin: f64,
         ymax: f64,
+        window: Window,
     },
     Error {
         out: String,
         reference: String,
         norm: Norm,
+        window: Window,
     },
     /// $\eta = \overline{p_{out}} / \overline{p_{in}}$ over one window (#271): the ratio of two
     /// averages, the same quantity the `type=efficiency` rule bounds, as a number in the log.
@@ -536,6 +539,7 @@ fn parse_measure_spec(
             ymax: get_f64_opt(fields, "ymax")
                 .map_err(ctx)?
                 .unwrap_or(f64::INFINITY),
+            window: window(fields, "").map_err(ctx)?,
         },
         "err2" => MeasureKind::Err2 {
             out: out.map_err(ctx)?,
@@ -545,6 +549,7 @@ fn parse_measure_spec(
             ymax: get_f64_opt(fields, "ymax")
                 .map_err(ctx)?
                 .unwrap_or(f64::INFINITY),
+            window: window(fields, "").map_err(ctx)?,
         },
         "error" => {
             let norm = match fields.get("norm").copied() {
@@ -561,6 +566,7 @@ fn parse_measure_spec(
                 out: out.map_err(ctx)?,
                 reference: get_str(fields, "ref").map_err(ctx)?,
                 norm,
+                window: window(fields, "").map_err(ctx)?,
             }
         }
         "efficiency" => MeasureKind::Efficiency {
@@ -701,6 +707,57 @@ fn samples_of(headers: &[String], rows: &[Vec<f64>], name: &str) -> Result<Vec<S
         .iter()
         .map(|r| Sample::new(r[0], sign * r[idx]))
         .collect())
+}
+
+/// The samples of `samples` inside `window` (`from=`/`td=` to `to=`, both ends inclusive), for
+/// the measurements that compare samples one by one rather than integrate (#303): `err1`,
+/// `err2` and `error` used to accept `from=`/`to=` and read the whole run anyway.
+fn in_window(samples: Vec<Sample>, window: &Window) -> Vec<Sample> {
+    let lo = match (window.from, window.td) {
+        (Some(a), Some(b)) => a.max(b),
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => f64::NEG_INFINITY,
+    };
+    let hi = window.to.unwrap_or(f64::INFINITY);
+    samples
+        .into_iter()
+        .filter(|s| s.t >= lo && s.t <= hi)
+        .collect()
+}
+
+/// Xyce's `ERR2`: the mean of the per-sample relative difference's magnitude,
+///
+/// $$\mathrm{ERR2} = \frac{1}{N}\sum_{i=1}^{N}
+/// \left|\frac{M_i - C_i}{\max(\mathrm{minval}, |M_i|)}\right|$$
+///
+/// with `comparison` interpolated onto `measured`'s sample times and a sample skipped when
+/// $|M_i|$ is outside `[ymin, ymax]`. Computed here rather than by
+/// `gs_waveform_measurements::err2`, which sums the signed terms (#303, gs-waveform-measurements#9): a lag that leads half
+/// the time and trails the other half cancelled itself, and a term near a zero crossing of the
+/// measured signal, divided by `minval`, decided the sign of the whole result. Xyce takes the
+/// absolute value of each term (`fabs` in its `MeasureErr2`), so the result is never negative.
+fn err2(
+    measured: &[Sample],
+    comparison: &[Sample],
+    minval: f64,
+    ymin: f64,
+    ymax: f64,
+) -> gs_waveform_measurements::Result<f64> {
+    if measured.is_empty() || comparison.is_empty() {
+        return Err(MeasureError::EmptySeries);
+    }
+    let terms: Vec<f64> = measured
+        .iter()
+        .filter(|m| m.v.abs() >= ymin && m.v.abs() <= ymax)
+        .filter_map(|m| {
+            let c = interpolate(comparison, m.t)?;
+            Some(((m.v - c) / minval.max(m.v.abs())).abs())
+        })
+        .collect();
+    if terms.is_empty() {
+        return Err(MeasureError::EmptyWindow);
+    }
+    Ok(terms.iter().sum::<f64>() / terms.len() as f64)
 }
 
 fn resolve_event_cfg(cfg: &EventCfg, headers: &[String], rows: &[Vec<f64>]) -> Result<f64, String> {
@@ -980,8 +1037,9 @@ fn evaluate_one(
             minval,
             ymin,
             ymax,
+            window,
         } => {
-            let measured = samples_of(headers, rows, out)?;
+            let measured = in_window(samples_of(headers, rows, out)?, window);
             let comparison = samples_of(headers, rows, reference)?;
             let v = err1(&measured, &comparison, *minval, *ymin, *ymax).map_err(wrap)?;
             vec![(name.clone(), v)]
@@ -992,8 +1050,9 @@ fn evaluate_one(
             minval,
             ymin,
             ymax,
+            window,
         } => {
-            let measured = samples_of(headers, rows, out)?;
+            let measured = in_window(samples_of(headers, rows, out)?, window);
             let comparison = samples_of(headers, rows, reference)?;
             let v = err2(&measured, &comparison, *minval, *ymin, *ymax).map_err(wrap)?;
             vec![(name.clone(), v)]
@@ -1002,8 +1061,9 @@ fn evaluate_one(
             out,
             reference,
             norm,
+            window,
         } => {
-            let measured = samples_of(headers, rows, out)?;
+            let measured = in_window(samples_of(headers, rows, out)?, window);
             let reference_samples = samples_of(headers, rows, reference)?;
             let v = error_norm(&measured, &reference_samples, *norm).map_err(wrap)?;
             vec![(name.clone(), v)]
@@ -1090,5 +1150,36 @@ mod negated_name_tests {
         let (_, specs) = extract(source, Dialect::Ngspice).expect("parses");
         let names: Vec<String> = referenced_signals(&specs).into_iter().collect();
         assert_eq!(names, vec!["P(R1)".to_string(), "P(V1)".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod comparison_tests {
+    use super::{err2, in_window, Sample, Window};
+
+    /// #303: each term's magnitude is averaged, so a lead and a lag do not cancel and the
+    /// result is never negative.
+    #[test]
+    fn err2_averages_magnitudes() {
+        let m = [Sample::new(0.0, 1.0), Sample::new(1.0, -1.0)];
+        let c = [Sample::new(0.0, 1.5), Sample::new(1.0, -0.5)];
+        // Terms: (1 - 1.5)/1 = -0.5 and (-1 + 0.5)/1 = -0.5 -> 0.5; a signed mean is -0.5.
+        assert_eq!(err2(&m, &c, 1e-12, 0.0, f64::INFINITY).unwrap(), 0.5);
+        // A lead and a lag: terms +0.5 and -0.5. A signed mean would report 0.
+        let c = [Sample::new(0.0, 0.5), Sample::new(1.0, -0.5)];
+        assert_eq!(err2(&m, &c, 1e-12, 0.0, f64::INFINITY).unwrap(), 0.5);
+    }
+
+    #[test]
+    fn a_window_keeps_the_samples_inside_it() {
+        let s: Vec<Sample> = (0..5).map(|i| Sample::new(i as f64, i as f64)).collect();
+        let w = Window {
+            from: Some(1.0),
+            to: Some(3.0),
+            td: Some(2.0),
+        };
+        let kept: Vec<f64> = in_window(s.clone(), &w).iter().map(|x| x.t).collect();
+        assert_eq!(kept, vec![2.0, 3.0]);
+        assert_eq!(in_window(s, &Window::FULL).len(), 5);
     }
 }
