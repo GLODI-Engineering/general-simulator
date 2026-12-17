@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "dae-runtime"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "continuous-blocks",
  "cscript-ffi",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "general-simulator-cli"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "continuous-blocks",
  "cscript-ffi",

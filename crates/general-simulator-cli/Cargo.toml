@@ -1,6 +1,6 @@
 [package]
 name = "general-simulator-cli"
-version = "0.19.0"
+version = "0.20.0"
 description = "Thin runner for general-simulator: netlist + a small PWL-device params file in, a waveform CSV out."
 edition.workspace = true
 license.workspace = true
@@ -29,7 +29,7 @@ continuous-blocks = { path = "../continuous-blocks", version = "0.19.0" }
 # so this binary can hand it to a front end that is not a Rust program and cannot call
 # `cscript_ffi::header()` itself.
 cscript-ffi = { path = "../cscript-ffi", version = "0.18.0" }
-dae-runtime = { path = "../dae-runtime", version = "0.19.0" }
+dae-runtime = { path = "../dae-runtime", version = "0.20.0" }
 pwl-devices = { path = "../pwl-devices", version = "0.17.0" }
 general-spice-core = { path = "../../../spice-lsp/servers/core", version = "0.1.0" }
 general-mna = { path = "../../../general-mna", version = "0.21.0" }
