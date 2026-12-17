@@ -116,7 +116,7 @@ version = "0.1.0"
 
 [[package]]
 name = "gs-waveform-measurements"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "gsim-rules"

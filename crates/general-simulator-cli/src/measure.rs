@@ -23,9 +23,9 @@ use std::collections::BTreeMap;
 use general_spice_core::ast::{BlockInstance as AstBlockInstance, Statement};
 use general_spice_core::Dialect;
 use gs_waveform_measurements::{
-    avg, deriv_at, deriv_when, err1, error_norm, find_at, find_when, four, freq, integ,
-    interpolate, max, min, off_time, on_time, peak_to_peak, resolve_event, rms, when, Edge,
-    EventSpec, MeasureError, Norm, Occurrence, Sample, Threshold, Window,
+    avg, deriv_at, deriv_when, err1, err2, error_norm, find_at, find_when, four, freq, integ, max,
+    min, off_time, on_time, peak_to_peak, resolve_event, rms, when, Edge, EventSpec, Norm,
+    Occurrence, Sample, Threshold, Window,
 };
 
 /// One parsed `kind=measure` line: a name (its own block name in the netlist) plus what to
@@ -725,41 +725,6 @@ fn in_window(samples: Vec<Sample>, window: &Window) -> Vec<Sample> {
         .collect()
 }
 
-/// Xyce's `ERR2`: the mean of the per-sample relative difference's magnitude,
-///
-/// $$\mathrm{ERR2} = \frac{1}{N}\sum_{i=1}^{N}
-/// \left|\frac{M_i - C_i}{\max(\mathrm{minval}, |M_i|)}\right|$$
-///
-/// with `comparison` interpolated onto `measured`'s sample times and a sample skipped when
-/// $|M_i|$ is outside `[ymin, ymax]`. Computed here rather than by
-/// `gs_waveform_measurements::err2`, which sums the signed terms (#303, gs-waveform-measurements#9): a lag that leads half
-/// the time and trails the other half cancelled itself, and a term near a zero crossing of the
-/// measured signal, divided by `minval`, decided the sign of the whole result. Xyce takes the
-/// absolute value of each term (`fabs` in its `MeasureErr2`), so the result is never negative.
-fn err2(
-    measured: &[Sample],
-    comparison: &[Sample],
-    minval: f64,
-    ymin: f64,
-    ymax: f64,
-) -> gs_waveform_measurements::Result<f64> {
-    if measured.is_empty() || comparison.is_empty() {
-        return Err(MeasureError::EmptySeries);
-    }
-    let terms: Vec<f64> = measured
-        .iter()
-        .filter(|m| m.v.abs() >= ymin && m.v.abs() <= ymax)
-        .filter_map(|m| {
-            let c = interpolate(comparison, m.t)?;
-            Some(((m.v - c) / minval.max(m.v.abs())).abs())
-        })
-        .collect();
-    if terms.is_empty() {
-        return Err(MeasureError::EmptyWindow);
-    }
-    Ok(terms.iter().sum::<f64>() / terms.len() as f64)
-}
-
 fn resolve_event_cfg(cfg: &EventCfg, headers: &[String], rows: &[Vec<f64>]) -> Result<f64, String> {
     match cfg {
         EventCfg::At(t) => Ok(*t),
@@ -1158,7 +1123,9 @@ mod comparison_tests {
     use super::{err2, in_window, Sample, Window};
 
     /// #303: each term's magnitude is averaged, so a lead and a lag do not cancel and the
-    /// result is never negative.
+    /// result is never negative. This is `gs_waveform_measurements::err2` since its 0.1.1
+    /// (gs-waveform-measurements#9); the test stays here so a crate that regressed is caught
+    /// by this repository too.
     #[test]
     fn err2_averages_magnitudes() {
         let m = [Sample::new(0.0, 1.0), Sample::new(1.0, -1.0)];
