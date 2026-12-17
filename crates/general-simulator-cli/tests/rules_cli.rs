@@ -2350,3 +2350,57 @@ fn an_efficiency_over_a_window_with_no_input_power_says_so() {
         "{log}"
     );
 }
+
+/// #300: a rule names an element's power, `P(<element>)`, without a `kind=port`, and a leading
+/// minus turns the source's absorbed power into the power it delivers. On the buck above, the
+/// efficiency from element powers is the port efficiency, bit for bit, every period: `P(R1)` is
+/// the output port's power (the sense source in line with the load drops no voltage), and
+/// `-P(VIN)` is the input port's. Without the minus the ratio comes out negative and is reported,
+/// as a backwards port's is.
+#[test]
+fn a_rule_reads_an_element_power_and_agrees_with_the_ports() {
+    let netlist = write(
+        "eta_element_powers.cir",
+        &format!(
+            "{BUCK_WITH_PORTS}\
+             ETA kind=rule type=efficiency in=P_IN out=P_OUT max=0.5 period=2e-3 severity=error\n\
+             ETA_P kind=rule type=efficiency in=-P(VIN) out=P(R1) max=0.5 period=2e-3 severity=error\n\
+             ETA_BACK kind=rule type=efficiency in=P(VIN) out=P(R1) min=0 period=2e-3 severity=warning\n\
+             PR1 kind=rule type=above target=P(R1) max=3 unit=W severity=warning\n"
+        ),
+    );
+    run(&[
+        netlist.to_str().unwrap(),
+        "--mode",
+        "transient",
+        "--tfinal",
+        "8e-3",
+        "--dt",
+        "2e-7",
+        "--out-every",
+        "1000000",
+    ]);
+    let jsonl = fs::read_to_string(netlist.with_extension("events.jsonl")).expect("the log");
+    let values = |rule: &str| -> Vec<f64> {
+        jsonl
+            .lines()
+            .filter(|l| l.contains(&format!("\"rule\":\"{rule}\"")) && l.contains("\"value\":"))
+            .map(|l| {
+                let v = l.split("\"value\":").nth(1).unwrap();
+                v[..v.find(',').unwrap()].parse().unwrap()
+            })
+            .collect()
+    };
+    let ports = values("ETA");
+    assert_eq!(ports.len(), 3, "{jsonl}");
+    assert_eq!(values("ETA_P"), ports, "{jsonl}");
+    let backwards: Vec<f64> = values("ETA_BACK");
+    assert_eq!(
+        backwards,
+        ports.iter().map(|v| -v).collect::<Vec<_>>(),
+        "{jsonl}"
+    );
+    // A plain limit on one element's power fires: the 5-ohm load takes about 4 W.
+    let text = fs::read_to_string(netlist.with_extension("events.txt")).expect("the text log");
+    assert!(text.contains("WARN  P(R1).PR1          enter"), "{text}");
+}

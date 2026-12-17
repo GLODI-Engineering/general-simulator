@@ -1067,7 +1067,8 @@ fn parse_rule(
                     .copied()
                     .ok_or_else(|| {
                         ctx(format!(
-                            "missing field '{key}' -- the name of a `kind=port` declaration"
+                            "missing field '{key}' -- the name of a `kind=port` declaration \
+                             or an element power such as `P(R1)` or `-P(VIN)`"
                         ))
                     })?
                     .to_string())
@@ -1151,7 +1152,8 @@ fn parse_rule(
                     .copied()
                     .ok_or_else(|| {
                         ctx(format!(
-                            "missing field '{key}' -- the name of a `kind=port` declaration"
+                            "missing field '{key}' -- the name of a `kind=port` declaration \
+                             or an element power such as `P(R1)` or `-P(VIN)`"
                         ))
                     })?
                     .to_string())
@@ -1319,18 +1321,23 @@ pub struct StepSample<'a> {
     /// The step's element currents (#292), the `I(<name>)` the run computes for every `R`, `C`,
     /// `D`, `I`, `G` and `F` (see `dae_runtime::element_currents`), so a rule or a port reads
     /// them as it reads a branch current. Empty for a run that computes none.
-    pub currents: ElementCurrentValues<'a>,
+    pub currents: ElementValues<'a>,
+    /// The step's element powers (#300), the `P(<element>)` the run computes for every element
+    /// whose current it records (see `dae_runtime::element_powers`): the power the element
+    /// absorbs, so a rule reads one element's power without a `kind=port`. Empty for a run that
+    /// computes none.
+    pub powers: ElementValues<'a>,
 }
 
-/// One step's element currents: where each name sits, and the values in that order.
+/// One step's element currents or powers: where each name sits, and the values in that order.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct ElementCurrentValues<'a> {
+pub struct ElementValues<'a> {
     pub index: Option<&'a BTreeMap<String, usize>>,
     pub values: &'a [f64],
 }
 
-impl ElementCurrentValues<'_> {
-    /// The current `quantity` names, `I(<element>)`, if the run computes it.
+impl ElementValues<'_> {
+    /// The value `quantity` names, `I(<element>)` or `P(<element>)`, if the run computes it.
     pub fn get(&self, quantity: &str) -> Option<f64> {
         self.values.get(*self.index?.get(quantity)?).copied()
     }
@@ -1338,6 +1345,12 @@ impl ElementCurrentValues<'_> {
 
 impl Sample for StepSample<'_> {
     fn get(&self, quantity: &str) -> Option<f64> {
+        // A leading minus reads a quantity negated (#300), as `kind=measure` does and as a port's
+        // `i=-VIN` does: an element power is the power absorbed, so `-P(VIN)` is what the source
+        // delivers, and `type=efficiency in=-P(VIN) out=P(R1)` needs no port.
+        if let Some(rest) = quantity.strip_prefix('-') {
+            return self.get(rest).map(|v| -v);
+        }
         // A declared port resolves first, and to a power. It is checked before the solver's own
         // names because a port is a name the deck's author introduced deliberately: if it
         // collided with an unknown, silently preferring the unknown would answer a different
@@ -1371,6 +1384,9 @@ impl Sample for StepSample<'_> {
             return Some(value);
         }
         if let Some(value) = self.currents.get(quantity) {
+            return Some(value);
+        }
+        if let Some(value) = self.powers.get(quantity) {
             return Some(value);
         }
         if let Some(SignalValue::Scalar(v)) = self.outputs.get(quantity) {
@@ -2212,8 +2228,31 @@ G kind=sig2phys domain=voltage in=D
                 switches: &self.switches,
                 diodes: &self.diodes,
                 currents: Default::default(),
+                powers: Default::default(),
             }
         }
+    }
+
+    /// #300: `P(<element>)` resolves from the step's element powers, and a leading minus
+    /// negates any quantity, so `-P(VIN)` is the power a source delivers.
+    #[test]
+    fn an_element_power_resolves_and_a_minus_negates_it() {
+        let fixture = Fixture::new(&["V(in)", "I(VIN)"], &[12.0, -2.0]);
+        let index: BTreeMap<String, usize> = [("P(VIN)".to_string(), 0), ("P(R1)".to_string(), 1)]
+            .into_iter()
+            .collect();
+        let values = [-24.0, 24.0];
+        let mut sample = fixture.sample();
+        sample.powers = ElementValues {
+            index: Some(&index),
+            values: &values,
+        };
+        assert_eq!(sample.get("P(VIN)"), Some(-24.0));
+        assert_eq!(sample.get("-P(VIN)"), Some(24.0));
+        assert_eq!(sample.get("P(R1)"), Some(24.0));
+        assert_eq!(sample.get("-I(VIN)"), Some(2.0));
+        assert_eq!(sample.get("P(R9)"), None);
+        assert_eq!(sample.get("-P(R9)"), None);
     }
 
     #[test]

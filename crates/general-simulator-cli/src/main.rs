@@ -1848,10 +1848,14 @@ fn run_transient_streamed(
     // a voltage and a current, so it needs the currents.
     let write_powers = powers == Powers::All;
     let measures_a_power = referenced.iter().any(|n| n.starts_with("P("));
-    let compute_powers = write_powers || measures_a_power;
+    // And for the rules (#300): a rule may read `P(<element>)`, and one product per element per
+    // step is cheap beside the step itself.
+    let compute_powers = write_powers || measures_a_power || !engine.is_empty();
     let compute_currents = write_currents || !engine.is_empty() || compute_powers;
     let mut element_powers: Option<ElementPowers> = None;
     let mut power_values: Vec<f64> = Vec::new();
+    // Where each element power sits in `power_values`, for the rules (#300).
+    let mut power_index: BTreeMap<String, usize> = BTreeMap::new();
 
     let mut on_step = |t: f64,
                        point: dae_runtime::OperatingPoint,
@@ -1890,12 +1894,15 @@ fn run_transient_streamed(
                     .as_ref()
                     .map(|c| c.names().to_vec())
                     .unwrap_or_default();
-                element_powers = Some(ElementPowers::for_netlist(
-                    netlist,
-                    dialect,
-                    &point.unknowns,
-                    &derived,
-                )?);
+                let prepared =
+                    ElementPowers::for_netlist(netlist, dialect, &point.unknowns, &derived)?;
+                power_index = prepared
+                    .names()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| (name.clone(), i))
+                    .collect();
+                element_powers = Some(prepared);
             }
             let current_names: Vec<String> = match element_currents.borrow().as_ref() {
                 Some(c) if write_currents => c.names().to_vec(),
@@ -2178,9 +2185,13 @@ fn run_transient_streamed(
                 ports: declared_ports,
                 switches: switch_channels,
                 diodes: diode_curves,
-                currents: rules::ElementCurrentValues {
+                currents: rules::ElementValues {
                     index: Some(&current_index),
                     values: &current_values,
+                },
+                powers: rules::ElementValues {
+                    index: Some(&power_index),
+                    values: &power_values,
                 },
             };
             for event in engine.observe(steps_seen, t, &sample) {

@@ -163,7 +163,8 @@ ETA      kind=measure type=efficiency in=-P(VIN) out=P(R1) from=4m to=5m
 
 The leading minus reads a column negated, so `-P(VIN)` is the power the source delivers and the
 efficiency $\eta = \overline{p}_\text{out} / \overline{p}_\text{in}$ comes out positive. See
-[Measurements](measurements.md#efficiency).
+[Measurements](measurements.md#efficiency). A `kind=rule` reads `P(name)` the same way, on every
+step, written or not; see [Rules and ratings](rules-and-ratings.md#kindrule-cards).
 
 ## `NaN` / missing columns
 
