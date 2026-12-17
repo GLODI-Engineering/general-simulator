@@ -144,6 +144,20 @@ The trapezoidal average of $V(\text{in}) \cdot (-I(\text{VIN}))$ computed by han
 CSV over the same window agrees to $10^{-4}$, the difference coming from the printed rounding and
 the window edge.
 
+A measurement does not need a port at all when the power wanted is one element's: every element's
+absorbed power is a name `kind=measure` reads, `P(<element>)`, and a leading minus turns the
+source's absorbed power into the power it delivers.
+
+```text
+PIN_AVG  kind=measure type=avg out=-P(VIN) from=2m to=4m
+POUT_AVG kind=measure type=avg out=P(R1)  from=2m to=4m
+ETA_M    kind=measure type=efficiency in=-P(VIN) out=P(R1) from=2m to=4m
+```
+
+See [Element powers](reading-output.md#element-powers) for the sign convention and
+`--powers all`, which writes those powers as columns. A rule still reads a port, not
+`P(<element>)`.
+
 ## The one thing this rule does not know: stored energy
 
 **A per-period efficiency can legitimately exceed 1.** This is not a defect in the rule and not

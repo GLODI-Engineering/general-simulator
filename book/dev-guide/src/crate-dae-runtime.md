@@ -82,6 +82,10 @@ numerically risky part of this project small enough to verify against hand-deriv
   `scheme` field; a diode's or a switch's is its active segment's, from the step's LCP solution.
   The module doc derives why these satisfy KCL at every step, and so why
   $\sum_k v_k i_k = 0$ row by row.
+- **`element_powers.rs`** — the power every element absorbs, $p_k = (v_{p_k} - v_{n_k})\,i_k$,
+  for each element whose current is recorded: a branch unknown (`V`, `L`, `E`, `H`) or one of
+  `element_currents`'s. Stateless, so a checkpoint carries nothing for it; the passive sign
+  convention makes one step's powers sum to zero (Tellegen), which the module doc states.
 - **`step_control.rs`** — how a run picks its step size: `TimeStep::Fixed(dt)` (unchanged
   since before this module existed) or `TimeStep::Adaptive(AdaptiveConfig)`,
   local-truncation-error-driven, with `reltol`/`abstol` forming the per-unknown error scale

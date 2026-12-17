@@ -11,8 +11,9 @@
 //! 2. **Nothing is inferred from how a name is spelled.** What a column is comes from what it
 //!    is *in the run*: the sweep axis, a quantity of the circuit, or a block's output. The
 //!    `V(`/`I(` split within the circuit's columns is not an exception — `general-mna` generates
-//!    the unknowns' names itself, one per node then one per branch, and the element currents
-//!    that follow them (#291) are named `I(<element>)` by `dae_runtime::element_currents`, so
+//!    the unknowns' names itself, one per node then one per branch, the element currents
+//!    that follow them (#291) are named `I(<element>)` by `dae_runtime::element_currents`, and
+//!    the element powers after those (#271) `P(<element>)` by `dae_runtime::element_powers`, so
 //!    reading that prefix is reading a name this toolchain wrote to a fixed shape, not guessing
 //!    at a name a user chose. A column is never classified by its prefix before its position has
 //!    already said it is a circuit column.
@@ -28,8 +29,8 @@
 
 use dae_runtime::{BlockInstance, BlockKind, Phys2SigTarget, PhysicalDomain};
 
-/// What kind of quantity a column holds. The whole vocabulary — deliberately four entries, since
-/// a vocabulary a consumer cannot enumerate is as good as no vocabulary.
+/// What kind of quantity a column holds. The whole vocabulary — deliberately a short, closed list,
+/// since a vocabulary a consumer cannot enumerate is as good as no vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quantity {
     /// The sweep axis.
@@ -38,6 +39,8 @@ pub enum Quantity {
     Voltage,
     /// An electrical current through an element, or a block output the netlist has tied to one.
     Current,
+    /// The power an element absorbs, `P(<element>)` (#271).
+    Power,
     /// A signal-flow value. Its unit is not knowable from the netlist, and saying so is the
     /// point of this variant — see this module's own doc comment.
     Signal,
@@ -50,6 +53,7 @@ impl Quantity {
             Quantity::Time => "time",
             Quantity::Voltage => "voltage",
             Quantity::Current => "current",
+            Quantity::Power => "power",
             Quantity::Signal => "signal",
         }
     }
@@ -61,6 +65,7 @@ impl Quantity {
             Quantity::Time => Some("s"),
             Quantity::Voltage => Some("V"),
             Quantity::Current => Some("A"),
+            Quantity::Power => Some("W"),
             Quantity::Signal => None,
         }
     }
@@ -72,12 +77,13 @@ impl Quantity {
     /// `voltage` there — see `raw_format`'s own "Variable-type compatibility caveat". That is a
     /// loss the format forces, and it is why it is spelled out here as a conversion away from a
     /// known classification rather than left as a guess at the column's name: the `.gsim_samples`
-    /// footer still says `signal`, and this is the one output that cannot.
+    /// footer still says `signal`, and this is the one output that cannot. A power column is
+    /// written as `voltage` for the same reason: the footer says `power`, the rawfile cannot.
     pub fn raw_variable_type(self) -> &'static str {
         match self {
             Quantity::Time => "time",
             Quantity::Current => "current",
-            Quantity::Voltage | Quantity::Signal => "voltage",
+            Quantity::Voltage | Quantity::Power | Quantity::Signal => "voltage",
         }
     }
 }
@@ -102,7 +108,7 @@ impl Analysis {
 ///
 /// `headers[0]` is the sweep axis and `headers[1..=circuit_unknowns]` are the circuit's columns:
 /// the MNA system's own unknowns, then the element currents computed from them after each step
-/// (#291), by the same convention `Waveform` and every writer in this crate already follow.
+/// (#291), then the element powers (#271), by the same convention `Waveform` and every writer in this crate already follow.
 /// Anything after that is a block output column: a block's own name, one of the extra output
 /// channels a `cscript`/`pmsm`/`pwm`/... block registers, or `NAME[i]` for one element of a
 /// vector-valued signal.
@@ -126,7 +132,7 @@ pub fn quantities(
         .collect()
 }
 
-/// A circuit column is a node potential or a current, and the toolchain spells which one it
+/// A circuit column is a node potential, a current or a power, and the toolchain spells which one it
 /// generated into the name — see this module's doc comment on why reading that is not inference.
 /// A name in neither shape would mean that convention changed under us, and claiming a unit for
 /// it would be the guess this module exists to avoid.
@@ -135,6 +141,8 @@ fn mna_unknown_quantity(name: &str) -> Quantity {
         Quantity::Voltage
     } else if name.starts_with("I(") {
         Quantity::Current
+    } else if name.starts_with("P(") {
+        Quantity::Power
     } else {
         Quantity::Signal
     }
@@ -327,5 +335,31 @@ mod tests {
         assert_eq!(Quantity::Signal.unit(), None);
         assert_eq!(Quantity::Current.raw_variable_type(), "current");
         assert_eq!(Quantity::Time.raw_variable_type(), "time");
+        // A power is in watts in the footer and, for the rawfile readers' sake, `voltage` there.
+        assert_eq!(Quantity::Power.as_str(), "power");
+        assert_eq!(Quantity::Power.unit(), Some("W"));
+        assert_eq!(Quantity::Power.raw_variable_type(), "voltage");
+    }
+
+    #[test]
+    fn an_element_power_is_a_circuit_column_in_watts() {
+        let headers: Vec<String> = ["t", "V(a)", "I(V1)", "I(R1)", "P(V1)", "P(R1)", "P(X)"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        // `P(X)` sits after the circuit's columns: a block named so, not a power.
+        let kinds = quantities(&headers, 5, &[]);
+        assert_eq!(
+            kinds,
+            vec![
+                Quantity::Time,
+                Quantity::Voltage,
+                Quantity::Current,
+                Quantity::Current,
+                Quantity::Power,
+                Quantity::Power,
+                Quantity::Signal,
+            ]
+        );
     }
 }
