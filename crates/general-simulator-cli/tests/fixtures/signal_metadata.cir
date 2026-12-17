@@ -7,6 +7,8 @@
 *  - VPROBE, IPROBE: phys2sig, which names the node and the branch it reads,
 *    so the netlist does fix their units.
 *  - DRIVE: sig2phys, which declares the domain it drives, likewise.
+*  - vm_p, vm_n, vm_v: a voltage sensor as gsim-core compiles one, two node
+*    reads and their difference; the difference is a voltage too (#298).
 V1 a 0 5
 R1 a b 1k
 R2 b 0 1k
@@ -18,5 +20,8 @@ SCALED kind=gain in=DUTY k=2
 DRIVE kind=sig2phys domain=voltage in=SCALED
 V2 d 0 DRIVE
 R3 d 0 1k
+vm_p kind=phys2sig node=a
+vm_n kind=phys2sig node=0
+vm_v kind=sum inputs=vm_p,vm_n signs=1,-1
 MDUTY kind=measure type=avg out=DUTY
 MVB kind=measure type=avg out=V(b)
