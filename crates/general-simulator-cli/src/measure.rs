@@ -283,7 +283,14 @@ pub fn referenced_signals(specs: &[MeasureSpec]) -> std::collections::BTreeSet<S
             }
         }
     }
-    out
+    // A leading minus reads a column negated (see `samples_of`), so the column kept is the one
+    // without it.
+    out.into_iter()
+        .map(|name| match name.strip_prefix('-') {
+            Some(column) => column.to_string(),
+            None => name,
+        })
+        .collect()
 }
 
 /// The waveform columns a declared port's power is computed from: the voltage of each of its
@@ -674,15 +681,26 @@ fn get_f64_opt(fields: &BTreeMap<&str, &str>, key: &str) -> Result<Option<f64>, 
 /// current (a branch the solver solves for, or one of the element currents #291 added), a
 /// declared block's own name (or `<name>[<i>]` for a vector-valued block output) otherwise, the
 /// same convention the CSV/raw output already uses.
+///
+/// A leading minus, `-P(VIN)`, reads the column negated (#271), the way a port's `i=-VIN` does.
+/// An element power follows the passive sign convention, so a source delivering power reads
+/// negative, and `-P(VIN)` is the power it delivers.
 fn samples_of(headers: &[String], rows: &[Vec<f64>], name: &str) -> Result<Vec<Sample>, String> {
-    let idx = headers.iter().position(|h| h == name).ok_or_else(|| {
+    let (column, sign) = match name.strip_prefix('-') {
+        Some(column) => (column, -1.0),
+        None => (name, 1.0),
+    };
+    let idx = headers.iter().position(|h| h == column).ok_or_else(|| {
         format!(
-            "unknown signal '{name}' (not a column of the resolved waveform — expected \
-             'V(<node>)' for a node voltage, 'I(<element>)' for an element's current, or a \
-             declared block's own name)"
+            "unknown signal '{column}' (not a column of the resolved waveform — expected \
+             'V(<node>)' for a node voltage, 'I(<element>)' for an element's current, \
+             'P(<element>)' for the power it absorbs, or a declared block's own name)"
         )
     })?;
-    Ok(rows.iter().map(|r| Sample::new(r[0], r[idx])).collect())
+    Ok(rows
+        .iter()
+        .map(|r| Sample::new(r[0], sign * r[idx]))
+        .collect())
 }
 
 fn resolve_event_cfg(cfg: &EventCfg, headers: &[String], rows: &[Vec<f64>]) -> Result<f64, String> {
@@ -1045,5 +1063,32 @@ mod field_grammar_tests {
             Ok(_) => panic!("'from=soon' should not parse"),
         };
         assert!(err.contains("'from' is not a number"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod negated_name_tests {
+    use super::{extract, referenced_signals, samples_of};
+    use general_spice_core::dialect::Dialect;
+
+    /// A leading minus reads the column negated (#271), so a source's delivered power is
+    /// `-P(VIN)`, and the column kept for it is `P(VIN)`.
+    #[test]
+    fn a_leading_minus_reads_the_column_negated() {
+        let headers = vec!["t".to_string(), "P(VIN)".to_string()];
+        let rows = vec![vec![0.0, -2.0], vec![1.0, -4.0]];
+        let negated = samples_of(&headers, &rows, "-P(VIN)").expect("resolves");
+        assert_eq!(
+            negated.iter().map(|s| s.v).collect::<Vec<_>>(),
+            vec![2.0, 4.0]
+        );
+        let err = samples_of(&headers, &rows, "-P(R9)").unwrap_err();
+        assert!(err.contains("unknown signal 'P(R9)'"), "{err}");
+
+        let source = "V1 1 0 5\nR1 1 0 1k\n\
+                      ETA kind=measure type=efficiency in=-P(V1) out=P(R1) from=0 to=1\n";
+        let (_, specs) = extract(source, Dialect::Ngspice).expect("parses");
+        let names: Vec<String> = referenced_signals(&specs).into_iter().collect();
+        assert_eq!(names, vec!["P(R1)".to_string(), "P(V1)".to_string()]);
     }
 }

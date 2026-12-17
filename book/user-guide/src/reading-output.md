@@ -30,6 +30,9 @@ not. See [What a signal is, beside its name](signal-metadata.md).
 - Then, in a transient run, `I(name)` for every resistor, capacitor, diode, ideal switch,
   independent current source and `G`/`F` source, in netlist order — see
   [Element currents](#element-currents) below. `--currents branches` leaves these out.
+- Then, in a transient run with `--powers all`, `P(name)` for every element whose current the
+  run records, in netlist order — see [Element powers](#element-powers) below. They are not
+  written by default.
 - Then one column per declared block, by name — a `kind=pid` block named `PID1` is a column
   literally named `PID1`, holding that block's own output value each step.
 - **A block's *extra* named outputs** — a multi-output block (`kind=cscript` with `outputs=`,
@@ -124,6 +127,44 @@ A `kind=rule` card, a current rating and a `kind=port` read them too, on every s
 not, and with `--currents branches` as well. See [Rules and ratings](rules-and-ratings.md) and
 [Ports and efficiency](ports-and-efficiency.md).
 
+## Element powers
+
+With `--powers all`, a transient run also writes `P(name)` for every element whose current it
+records: every `V`, `L`, `E` and `H`, and every element in the table above. It is the power the
+element **absorbs**, the voltage from its first terminal to its second times its current:
+
+$$p_k = (v_{p_k} - v_{n_k})\, i_k$$
+
+This is the passive sign convention. A resistor reads positive, a source that delivers power reads
+negative: `P(VIN)` of the source feeding a converter is below zero. A controlled source (`E`, `F`,
+`G`, `H`) is counted at its output terminals; its controlling side draws no power. Since every
+element is counted once, with the current and the voltage the run reports for it, the powers of
+one row sum to zero (Tellegen's theorem):
+
+$$\sum_k p_k = 0$$
+
+to rounding. On a 24 V, 100 kHz buck at a fixed step of 20 ns, the largest residual over 250,000
+rows is $6.8 \times 10^{-9}$ W, against element powers of up to 311 W.
+
+A power holds no state of its own: it is the product of two columns of the same row, so a run
+resumed from a checkpoint needs nothing more for it, and each `P(name)` equals the product of
+`V` and `I` columns exactly. `--format samples` tags these columns `quantity=power`, `unit=W`; a
+rawfile tags them `voltage`, for the reason given [below](#--format-raws-variable-type-metadata).
+
+The columns are off by default because they double the width of a deck's output that did not ask
+for them. `kind=measure` reads `P(name)` whether they are written or not, and with
+`--currents branches` too, so the averages and the efficiency need no flag and no block:
+
+```text
+PIN_AVG  kind=measure type=avg out=-P(VIN) from=4m to=5m
+POUT_AVG kind=measure type=avg out=P(R1)  from=4m to=5m
+ETA      kind=measure type=efficiency in=-P(VIN) out=P(R1) from=4m to=5m
+```
+
+The leading minus reads a column negated, so `-P(VIN)` is the power the source delivers and the
+efficiency $\eta = \overline{p}_\text{out} / \overline{p}_\text{in}$ comes out positive. See
+[Measurements](measurements.md#efficiency).
+
 ## `NaN` / missing columns
 
 If a block's own output isn't resolved for a given point (a genuinely exceptional case — the
@@ -139,6 +180,7 @@ nothing for a block-graph step to resolve (see the module doc comment on
 A SPICE rawfile's `Variables:` section tags every column with a *type* (`time`/`voltage`/
 `current`/...) in addition to its name — purely descriptive metadata, not something that changes
 the actual value written. `V(node)`/`I(branch)` columns get `voltage`/`current` respectively; a
+`P(element)` column gets `voltage` for the same reason as the block outputs below; a
 block's own output (a PID's control signal, a coordinate transform's `d`/`q` value, ...) isn't a
 literal circuit voltage or current, but the SPICE rawfile format itself has no "generic signal"
 type to give it, so it's tagged `voltage` too, as the broadest-compatibility fallback across the

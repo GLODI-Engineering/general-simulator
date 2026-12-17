@@ -32,6 +32,7 @@ mod closed_loop;
 /// the sentence a person reads. See the module's own doc comment.
 pub mod diagnostic;
 pub mod element_currents;
+pub mod element_powers;
 mod linsolve;
 /// Where in a run a solve-stage failure happened — the step, the instant and the switch
 /// configuration. See the module's own doc comment.

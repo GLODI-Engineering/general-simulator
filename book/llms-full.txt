@@ -287,6 +287,9 @@ not. See [What a signal is, beside its name](signal-metadata.md).
 - Then, in a transient run, `I(name)` for every resistor, capacitor, diode, ideal switch,
   independent current source and `G`/`F` source, in netlist order — see
   [Element currents](#element-currents) below. `--currents branches` leaves these out.
+- Then, in a transient run with `--powers all`, `P(name)` for every element whose current the
+  run records, in netlist order — see [Element powers](#element-powers) below. They are not
+  written by default.
 - Then one column per declared block, by name — a `kind=pid` block named `PID1` is a column
   literally named `PID1`, holding that block's own output value each step.
 - **A block's *extra* named outputs** — a multi-output block (`kind=cscript` with `outputs=`,
@@ -381,6 +384,44 @@ A `kind=rule` card, a current rating and a `kind=port` read them too, on every s
 not, and with `--currents branches` as well. See [Rules and ratings](rules-and-ratings.md) and
 [Ports and efficiency](ports-and-efficiency.md).
 
+## Element powers
+
+With `--powers all`, a transient run also writes `P(name)` for every element whose current it
+records: every `V`, `L`, `E` and `H`, and every element in the table above. It is the power the
+element **absorbs**, the voltage from its first terminal to its second times its current:
+
+$$p_k = (v_{p_k} - v_{n_k})\, i_k$$
+
+This is the passive sign convention. A resistor reads positive, a source that delivers power reads
+negative: `P(VIN)` of the source feeding a converter is below zero. A controlled source (`E`, `F`,
+`G`, `H`) is counted at its output terminals; its controlling side draws no power. Since every
+element is counted once, with the current and the voltage the run reports for it, the powers of
+one row sum to zero (Tellegen's theorem):
+
+$$\sum_k p_k = 0$$
+
+to rounding. On a 24 V, 100 kHz buck at a fixed step of 20 ns, the largest residual over 250,000
+rows is $6.8 \times 10^{-9}$ W, against element powers of up to 311 W.
+
+A power holds no state of its own: it is the product of two columns of the same row, so a run
+resumed from a checkpoint needs nothing more for it, and each `P(name)` equals the product of
+`V` and `I` columns exactly. `--format samples` tags these columns `quantity=power`, `unit=W`; a
+rawfile tags them `voltage`, for the reason given [below](#--format-raws-variable-type-metadata).
+
+The columns are off by default because they double the width of a deck's output that did not ask
+for them. `kind=measure` reads `P(name)` whether they are written or not, and with
+`--currents branches` too, so the averages and the efficiency need no flag and no block:
+
+```text
+PIN_AVG  kind=measure type=avg out=-P(VIN) from=4m to=5m
+POUT_AVG kind=measure type=avg out=P(R1)  from=4m to=5m
+ETA      kind=measure type=efficiency in=-P(VIN) out=P(R1) from=4m to=5m
+```
+
+The leading minus reads a column negated, so `-P(VIN)` is the power the source delivers and the
+efficiency $\eta = \overline{p}_\text{out} / \overline{p}_\text{in}$ comes out positive. See
+[Measurements](measurements.md#efficiency).
+
 ## `NaN` / missing columns
 
 If a block's own output isn't resolved for a given point (a genuinely exceptional case — the
@@ -396,6 +437,7 @@ nothing for a block-graph step to resolve (see the module doc comment on
 A SPICE rawfile's `Variables:` section tags every column with a *type* (`time`/`voltage`/
 `current`/...) in addition to its name — purely descriptive metadata, not something that changes
 the actual value written. `V(node)`/`I(branch)` columns get `voltage`/`current` respectively; a
+`P(element)` column gets `voltage` for the same reason as the block outputs below; a
 block's own output (a PID's control signal, a coordinate transform's `d`/`q` value, ...) isn't a
 literal circuit voltage or current, but the SPICE rawfile format itself has no "generic signal"
 type to give it, so it's tagged `voltage` too, as the broadest-compatibility fallback across the
@@ -455,7 +497,8 @@ from an unknown one.
 
 **3. The vocabulary is closed and small.**
 
-`quantity` is one of `time`, `voltage`, `current`, `signal`. Four entries, because a vocabulary a
+`quantity` is one of `time`, `voltage`, `current`, `power`, `signal`. Five entries (`power` was
+added with the element powers, #271, as this rule allows), because a vocabulary a
 consumer cannot enumerate is no better than free text. A reader that meets a `quantity` it does
 not recognise should treat it exactly as it treats an empty one — as *not known* — so the list can
 grow later without breaking anything already written.
@@ -473,7 +516,8 @@ worse than an absent one: nobody checks the one that looks right.
 What a column is comes from what it is *in the run*. The sweep axis is the sweep axis. An unknown
 of the circuit's MNA system is a node potential or a branch current, and `general-mna` writes
 which one it generated into the name (`V(...)` for each node, then `I(...)` for each branch); the
-element currents that follow the unknowns are named `I(...)` by the engine too. So reading that
+element currents that follow the unknowns are named `I(...)` by the engine too, and the element
+powers after those `P(...)`. So reading that
 prefix is reading a name this toolchain wrote to a fixed shape — not guessing at a name a user
 chose. A column is never classified by its prefix before its position has already established
 that it is a circuit column at all.
@@ -486,6 +530,7 @@ that it is a circuit column at all.
 | a node voltage, `V(node)` | `voltage` | `V` |
 | a branch current, `I(branch)` | `current` | `A` |
 | an element current, `I(element)` | `current` | `A` |
+| an element power, `P(element)` (`--powers all`) | `power` | `W` |
 | `kind=phys2sig node=<n>` | `voltage` | `V` |
 | `kind=phys2sig branch=<b>` | `current` | `A` |
 | `kind=sig2phys domain=voltage` | `voltage` | `V` |
@@ -5696,7 +5741,7 @@ and not here. The sections after them explain the flags that need more than a li
 
 <!-- generated:cli-flags (scripts/generate-cli-reference.py) — do not edit by hand -->
 
-Generated from `general-simulator --help` by `scripts/generate-cli-reference.py`: 28 arguments, in the help text's own groups and words.
+Generated from `general-simulator --help` by `scripts/generate-cli-reference.py`: 29 arguments, in the help text's own groups and words.
 
 ### Usage
 
@@ -5730,6 +5775,7 @@ Fixed or adaptive -- these two groups are mutually exclusive.
 | `--out <path>` | Destination for --format raw and --format samples. Ignored for csv, which always goes to stdout -- redirect it. |  |
 | `--out-every N` | Write only every Nth resolved point. Thins the file, never the computation: every step is still taken and kind=measure still sees every point. A stride is safe when it is far narrower than the narrowest feature you intend to see, and lossy in a way nothing can detect when it is not: an overshoot between two kept points is simply absent from the file. Resolving a 46 ns transition at a 40 fs step, --out-every 1000 still leaves 2500 points across it and loses nothing real. Thinning a 20 ms run of a switching converter by the same factor loses the switching. When the feature is comparable to the step, or you do not know, use --format samples: it keeps both extremes of every interval, at about 3% of the run's size. Cannot be combined with --format samples -- the stride would remove the peaks before the pyramid could record them, and the file would still look complete. | `1` |
 | `--currents all\|branches` | Which currents a transient run writes. `all` adds, after the solved unknowns, I(&lt;name&gt;) for every resistor, capacitor, diode, ideal switch, current source and G/F source: the current through it, first terminal to second, computed from each step's solution (a capacitor's by the step's own integration formula, so it agrees with the charge). `branches` writes only the currents the solver solves for (V, L, E, H), one column per element being a lot of columns on a large deck that only needs its voltages. kind=measure can name any column written; a rule, a rating and a kind=port read every current either way. | `all` |
+| `--powers none\|all` | Whether a transient run writes element powers. `all` adds, after the currents, P(&lt;name&gt;) for every element whose current the run records (V, L, E, H and every element --currents all lists): the power it absorbs, the voltage from its first terminal to its second times its current, so a resistor reads positive and a delivering source negative, and one step's powers sum to zero. kind=measure can name P(&lt;name&gt;) either way, so type=avg out=P(V1) works without the columns being written. | `none` |
 
 ### Events
 
@@ -7172,6 +7218,20 @@ The trapezoidal average of $V(\text{in}) \cdot (-I(\text{VIN}))$ computed by han
 CSV over the same window agrees to $10^{-4}$, the difference coming from the printed rounding and
 the window edge.
 
+A measurement does not need a port at all when the power wanted is one element's: every element's
+absorbed power is a name `kind=measure` reads, `P(<element>)`, and a leading minus turns the
+source's absorbed power into the power it delivers.
+
+```text
+PIN_AVG  kind=measure type=avg out=-P(VIN) from=2m to=4m
+POUT_AVG kind=measure type=avg out=P(R1)  from=2m to=4m
+ETA_M    kind=measure type=efficiency in=-P(VIN) out=P(R1) from=2m to=4m
+```
+
+See [Element powers](reading-output.md#element-powers) for the sign convention and
+`--powers all`, which writes those powers as columns. A rule still reads a port, not
+`P(<element>)`.
+
 ## The one thing this rule does not know: stored energy
 
 **A per-period efficiency can legitimately exceed 1.** This is not a defect in the rule and not
@@ -8558,9 +8618,14 @@ names `--format csv`/`--format raw` already print (see
 [Reading the output](reading-output.md)): `V(<node>)` for a node voltage, `I(<element>)` for an
 element's current — a branch current the solver solves for (a `V`, `L`, `E` or `H`) or, in a
 transient run, the current through a resistor, capacitor, diode, ideal switch, current source or
-`G`/`F` source (see [Element currents](reading-output.md#element-currents)) — or a declared block's own name
+`G`/`F` source (see [Element currents](reading-output.md#element-currents)) — `P(<element>)` for the
+power an element absorbs (see [Element powers](reading-output.md#element-powers); it is read
+whether or not `--powers all` writes it) — or a declared block's own name
 (`SIG`, `PID1`, `PWM1_ON`, `MYBLOCK[0]` for a vector element, ...) for a block output. There is no
 bare node name.
+
+A leading minus reads any of these negated: `out=-P(VIN)` is the power the source `VIN`
+delivers, since `P(VIN)` follows the passive sign convention and is negative while it does.
 
 One more name is accepted that is not a column: a declared
 [port](ports-and-efficiency.md). Its value is the port's instantaneous power,
@@ -8577,8 +8642,8 @@ ETA      kind=measure type=efficiency in=P_IN out=P_OUT from=2m to=4m
 
 A port is not written to the output; it is a name measurements and rules can read.
 
-`out=` takes one name and not an expression. A product of two quantities other than a port's —
-or a power at a place no port is declared — needs the product formed in the netlist:
+`out=` takes one name and not an expression. An element's power needs no product: name
+`P(<element>)`. Any other product of two quantities needs the product formed in the netlist:
 
 ```
 PV    kind=phys2sig node=in
@@ -8840,7 +8905,15 @@ ETA kind=measure type=efficiency in=P_IN out=P_OUT from=2m to=4m
 $$\eta = \frac{\overline{p_\text{out}}}{\overline{p_\text{in}}}$$
 
 The ratio of the averages of `out` and `in` over the window, each averaged as `type=avg` does.
-`in`/`out` are usually [ports](ports-and-efficiency.md), but any two names work. An input that
+`in`/`out` are usually [ports](ports-and-efficiency.md) or element powers, but any two names work.
+An element power is the power absorbed, so the source's is negated to read what it delivers:
+
+```text
+ETA kind=measure type=efficiency in=-P(VIN) out=P(R1) from=4m to=5m
+```
+
+The ratio is not made positive for you: an `in` that reads negative gives a negative efficiency,
+which says the sign of the input is the wrong way round rather than hiding it. An input that
 averages to zero over the window has no ratio, and the measurement fails saying so. It is the
 quantity the `type=efficiency` rule bounds, reported as a number; the same caution about stored
 energy applies, so choose a window long compared with the slowest energy-storage cycle.
@@ -12160,6 +12233,10 @@ numerically risky part of this project small enough to verify against hand-deriv
   `scheme` field; a diode's or a switch's is its active segment's, from the step's LCP solution.
   The module doc derives why these satisfy KCL at every step, and so why
   $\sum_k v_k i_k = 0$ row by row.
+- **`element_powers.rs`** — the power every element absorbs, $p_k = (v_{p_k} - v_{n_k})\,i_k$,
+  for each element whose current is recorded: a branch unknown (`V`, `L`, `E`, `H`) or one of
+  `element_currents`'s. Stateless, so a checkpoint carries nothing for it; the passive sign
+  convention makes one step's powers sum to zero (Tellegen), which the module doc states.
 - **`step_control.rs`** — how a run picks its step size: `TimeStep::Fixed(dt)` (unchanged
   since before this module existed) or `TimeStep::Adaptive(AdaptiveConfig)`,
   local-truncation-error-driven, with `reltol`/`abstol` forming the per-unknown error scale
@@ -13674,15 +13751,15 @@ All three are written from the same in-memory data. `raw_output_cli.rs`'s
 
 **`unit` and `quantity`.** These are filled by the container writer, following the user guide's
 [What a signal is, beside its name](../../user-guide/src/signal-metadata.md): a closed
-four-entry `quantity` vocabulary, and an empty `unit` meaning *not known*. Neither is ever taken
+`quantity` vocabulary (five entries since `power`, #271), and an empty `unit` meaning *not known*. Neither is ever taken
 from how a name is spelled (`signal_metadata_cli.rs`). The other two formats differ:
 <!-- anchored: crates/general-simulator-cli/tests/signal_metadata_cli.rs :: fn no_signal_is_left_without_a_quantity_and_none_invents_a_unit -->
 - **CSV carries neither, by decision.** A second header line would be data to every plain CSV
   reader.
 - **The rawfile carries its own type field**, from the same classification, with `signal`
-  flattened onto `voltage` because the format has no other type
+  and `power` flattened onto `voltage` because the format has no other type
   (`Quantity::raw_variable_type` in `signal_meta.rs`).
-  <!-- anchored: crates/general-simulator-cli/src/signal_meta.rs :: Quantity::Voltage | Quantity::Signal => "voltage", -->
+  <!-- anchored: crates/general-simulator-cli/src/signal_meta.rs :: Quantity::Voltage | Quantity::Power | Quantity::Signal => "voltage", -->
 
 **A file source's covered span.** The container's footer carries `sources`: one
 `{"block": ..., "covered": [t_start, t_end]}` per `kind=filewave` block, in declaration order. It

@@ -81,15 +81,15 @@ All three are written from the same in-memory data. `raw_output_cli.rs`'s
 
 **`unit` and `quantity`.** These are filled by the container writer, following the user guide's
 [What a signal is, beside its name](../../user-guide/src/signal-metadata.md): a closed
-four-entry `quantity` vocabulary, and an empty `unit` meaning *not known*. Neither is ever taken
+`quantity` vocabulary (five entries since `power`, #271), and an empty `unit` meaning *not known*. Neither is ever taken
 from how a name is spelled (`signal_metadata_cli.rs`). The other two formats differ:
 <!-- anchored: crates/general-simulator-cli/tests/signal_metadata_cli.rs :: fn no_signal_is_left_without_a_quantity_and_none_invents_a_unit -->
 - **CSV carries neither, by decision.** A second header line would be data to every plain CSV
   reader.
 - **The rawfile carries its own type field**, from the same classification, with `signal`
-  flattened onto `voltage` because the format has no other type
+  and `power` flattened onto `voltage` because the format has no other type
   (`Quantity::raw_variable_type` in `signal_meta.rs`).
-  <!-- anchored: crates/general-simulator-cli/src/signal_meta.rs :: Quantity::Voltage | Quantity::Signal => "voltage", -->
+  <!-- anchored: crates/general-simulator-cli/src/signal_meta.rs :: Quantity::Voltage | Quantity::Power | Quantity::Signal => "voltage", -->
 
 **A file source's covered span.** The container's footer carries `sources`: one
 `{"block": ..., "covered": [t_start, t_end]}` per `kind=filewave` block, in declaration order. It

@@ -318,6 +318,7 @@ use dae_runtime::checkpoint::Checkpoint;
 use dae_runtime::diagnostic;
 use dae_runtime::diagnostic::UsageError;
 use dae_runtime::element_currents::ElementCurrents;
+use dae_runtime::element_powers::ElementPowers;
 use dae_runtime::{
     run_transient, simulate_transient_streamed, solve_dc, AdaptiveConfig, BlockInstance, BlockKind,
     CheckpointControl, CheckpointSink, DaeError, GateBinding, TimeStep, TransientCallbacks,
@@ -352,6 +353,26 @@ enum Currents {
     /// Only the branch currents the system solves for (`V`, `L`, `E`, `H`), as before #291: one
     /// column per element is a lot of columns on a large deck that only wants its voltages.
     Branches,
+}
+
+/// Which element powers a transient run writes (`--powers`, #271).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Powers {
+    /// None: the columns stay what they were before #271. The default, because one more column
+    /// per element doubles the width of a deck's output that did not ask for it. A
+    /// `kind=measure` naming `P(<element>)` still reads it.
+    None,
+    /// `P(<element>)` after the currents, for every element whose current the run records: the
+    /// power it absorbs, $(v_p - v_n)\,i$ (see `dae_runtime::element_powers`).
+    All,
+}
+
+/// Where a column a measurement names is read from at each step: the written row, or an element
+/// power computed for the measurement alone (`--powers none`, #271).
+#[derive(Clone, Copy)]
+enum Column {
+    Row(usize),
+    Power(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -693,6 +714,7 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
     let mut progress = false;
     let mut out_every: usize = 1;
     let mut currents = Currents::All;
+    let mut powers = Powers::None;
     let mut checkpoint_out: Option<String> = None;
     let mut checkpoint_every: Option<f64> = None;
     let mut resume: Option<String> = None;
@@ -769,6 +791,21 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
                             flag: "--currents".into(),
                             value: other.to_string(),
                             expected: "all or branches".into(),
+                        }
+                        .into())
+                    }
+                };
+                i += 2;
+            }
+            "--powers" => {
+                powers = match value("--powers", i)?.as_str() {
+                    "none" => Powers::None,
+                    "all" => Powers::All,
+                    other => {
+                        return Err(UsageError::BadValue {
+                            flag: "--powers".into(),
+                            value: other.to_string(),
+                            expected: "none or all".into(),
                         }
                         .into())
                     }
@@ -1336,6 +1373,7 @@ fn run_with(args: &[String]) -> Result<u8, Failure> {
             output_format,
             out_every,
             currents,
+            powers,
             raw_out_path.as_deref(),
             samples_out_path.as_deref(),
             netlist_path,
@@ -1573,6 +1611,7 @@ fn run_transient_streamed(
     output_format: OutputFormat,
     out_every: usize,
     currents: Currents,
+    powers: Powers,
     raw_out_path: Option<&Path>,
     samples_out_path: Option<&Path>,
     netlist_path: &str,
@@ -1688,7 +1727,7 @@ fn run_transient_streamed(
     // name that never matches any real column is simply absent here (and from `measured`'s
     // captured data), which is exactly the "unknown signal" case `evaluate_one`/`samples_of`
     // already report as an error today; this function doesn't special-case it.
-    let mut referenced_index: Vec<(String, usize)> = Vec::new();
+    let mut referenced_index: Vec<(String, Column)> = Vec::new();
     let mut headers: Option<Vec<String>> = None;
     // What each of those columns is, resolved alongside them in the same first-row branch --
     // see `signal_meta`.
@@ -1804,7 +1843,15 @@ fn run_transient_streamed(
     // Computed when written (`--currents all`) or when a rule may read one (#292): a rating on a
     // resistor watches a current `--currents branches` does not write.
     let write_currents = currents == Currents::All;
-    let compute_currents = write_currents || !engine.is_empty();
+    // The element powers (#271): written with `--powers all`, and computed without being written
+    // when a measurement names one, so `out=P(V1)` works on any run. A power is the product of
+    // a voltage and a current, so it needs the currents.
+    let write_powers = powers == Powers::All;
+    let measures_a_power = referenced.iter().any(|n| n.starts_with("P("));
+    let compute_powers = write_powers || measures_a_power;
+    let compute_currents = write_currents || !engine.is_empty() || compute_powers;
+    let mut element_powers: Option<ElementPowers> = None;
+    let mut power_values: Vec<f64> = Vec::new();
 
     let mut on_step = |t: f64,
                        point: dae_runtime::OperatingPoint,
@@ -1837,16 +1884,35 @@ fn run_transient_streamed(
                     .collect();
                 *element_currents.borrow_mut() = Some(prepared);
             }
+            if compute_powers {
+                let derived: Vec<String> = element_currents
+                    .borrow()
+                    .as_ref()
+                    .map(|c| c.names().to_vec())
+                    .unwrap_or_default();
+                element_powers = Some(ElementPowers::for_netlist(
+                    netlist,
+                    dialect,
+                    &point.unknowns,
+                    &derived,
+                )?);
+            }
             let current_names: Vec<String> = match element_currents.borrow().as_ref() {
                 Some(c) if write_currents => c.names().to_vec(),
                 _ => Vec::new(),
             };
-            // The circuit's columns: its unknowns, then the currents derived from them. Both
-            // are quantities of the circuit, which is what `signal_meta` is told below.
-            let circuit_columns = point.unknowns.len() + current_names.len();
+            let power_names: Vec<String> = match &element_powers {
+                Some(p) if write_powers => p.names().to_vec(),
+                _ => Vec::new(),
+            };
+            // The circuit's columns: its unknowns, then the currents derived from them, then the
+            // powers. All are quantities of the circuit, which is what `signal_meta` is told
+            // below.
+            let circuit_columns = point.unknowns.len() + current_names.len() + power_names.len();
             let mut h = vec!["t".to_string()];
             h.extend(point.unknowns.iter().cloned());
             h.extend(current_names.iter().cloned());
+            h.extend(power_names.iter().cloned());
             if !block_names.is_empty() {
                 h.extend(block_names.iter().flat_map(|name| {
                     match outputs.get(name) {
@@ -1857,12 +1923,21 @@ fn run_transient_streamed(
                     }
                 }));
             }
+            // A written column first; an element power that is computed but not written (no
+            // `--powers all`) is read from the step's powers instead.
             referenced_index = referenced
                 .iter()
                 .filter_map(|name| {
                     h.iter()
                         .position(|c| c == name)
-                        .map(|idx| (name.clone(), idx))
+                        .map(Column::Row)
+                        .or_else(|| {
+                            element_powers
+                                .as_ref()
+                                .and_then(|p| p.names().iter().position(|c| c == name))
+                                .map(Column::Power)
+                        })
+                        .map(|column| (name.clone(), column))
                 })
                 .collect();
             if let Some(w) = &mut csv_writer {
@@ -1923,6 +1998,13 @@ fn run_transient_streamed(
                 row.extend_from_slice(&current_values);
             }
         }
+        if let Some(p) = &element_powers {
+            power_values.clear();
+            p.push(&point.x, &current_values, &mut power_values);
+            if write_powers {
+                row.extend_from_slice(&power_values);
+            }
+        }
         if !block_names.is_empty() {
             row.extend(block_names.iter().flat_map(|name| match outputs.get(name) {
                 Some(dae_runtime::SignalValue::Scalar(x)) => vec![*x],
@@ -1931,10 +2013,13 @@ fn run_transient_streamed(
             }));
         }
 
-        for (name, idx) in &referenced_index {
+        for (name, column) in &referenced_index {
             if let Some((ts, vs)) = measured.get_mut(name) {
                 ts.push(t);
-                vs.push(row[*idx]);
+                vs.push(match column {
+                    Column::Row(idx) => row[*idx],
+                    Column::Power(idx) => power_values[*idx],
+                });
             }
         }
 
@@ -2667,6 +2752,16 @@ OUTPUT
                               rule, a rating and a kind=port read every current
                               either way.
                               [default: all]
+    --powers none|all         Whether a transient run writes element powers. `all` adds,
+                              after the currents, P(<name>) for every element whose
+                              current the run records (V, L, E, H and every element
+                              --currents all lists): the power it absorbs, the voltage
+                              from its first terminal to its second times its current,
+                              so a resistor reads positive and a delivering source
+                              negative, and one step's powers sum to zero. kind=measure
+                              can name P(<name>) either way, so type=avg out=P(V1) works
+                              without the columns being written.
+                              [default: none]
 
 EVENTS
     --events <path>           Where the JSONL event stream goes.
@@ -2734,7 +2829,8 @@ NOTES
 fn usage() -> String {
     "usage: general-simulator <netlist> [--devices <file>] [--mode dc|transient] [--tfinal T] \
      [--dt DT | --dt-max T --dt-min T --dt-init T --reltol R --abstol A] [--max-steps N] \
-     [--format csv|raw|samples] [--out <path>] [--out-every N] [--currents all|branches]\n\
+     [--format csv|raw|samples] [--out <path>] [--out-every N] [--currents all|branches] \
+     [--powers none|all]\n\
      [--events <path>] [--events-text <path>] [--progress] [--fail-on <severity>]\n\
      [--checkpoint-out <file>] [--checkpoint-every T] [--resume <file>]\n\
      \n\
@@ -2761,7 +2857,8 @@ fn usage() -> String {
      --format selects the output serialization: 'csv' (the default, unchanged from before this \
      flag existed) prints t,V(node1),V(node2),...,<block names> to stdout, one row per resolved \
      point, with I(<element>) after the node voltages for every element's current unless \
-     --currents branches keeps only the solved ones. 'raw' writes the same data as a binary \
+     --currents branches keeps only the solved ones, and P(<element>) after those with \
+     --powers all. 'raw' writes the same data as a binary \
      SPICE rawfile instead (the format ngspice and \
      the wider SPICE-tooling ecosystem, including Python readers such as PySpice, read and \
      write) -- since a binary format has nowhere sensible to go on a terminal, this always \

@@ -29,7 +29,8 @@ from an unknown one.
 
 **3. The vocabulary is closed and small.**
 
-`quantity` is one of `time`, `voltage`, `current`, `signal`. Four entries, because a vocabulary a
+`quantity` is one of `time`, `voltage`, `current`, `power`, `signal`. Five entries (`power` was
+added with the element powers, #271, as this rule allows), because a vocabulary a
 consumer cannot enumerate is no better than free text. A reader that meets a `quantity` it does
 not recognise should treat it exactly as it treats an empty one — as *not known* — so the list can
 grow later without breaking anything already written.
@@ -47,7 +48,8 @@ worse than an absent one: nobody checks the one that looks right.
 What a column is comes from what it is *in the run*. The sweep axis is the sweep axis. An unknown
 of the circuit's MNA system is a node potential or a branch current, and `general-mna` writes
 which one it generated into the name (`V(...)` for each node, then `I(...)` for each branch); the
-element currents that follow the unknowns are named `I(...)` by the engine too. So reading that
+element currents that follow the unknowns are named `I(...)` by the engine too, and the element
+powers after those `P(...)`. So reading that
 prefix is reading a name this toolchain wrote to a fixed shape — not guessing at a name a user
 chose. A column is never classified by its prefix before its position has already established
 that it is a circuit column at all.
@@ -60,6 +62,7 @@ that it is a circuit column at all.
 | a node voltage, `V(node)` | `voltage` | `V` |
 | a branch current, `I(branch)` | `current` | `A` |
 | an element current, `I(element)` | `current` | `A` |
+| an element power, `P(element)` (`--powers all`) | `power` | `W` |
 | `kind=phys2sig node=<n>` | `voltage` | `V` |
 | `kind=phys2sig branch=<b>` | `current` | `A` |
 | `kind=sig2phys domain=voltage` | `voltage` | `V` |

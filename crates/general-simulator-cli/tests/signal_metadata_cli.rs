@@ -130,13 +130,14 @@ fn no_signal_is_left_without_a_quantity_and_none_invents_a_unit() {
     let (signals, sweep) = footer_table("signal_metadata_rules");
     for (name, quantity, unit) in signals.iter().chain(std::iter::once(&sweep)) {
         assert!(
-            ["time", "voltage", "current", "signal"].contains(&quantity.as_str()),
+            ["time", "voltage", "current", "power", "signal"].contains(&quantity.as_str()),
             "{name} reports quantity {quantity:?}, which is not in the convention's vocabulary"
         );
         let expected_unit = match quantity.as_str() {
             "time" => "s",
             "voltage" => "V",
             "current" => "A",
+            "power" => "W",
             _ => "",
         };
         assert_eq!(

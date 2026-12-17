@@ -24,9 +24,14 @@ names `--format csv`/`--format raw` already print (see
 [Reading the output](reading-output.md)): `V(<node>)` for a node voltage, `I(<element>)` for an
 element's current — a branch current the solver solves for (a `V`, `L`, `E` or `H`) or, in a
 transient run, the current through a resistor, capacitor, diode, ideal switch, current source or
-`G`/`F` source (see [Element currents](reading-output.md#element-currents)) — or a declared block's own name
+`G`/`F` source (see [Element currents](reading-output.md#element-currents)) — `P(<element>)` for the
+power an element absorbs (see [Element powers](reading-output.md#element-powers); it is read
+whether or not `--powers all` writes it) — or a declared block's own name
 (`SIG`, `PID1`, `PWM1_ON`, `MYBLOCK[0]` for a vector element, ...) for a block output. There is no
 bare node name.
+
+A leading minus reads any of these negated: `out=-P(VIN)` is the power the source `VIN`
+delivers, since `P(VIN)` follows the passive sign convention and is negative while it does.
 
 One more name is accepted that is not a column: a declared
 [port](ports-and-efficiency.md). Its value is the port's instantaneous power,
@@ -43,8 +48,8 @@ ETA      kind=measure type=efficiency in=P_IN out=P_OUT from=2m to=4m
 
 A port is not written to the output; it is a name measurements and rules can read.
 
-`out=` takes one name and not an expression. A product of two quantities other than a port's —
-or a power at a place no port is declared — needs the product formed in the netlist:
+`out=` takes one name and not an expression. An element's power needs no product: name
+`P(<element>)`. Any other product of two quantities needs the product formed in the netlist:
 
 ```
 PV    kind=phys2sig node=in
@@ -306,7 +311,15 @@ ETA kind=measure type=efficiency in=P_IN out=P_OUT from=2m to=4m
 $$\eta = \frac{\overline{p_\text{out}}}{\overline{p_\text{in}}}$$
 
 The ratio of the averages of `out` and `in` over the window, each averaged as `type=avg` does.
-`in`/`out` are usually [ports](ports-and-efficiency.md), but any two names work. An input that
+`in`/`out` are usually [ports](ports-and-efficiency.md) or element powers, but any two names work.
+An element power is the power absorbed, so the source's is negated to read what it delivers:
+
+```text
+ETA kind=measure type=efficiency in=-P(VIN) out=P(R1) from=4m to=5m
+```
+
+The ratio is not made positive for you: an `in` that reads negative gives a negative efficiency,
+which says the sign of the input is the wrong way round rather than hiding it. An input that
 averages to zero over the window has no ratio, and the measurement fails saying so. It is the
 quantity the `type=efficiency` rule bounds, reported as a number; the same caution about stored
 energy applies, so choose a window long compared with the slowest energy-storage cycle.
