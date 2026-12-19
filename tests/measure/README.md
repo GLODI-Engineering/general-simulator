@@ -32,6 +32,18 @@ tool's own output (see each fixture's own header comment for the derivation):
 | `test_sine_adaptive.py` | `sine_adaptive.cir` | `four` on a **genuinely non-uniform-timestep** trace — the entire reason this architecture (and `gs-waveform-measurements` itself) exists; asserts the trace really is non-uniform (not just "ran without `--dt`") *and* that `FOUR` still recovers the correct analytic answer on it |
 | `test_err.py` | `err.cir` | `err1`, `err2`, `error` (`norm=l1`/`l2`/`infnorm`) |
 
+`err.cir` carries two `err1`/`err2` pairs rather than one. On the first the measured signal is
+always exactly twice the comparison, so every per-sample term is the same $+0.5$ and the RMS, the
+mean of the terms and the mean of their magnitudes all coincide — a pair like that pins the
+arithmetic but cannot tell `ERR2`'s definition (the mean of the magnitudes) from a mean of the
+*signed* terms. The second pair crosses zero at the midpoint of the sample grid, so its terms are
+$+0.5$ and $-0.5$ in exactly equal numbers: `ERR2` is still $0.5$, while a signed mean would be
+exactly $0$. That distinction is not hypothetical — it is the bug
+[gs-waveform-measurements#9](https://github.com/GLODI-Engineering/gs-waveform-measurements/issues/9)
+fixed in the crate this suite proves the engine through, and the one
+[gsim-tools#67](https://github.com/GLODI-Engineering/gsim-tools/issues/67) reports in the Python
+port tested against these very fixtures.
+
 `max`/`min`/`max_at`/`min_at`/`pp`/`avg`/`rms`/`integ`/`deriv`/`find`/`when`/`trig_targ`/`freq`/
 `on_time`/`off_time`/`four`/`err1`/`err2`/`error` — every measure type
 `gs-waveform-measurements` implements — is exercised here. `EQN` and the `FILE=` half of `ERROR`
